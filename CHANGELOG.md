@@ -16,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Request admission distinguishes current actions from history, consultation,
   alternatives and conditional writes before slots, routing and scheduling.
   Shared order targets retain separate entity ownership and confirmations;
-  fallback writes require explicit requests. Includes an offline 32-case
+  fallback writes require explicit requests. Includes an offline 45-case
   admission/lifecycle challenge report and a fail-closed CI safety gate.
 - Task-owned query permissions survive interruption and checkpoint recovery,
   with explicit intent/user/target checks before staging, execution and
@@ -144,6 +144,63 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A request that refers back with a pronoun (`Do not refund order ORD1001;
+  just track it`) now resolves its order instead of asking for a number the
+  customer already gave. Inheritance requires a singular pronoun in the
+  request's own span, exactly one order named before that request in the
+  message and an intent detected from that message; an answer to a slot
+  prompt inherits nothing, and every write still stages its own confirmation.
+  An order named by a later request is not taken: `refund it because
+  damaged; also track order ORD1002` asks for the refund's order, and a
+  refund already in progress keeps its own. The agent lane receives the
+  resolved order in its known-information note.
+- A yes/no question about whether a return, refund, exchange or cancellation
+  is advisable, required or possible no longer stages that write.
+  `Do not refund ORD1001; should I return it because damaged` used to offer a
+  return of ORD1001; it now takes the FAQ lane, as does `我应该退货 ORD1001 吗`.
+  A request phrased as a question (`Can I get a refund for order ORD1001?`)
+  still stages. The admission challenge gains four cases for these two
+  fixes.
+- The rule detector no longer loses the request that follows a comma and a
+  sequencing connector, or a bare `查`. `Track order ORD1001, then refund
+  order ORD1002 because damaged` used to run two tracking reads and never
+  stage the refund; `因为坏了退货 ORD1001，查一下 ORD1002 到哪了` used to stage
+  a return for both orders. The connector now belongs to the boundary, a
+  bare `查` opens a request only right after a comma, conditions keep their
+  consequent and a negated left side still suppresses the split. The
+  admission challenge gains three cases and pins that no requested task is
+  lost silently.
+- A condition no longer loses the request that follows it after a full stop,
+  a semicolon, a line break or a standalone conjunction. `If it is damaged.
+  Refund order ORD1001 because defective` used to stage the refund on the
+  first turn and execute it on the next; `如果 ORD1001 坏了，然后请退款 ORD1001，原因是损坏`
+  used to stage it as well. Both now offer the read-only status check first,
+  as the comma form already did. A condition keeps one clause only, a clause
+  that is a question leaves the next request separate, and a request for
+  another order than the condition's keeps its own order. An `if` inside a
+  statement and a Chinese wish are not conditions waiting for their
+  consequent: `Not sure if it is damaged. Refund order ORD1001 because damaged`
+  and `要是能早点到就好了。退款 ORD1001，原因是到货太慢` still stage the refund's
+  own confirmation. The admission challenge gains six cases for these forms.
+- A conditional request no longer becomes an unconditional one because of a
+  condition marker the rule detector did not know. `ORD1001 坏了的话，退货
+  ORD1001，原因是损坏`, `万一 ORD1001 是坏的，帮我退货` and `In case ORD1001 is
+  damaged, refund order ORD1001 because defective` used to stage their write;
+  `ORD1002 坏了的话，退款 ORD1001，原因是损坏` staged a refund of ORD1002, an
+  order the message asks no refund for. The detector now reads 万一, 假设,
+  倘若, `in case` and a postposed state clause closed by `的话` (`坏了`,
+  `没到`, `尺寸不合适`) as conditions. A topic stays a topic
+  (`退货的话需要什么条件`), `可以的话` stays a softener and a stated fact stays a
+  request (`ORD1001 坏了，帮我退货，原因是损坏`). A bare `就` and English
+  `should`, `when`, `suppose` and `may be` are not read as conditions yet.
+- A conditional read asks about the order of its own request.
+  `如果 ORD1002 坏了，查一下 ORD1001 到哪了` used to track ORD1002, the order
+  of its condition. When the condition and the request of such a read name a
+  different order each, the read takes the request's order; a condition of
+  several clauses is narrowed as well (`如果 ORD1001 坏了，ORD1002 坏了，查一下
+  ORD1003 到哪了` tracks ORD1003). A write keeps the order of its condition,
+  since its check comes first. The admission challenge gains six cases for
+  these two fixes.
 - The storefront's chat status badge was hardcoded `● online` — it claimed
   the API was up even while it was down, in English, on a bilingual page.
   The chat island already probed real health every 30s (`apiStatus`

@@ -272,6 +272,20 @@ async def test_missing_slots_pause_queue_and_other_sessions_do_not_resume_it() -
     assert result["message"] == "ORD1001"
 
 
+async def test_queued_pronoun_never_adopts_the_dispatching_turns_order() -> None:
+    # "then refund it because damaged" names no order and has no antecedent.
+    # The order that answers the tracking prompt belongs to tracking only.
+    graph, calls, _, _ = setup_graph(
+        ("track_shipping", "track it"), ("refund", "then refund it because damaged")
+    )
+    paused = await invoke(graph)
+    assert paused["pending_slots"] == ["order_id"] and not calls
+    result = await invoke(graph, "ORD1005")
+    assert [(intent, args["order_id"]) for intent, args in calls] == [("track_shipping", "ORD1005")]
+    assert not result.get("pending_confirmation")
+    assert result["pending_slots"] == ["order_id"]
+
+
 async def test_legacy_single_detector_without_multi_keeps_single_path() -> None:
     detector = SimpleNamespace(
         detect_with_confidence=AsyncMock(return_value=IntentResult(Intent.QUERY_ORDER, 0.9))

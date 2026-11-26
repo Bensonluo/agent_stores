@@ -12,10 +12,28 @@ from uuid import uuid4
 from app.models.enums.intent import GRAPH_INTENTS, RAG_INTENTS, TASK_INTENTS
 from app.services.chat.citations import normalize_citations
 from app.services.dialogue.state import DialogueState
+from app.services.intent.multi_intent import conditional_request_clause, visible_text
 
 MULTI_INTENT_QUEUE_CAP = 2
 QUEUEABLE_INTENTS = TASK_INTENTS | RAG_INTENTS | GRAPH_INTENTS | {"general_knowledge", "chitchat"}
 WRITE_INTENTS = {"refund", "return", "cancel"}
+# Tasks whose target is one order. Complaints and handoffs may mention an
+# order as context but do not act on it.
+ORDER_SCOPED_INTENTS = {"refund", "return", "query_order", "track_shipping"}
+# Reads act on the order their request names; a write waits for the
+# check of its condition and keeps the slots of the whole span.
+READ_INTENTS = ORDER_SCOPED_INTENTS - WRITE_INTENTS
+# A pronominal target names no order of its own: "just track it" refers to
+# the order named earlier in the same message, usually in a negated or
+# corrected clause. Plurals ("them", 它们, 它俩) stay out: several targets are
+# ambiguous. So do words that merely contain the pronoun, 其它 ("other") and
+# 吉它 ("guitar").
+_ANAPHORIC_TARGET = re.compile(
+    r"\b(?:it|its|this\s+one|that\s+one|"
+    r"(?:the|my|this|that)\s+(?:order|package|parcel|shipment|delivery|item))\b|"
+    r"(?<!其)(?<!吉)它(?!们|俩)|这单|那单|(?:这个|那个|这件|这笔|该)\s*(?:订单|包裹|快递|商品|货)|单子",
+    re.IGNORECASE,
+)
 # Degraded (rule-fallback) write admission floor: only an explicit
 # imperative pattern may stage a write when the model leg was unavailable
 # or invalid. History/consultation phrasings must re-ask instead.
@@ -101,6 +119,82 @@ def normalize_admission(detection: dict[str, Any], message: str) -> dict[str, An
         "admission_verdict": first.get("admission_verdict", "task"),
         "co_detected": rest,
     }
+
+
+def inherited_order_id(intent: str, span: str, original: str) -> str:
+    """Resolve a pronominal target to the one order named before it.
+
+    Only an order-scoped task whose own span names no order can inherit, and
+    only when that span carries a pronoun. A pronoun refers back, so its order
+    must be named earlier in the message. An order named later belongs to the
+    request that names it: "refund it because damaged; also track order
+    ORD1002" leaves the refund's order open. Zero or two candidates stay
+    unresolved: the order is asked about, never guessed.
+    """
+    from app.services.slot_filling.slot_types import find_order_ids
+
+    if intent not in ORDER_SCOPED_INTENTS or not original or original == span:
+        return ""
+    if find_order_ids(span) or not _ANAPHORIC_TARGET.search(visible_text(span)):
+        return ""
+    start = original.find(span)
+    orders = find_order_ids(original[:start]) if start > 0 else []
+    return orders[0] if len(orders) == 1 else ""
+
+
+def bind_inherited_order(
+    intent: str, span: str, original: str, slots: dict[str, Any]
+) -> dict[str, Any]:
+    """Return a frame's slots with its pronominal target resolved.
+
+    A slot the frame already holds always wins; an inherited target only
+    fills an absent ``order_id``.
+    """
+    inherited = "" if "order_id" in slots else inherited_order_id(intent, span, original)
+    return {**slots, "order_id": inherited} if inherited else slots
+
+
+def bind_conditional_read(
+    intent: str, span: str, speech_act: str, slots: dict[str, Any]
+) -> dict[str, Any]:
+    """Return a read's slots with the order its request clause names.
+
+    A conditional read runs at once, so its order is the one the request asks
+    about. When a condition and its request each name an order, that order
+    replaces the slot value, which slot extraction took from the condition's
+    half of the span. A write keeps its slots: it waits for the check of its
+    condition, and nothing of it runs now.
+    """
+    if speech_act != "conditional" or intent not in READ_INTENTS:
+        return slots
+    clause = conditional_request_clause(span)
+    if clause == span:
+        return slots
+    from app.services.slot_filling.slot_types import find_order_ids
+
+    orders = find_order_ids(clause)
+    return {**slots, "order_id": orders[0]} if orders else slots
+
+
+def bind_frame_order(
+    state: DialogueState, intent: str, span: str, slots: dict[str, Any]
+) -> dict[str, Any]:
+    """Bind the target of a request detected from the current message.
+
+    A conditional read takes the order its request clause names. A
+    pronominal target is resolved within the limits below.
+
+    An answer to a slot prompt borrows the interrupted task's intent, and its
+    pronouns may refer to earlier dialogue: nothing is inherited there. A
+    queued request dispatched without a fresh detection borrows nothing
+    either: its target was settled when it was enqueued, and the message of
+    the dispatching turn may answer another request's order prompt.
+    """
+    detection = state.get("request_detection") or {}
+    if detection.get("intent") != intent:
+        return slots
+    slots = bind_conditional_read(intent, span, detection.get("speech_act", "action"), slots)
+    return bind_inherited_order(intent, span, state.get("multi_intent_original_message", ""), slots)
 
 
 def pack_detection(detection: Any) -> dict[str, Any]:
@@ -290,12 +384,27 @@ def enqueue_requests(state: DialogueState, detection: Any) -> dict[str, Any]:
     stack = list(state.get("state_stack") or [])
     count = sum(item.get("queued_from") == "multi_intent" for item in stack)
     overflow = list(state.get("multi_intent_overflow") or [])
+    # Queue entries can be dispatched on a later turn, when the original
+    # message is no longer on the state; resolve their target now.
+    original = state.get("message", "")
     for candidate in candidates:
         query = candidate["query"]
         if count >= MULTI_INTENT_QUEUE_CAP or not query:
             overflow.append(query or candidate["intent"])
             continue
         request_id = uuid4().hex
+        # A clarification frame is served as a fixed prompt; a target on it
+        # would only sit unused in the state.
+        filled = (
+            {}
+            if candidate.get("admission_verdict")
+            else bind_conditional_read(
+                candidate["intent"],
+                query,
+                candidate.get("speech_act", "action"),
+                bind_inherited_order(candidate["intent"], query, original, {}),
+            )
+        )
         stack.append(
             {
                 "request_policy": make_request_policy(state, request_id=request_id),
@@ -308,7 +417,7 @@ def enqueue_requests(state: DialogueState, detection: Any) -> dict[str, Any]:
                 "speech_act": candidate.get("speech_act", "action"),
                 "entity_index": candidate.get("entity_index", 0),
                 "admission_verdict": candidate.get("admission_verdict", ""),
-                "filled_slots": {},
+                "filled_slots": filled,
                 "pending_slots": [],
             }
         )

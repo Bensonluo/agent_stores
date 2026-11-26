@@ -106,6 +106,7 @@ from app.services.dialogue.i18n import (
 )
 from app.services.dialogue.multi_intent import (
     aggregate_outputs,
+    bind_frame_order,
     discard_queue,
     enqueue_requests,
     make_request_policy,
@@ -730,7 +731,13 @@ class NodeFactory:
         previous = state.get("prev_intent")
         if intent in META_INTENTS:
             return {}
-        incoming = extract_slots_from_message(intent, state.get("message", ""), {})
+        frame_message = state.get("message", "")
+        incoming = bind_frame_order(
+            state,
+            intent,
+            frame_message,
+            extract_slots_from_message(intent, frame_message, {}),
+        )
         existing = state.get("filled_slots") or {}
         new_grant = bool(state.get("admission_read_grant"))
         different_order = bool(
@@ -876,8 +883,11 @@ class NodeFactory:
         message = state.get("message", "")
         filled_slots: dict[str, Any] = dict(state.get("filled_slots") or {})
 
-        merged = extract_slots_for_frame(
-            intent, message, filled_slots, state.get("entity_index", 0)
+        merged = bind_frame_order(
+            state,
+            intent,
+            message,
+            extract_slots_for_frame(intent, message, filled_slots, state.get("entity_index", 0)),
         )
 
         # LLM pass: when regex found nothing new during an active
@@ -1910,6 +1920,13 @@ class NodeFactory:
 
         context_note = ""
         filled = state.get("filled_slots") or {}
+        if not state.get("task_executed"):
+            # A pronominal target is resolved here exactly as in the slot
+            # pipeline. The agent sees only this turn's primary span, so the
+            # order that "just track it" refers to has to travel in the note.
+            filled = bind_frame_order(
+                state, state.get("intent", ""), state.get("message", ""), filled
+            )
         if filled and not state.get("task_executed"):
             # task_executed means the previous task already ran with
             # these args — replaying them as「对话中已知信息」made the

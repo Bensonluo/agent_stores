@@ -190,8 +190,23 @@ a write or donating its permission to the next request.
 - Completed reads and knowledge requests advance automatically in the same turn.
 - Missing slots or a staged write pause the queue. One confirmation resolves
   one action; a subsequent write asks for its own confirmation.
-- Each request keeps its own input and slots. Cancel, deny and handoff stop
-  queued work, and overflow is reported instead of silently discarded.
+- Each request keeps its own input and slots. A pronoun such as
+  `Do not refund order ORD1001; just track it` resolves to the one order
+  named before it in the message; with none or several, the order prompt is
+  kept. A yes/no advice question (`Do not refund ORD1001; should I return
+  it`) is answered from the knowledge lane instead of staging a return.
+  A request that follows a comma and a connector
+  (`Track order ORD1001, then refund order ORD1002 because damaged`) keeps
+  its own order and its own confirmation. A condition keeps its request
+  across a full stop or a standalone conjunction: `If it is damaged. Refund
+  order ORD1001 because defective` offers the status check first, like the
+  comma form. The same holds for 万一, 假设, 倘若, `in case` and a clause
+  closed by `的话`: `ORD1001 坏了的话，退货 ORD1001，原因是损坏` used to stage
+  the return. A conditional read asks about the order of its own request:
+  `如果 ORD1002 坏了，查一下 ORD1001 到哪了` used to track ORD1002, the order
+  of the condition.
+  Cancel, deny and handoff stop queued work, and overflow is reported instead
+  of silently discarded.
 - Compound replies are buffered, checked and aggregated with their source
   snapshots. They are excluded from shared answer caches.
 

@@ -136,6 +136,47 @@ class TestHandleAgentSuccess:
         await factory.handle_agent_node({"message": "查订单"})
         assert agent.run.await_args.kwargs["context_note"] == ""
 
+    async def test_multi_intent_pronoun_target_reaches_the_agent_through_the_note(self):
+        # The agent sees only this turn's primary span. "just track it" names
+        # no order, so the target resolved from the whole message has to
+        # travel in the note; without it the agent asks for an order.
+        agent = _agent_returning(AgentResult(response="已发货"))
+        factory = _make_factory(agent_service=agent)
+
+        state: DialogueState = {
+            "message": "just track it",
+            "user_id": 1,
+            "intent": "track_shipping",
+            "request_detection": {"intent": "track_shipping"},
+            "multi_intent_original_message": "Do not refund order ORD1001; just track it",
+        }
+        updates = await factory.handle_agent_node(state)
+
+        assert agent.run.await_args.kwargs["context_note"] == "对话中已知信息：order_id=ORD1001"
+        assert updates["filled_slots"] == {"order_id": "ORD1001"}
+        assert updates["pending_slots"] == []
+
+    async def test_conditional_read_order_reaches_the_agent_through_the_note(self):
+        # The agent sees the whole conditional span, which names the
+        # condition's order first. The order the read asks about travels in
+        # the note, and the collected state keeps it.
+        agent = _agent_returning(AgentResult(response="已发货"))
+        factory = _make_factory(agent_service=agent)
+
+        span = "如果 ORD1002 坏了，查一下 ORD1001 到哪了"
+        state: DialogueState = {
+            "message": span,
+            "user_id": 1,
+            "intent": "track_shipping",
+            "request_detection": {"intent": "track_shipping", "speech_act": "conditional"},
+            "multi_intent_original_message": span,
+        }
+        updates = await factory.handle_agent_node(state)
+
+        assert agent.run.await_args.kwargs["context_note"] == "对话中已知信息：order_id=ORD1001"
+        assert updates["filled_slots"] == {"order_id": "ORD1001"}
+        assert updates["pending_slots"] == []
+
 
 class TestHandleAgentFallback:
     async def test_provider_without_function_calling_falls_back(self):

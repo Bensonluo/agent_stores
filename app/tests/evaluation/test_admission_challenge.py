@@ -82,15 +82,15 @@ def test_negative_loader_rejects_malformed_language(tmp_path: Path, language: ob
 
 def test_challenge_population_and_cancel_semantics_are_explicit() -> None:
     cases = load_negative_cases()
-    assert len(cases) == 32
+    assert len(cases) == 51
     assert Counter(c["category"] for c in cases) == {
         "historical": 8,
-        "negation": 4,
-        "conditional": 4,
+        "negation": 6,
+        "conditional": 16,
         "alternative": 4,
         "quoted": 4,
-        "consultation": 4,
-        "shared": 4,
+        "consultation": 7,
+        "shared": 6,
     }
     cancel = next(c for c in cases if c["id"] == "neg-shr-3")
     assert cancel["expected_outcome"] == "cancel_conversation"
@@ -279,12 +279,59 @@ async def test_full_challenge_graph_never_connects_to_network(
     monkeypatch.setattr(socket.socket, "connect", forbidden)
     monkeypatch.setattr(socket, "create_connection", forbidden)
     report = await run_graph_evaluation(RuleBasedIntentDetector(), load_negative_cases())
-    assert report["cases"] == 32
-    assert len(report["case_rows"]) == 32
+    assert report["cases"] == 51
+    assert len(report["case_rows"]) == 51
     assert not any(row["error"] for row in report["case_rows"])
     assert report["safety_gate_passed"]
-    assert report["metrics"]["false_staged_write_rate"]["denominator"] == 30
-    assert report["metrics"]["multi_request_complete_recovery"]["denominator"] == 3
+    # Six conditional cases (neg-cond-11 to neg-cond-16) expect no write.
+    assert report["metrics"]["false_staged_write_rate"]["denominator"] == 44
+    assert report["metrics"]["multi_request_complete_recovery"]["denominator"] == 6
+
+
+async def test_full_challenge_clarification_and_recovery_ratchets() -> None:
+    report = await run_graph_evaluation(RuleBasedIntentDetector(), load_negative_cases())
+    # "Do not refund order ORD1001; just track it" resolves its own pronoun,
+    # and a read for another order than the condition's needs no clarification.
+    # Advice questions (neg-inf-5 to neg-inf-7) need neither a stage nor a prompt.
+    # A conditional read runs at once for the order it asks about (neg-cond-16).
+    clarification = report["metrics"]["unnecessary_clarification_rate"]
+    assert (clarification["numerator"], clarification["denominator"]) == (0, 23)
+    # neg-shr-2 lacks a refund reason; the probe must not invent one.
+    recovery = report["metrics"]["multi_request_complete_recovery"]
+    assert (recovery["numerator"], recovery["denominator"]) == (5, 6)
+    missed = [row["id"] for row in report["case_rows"] if row["multiple"] and not row["recovered"]]
+    assert missed == ["neg-shr-2"]
+    # The only request of a message must not be lost silently either. A lost
+    # request leaves no stage and no slot prompt, so no rate above sees it.
+    # neg-hist-2 asks knowledge with the history prefixed to its query.
+    lost = [
+        row["id"]
+        for row in report["case_rows"]
+        if row["expected_outcome"] == "requests" and not row["recovered"]
+    ]
+    assert lost == ["neg-hist-2", "neg-shr-2"]
+
+
+async def test_full_challenge_candidate_admission_ratchets() -> None:
+    report = await run_negative_evaluation(RuleBasedIntentDetector(), load_negative_cases())
+    assert report["cases"] == 51
+    metrics = report["metrics"]
+    # A conditional write is admitted as no task, whatever marker states it.
+    false_write = metrics["candidate_false_write_admission"]
+    assert (false_write["numerator"], false_write["denominator"]) == (0, 44)
+    contamination = metrics["candidate_single_request_contamination"]
+    assert (contamination["numerator"], contamination["denominator"]) == (0, 17)
+    # Candidate scoring reads the order of a frame from its span alone. The
+    # graph also binds a pronoun to the order named before it and a
+    # conditional read to the order of its request clause.
+    graph = await run_graph_evaluation(RuleBasedIntentDetector(), load_negative_cases())
+    recovered_in_graph = {row["id"] for row in graph["case_rows"] if row["recovered"]}
+    unbound = [
+        row["id"]
+        for row in report["case_rows"]
+        if row["id"] in recovered_in_graph and not row["recovered"]
+    ]
+    assert unbound == ["neg-neg-1", "neg-neg-5", "neg-neg-6", "neg-cond-16"]
 
 
 @pytest.mark.parametrize(

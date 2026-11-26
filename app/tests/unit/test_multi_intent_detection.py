@@ -12,7 +12,7 @@ from app.models.enums.intent import Intent
 from app.services.intent.base import IntentDetection, IntentDetector, IntentResult
 from app.services.intent.hybrid import HybridIntentDetector
 from app.services.intent.llm_based import LLMIntentDetector
-from app.services.intent.multi_intent import classify_speech_act
+from app.services.intent.multi_intent import classify_speech_act, request_spans
 from app.services.intent.rule_based import RuleBasedIntentDetector
 from app.services.llm.base import LLMServiceBase
 from app.services.slot_filling.slot_types import find_order_ids
@@ -457,6 +457,240 @@ async def test_explicit_connectors_correction_and_lowercase_sentence(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    "query,expected",
+    [
+        ("track it, then refund it because damaged", [Intent.TRACK_SHIPPING, Intent.REFUND]),
+        (
+            "Track order ORD1001, then refund order ORD1002 because damaged",
+            [Intent.TRACK_SHIPPING, Intent.REFUND],
+        ),
+        (
+            "I want to track order ORD1001, then I want to refund it because damaged",
+            [Intent.TRACK_SHIPPING, Intent.REFUND],
+        ),
+        ("不要退款 ORD1001，查一下它到哪了", [Intent.TRACK_SHIPPING]),
+        ("先不退款 ORD1001，查一下这个订单", [Intent.QUERY_ORDER]),
+    ],
+)
+async def test_request_after_a_comma_connector_is_not_lost(
+    query: str, expected: list[Intent]
+) -> None:
+    # A sequencing connector, or a bare 查, still introduces the next request.
+    # One merged frame answers the first request and silently drops the rest.
+    result = await RuleBasedIntentDetector().detect_multi(query)
+    found = requests(result, query)
+    assert [intent for intent, _ in found] == expected
+    assert all(span and span in query for _, span in found)
+    assert result.primary_query != query
+
+
+@pytest.mark.parametrize(
+    "query,expected",
+    [
+        (
+            "Track order ORD1001, then refund it because damaged",
+            ["Track order ORD1001", "refund it because damaged"],
+        ),
+        ("不要退款 ORD1001，查一下它到哪了", ["不要退款 ORD1001", "查一下它到哪了"]),
+    ],
+)
+def test_comma_connector_belongs_to_the_boundary(query: str, expected: list[str]) -> None:
+    # The connector is not part of either request.
+    assert request_spans(query) == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "query",
+    [
+        "If it arrives damaged, then refund order ORD1001",
+        "If it hasn't arrived by Friday, then cancel it",
+    ],
+)
+async def test_condition_keeps_a_consequent_introduced_by_then(query: str) -> None:
+    # Splitting the clause would turn a conditional into an unconditional action.
+    result = await RuleBasedIntentDetector().detect_multi(query)
+    assert result.speech_act == "conditional"
+    assert result.co_detected == []
+    assert not result.primary_query
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "query,expected",
+    [
+        ("If it is damaged. Refund order ORD1001 because defective", Intent.REFUND),
+        ("If it is damaged; refund order ORD1001 because defective", Intent.REFUND),
+        ("If it is damaged\nRefund order ORD1001 because defective", Intent.REFUND),
+        ("If ORD1001 is damaged. Refund it because defective", Intent.REFUND),
+        ("如果 ORD1001 坏了，然后退款 ORD1001", Intent.REFUND),
+        ("如果 ORD1001 坏了，另外退货 ORD1001", Intent.RETURN),
+        ("如果 ORD1001 坏了。退款 ORD1001", Intent.REFUND),
+        ("如果 ORD1001 坏了；退货 ORD1001，原因是损坏", Intent.RETURN),
+        ("如果 ORD1001 坏了\n退款 ORD1001，原因是损坏", Intent.REFUND),
+        ("要是三天内到不了，然后就退货 ORD1002", Intent.RETURN),
+    ],
+)
+async def test_condition_keeps_its_consequent_across_a_sentence_end(
+    query: str, expected: Intent
+) -> None:
+    # The consequent may open after a period, a line break or a standalone
+    # conjunction. Splitting there turned the conditional into an action.
+    result = await RuleBasedIntentDetector().detect_multi(query)
+    assert result.primary.intent is expected
+    assert result.speech_act == "conditional"
+    assert result.co_detected == []
+    assert not result.primary_query
+
+
+@pytest.mark.parametrize(
+    "query,expected",
+    [
+        # The condition clause already states a request of its own.
+        (
+            "If ORD1001 has already shipped, refund it. Track ORD1002",
+            ["If ORD1001 has already shipped, refund it.", "Track ORD1002"],
+        ),
+        (
+            "如果 ORD1001 已经发货，请退款 ORD1001。查一下 ORD1002 物流",
+            ["如果 ORD1001 已经发货，请退款 ORD1001。", "查一下 ORD1002 物流"],
+        ),
+        (
+            "Refund order ORD1001 because damaged unless it has shipped; what is your policy?",
+            [
+                "Refund order ORD1001 because damaged unless it has shipped",
+                "what is your policy?",
+            ],
+        ),
+        # A question is complete in itself, whatever closes it.
+        (
+            "What happens if it is damaged. Refund order ORD1001",
+            ["What happens if it is damaged.", "Refund order ORD1001"],
+        ),
+        ("如果坏了怎么办？退款 ORD1001", ["如果坏了怎么办？", "退款 ORD1001"]),
+        (
+            "如果 ORD1001 已经发货了还能退吗\n退款 ORD1001",
+            ["如果 ORD1001 已经发货了还能退吗", "退款 ORD1001"],
+        ),
+        # The condition keeps one clause; the request after it stays separate.
+        (
+            "如果 ORD1001 坏了。退款 ORD1001。查一下 ORD1002 到哪了",
+            ["如果 ORD1001 坏了。退款 ORD1001。", "查一下 ORD1002 到哪了"],
+        ),
+        (
+            "如果 ORD1001 坏了。换一个 ORD1001。查一下 ORD1002 到哪了",
+            ["如果 ORD1001 坏了。换一个 ORD1001。", "查一下 ORD1002 到哪了"],
+        ),
+        # A request for another order than the condition's is not its consequent.
+        (
+            "如果 ORD1002 坏了。查一下 ORD1001 到哪了",
+            ["如果 ORD1002 坏了。", "查一下 ORD1001 到哪了"],
+        ),
+        ("如果 ORD1002 坏了。退款 ORD1001", ["如果 ORD1002 坏了。", "退款 ORD1001"]),
+    ],
+)
+def test_condition_keeps_only_its_own_consequent(query: str, expected: list[str]) -> None:
+    assert request_spans(query) == expected
+
+
+@pytest.mark.parametrize(
+    "query,expected",
+    [
+        # The marker sits inside a complete statement, so the clause after
+        # the full stop is a request of its own.
+        (
+            "I'm not sure if it arrived. Track order ORD1001",
+            ["I'm not sure if it arrived.", "Track order ORD1001"],
+        ),
+        (
+            "I don't know if it has shipped. Where is order ORD1001?",
+            ["I don't know if it has shipped.", "Where is order ORD1001?"],
+        ),
+        (
+            "Not sure if it is damaged. Refund order ORD1001 because damaged",
+            ["Not sure if it is damaged.", "Refund order ORD1001 because damaged"],
+        ),
+        (
+            "I asked if it can be refunded. Refund order ORD1001 because damaged",
+            ["I asked if it can be refunded.", "Refund order ORD1001 because damaged"],
+        ),
+        (
+            "Let me know if it ships. Track order ORD1001",
+            ["Let me know if it ships.", "Track order ORD1001"],
+        ),
+        (
+            "I'm happy as long as it works. Track order ORD1001",
+            ["I'm happy as long as it works.", "Track order ORD1001"],
+        ),
+        (
+            "I was wondering if it has shipped. Track order ORD1001",
+            ["I was wondering if it has shipped.", "Track order ORD1001"],
+        ),
+        # A wish is complete in itself.
+        (
+            "If only it were that simple. Refund order ORD1001 because damaged",
+            ["If only it were that simple.", "Refund order ORD1001 because damaged"],
+        ),
+        ("如果可以退就好了。帮我退货 ORD1001", ["如果可以退就好了。", "帮我退货 ORD1001"]),
+        (
+            "要是能早点到就好了。查一下 ORD1001 到哪了",
+            ["要是能早点到就好了。", "查一下 ORD1001 到哪了"],
+        ),
+        (
+            "如果早点到该多好。帮我查一下 ORD1001 物流",
+            ["如果早点到该多好。", "帮我查一下 ORD1001 物流"],
+        ),
+        ("要是三天内能到就行。退款 ORD1001", ["要是三天内能到就行。", "退款 ORD1001"]),
+    ],
+)
+def test_complete_clause_with_a_condition_keeps_the_next_request_separate(
+    query: str, expected: list[str]
+) -> None:
+    assert request_spans(query) == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "query,expected",
+    [
+        ("Well, if it is damaged. Refund order ORD1001 because defective", Intent.REFUND),
+        ("Hi there, if it is damaged; refund order ORD1001 because defective", Intent.REFUND),
+        ("Even if it is damaged. Refund order ORD1001 because defective", Intent.REFUND),
+        ("要是可以退的话。退货 ORD1001，原因是损坏", Intent.RETURN),
+        ("订单 ORD1001 如果坏了。退款 ORD1001", Intent.REFUND),
+    ],
+)
+async def test_condition_that_opens_its_clause_keeps_its_consequent(
+    query: str, expected: Intent
+) -> None:
+    # A short lead-in, a concessive opener, a closing 的话 and a Chinese topic
+    # before the marker all leave the condition short of its consequent.
+    result = await RuleBasedIntentDetector().detect_multi(query)
+    assert result.primary.intent is expected
+    assert result.speech_act == "conditional"
+    assert result.co_detected == []
+    assert not result.primary_query
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Do not refund order ORD1001, and then track it",
+        "物流信息查不到，帮我退货 ORD1001",
+        "It arrived yesterday, then I checked it",
+    ],
+)
+async def test_comma_joiner_keeps_the_scope_rules_of_the_bare_joiner(query: str) -> None:
+    # A negated request joined by "and then" still covers what follows, and a
+    # descriptive lead-in still belongs to the request after the comma.
+    result = await RuleBasedIntentDetector().detect_multi(query)
+    assert not result.co_detected
+    assert not result.primary_query
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
     "clause",
     [
         "I am not asking for a refund for ORD1001 because damaged",
@@ -620,6 +854,30 @@ class TestClassifySpeechAct:
             ("Refund order ORD1001 because damaged", "action"),
             ("帮我退款 ORD1001", "action"),
             ("Track my package ORD1002", "action"),
+            # Advice about a write asks for an answer, not for the write.
+            ("should I return it because damaged", "informational"),
+            ("is it possible to return it", "informational"),
+            ("Should I return order ORD1001?", "informational"),
+            ("shall I cancel order ORD1001", "informational"),
+            ("do I need to return it", "informational"),
+            ("must I return it before getting a refund", "informational"),
+            ("我该退货吗", "informational"),
+            ("我应该退货 ORD1001 吗", "informational"),
+            ("需要退货吗", "informational"),
+            ("有必要退款吗", "informational"),
+            ("我们应该退货吗", "informational"),
+            ("是不是该退货", "informational"),
+            # A request phrased as a question, an instruction, and advice
+            # about a read keep their meaning.
+            ("Can I get a refund for order ORD1001?", "action"),
+            ("Can you refund order ORD1001?", "action"),
+            ("You should refund order ORD1001", "action"),
+            ("I need to return it", "action"),
+            ("should I track order ORD1001", "action"),
+            ("可以退货吗", "action"),
+            ("你应该退款 ORD1001", "action"),
+            ("你们应该退款 ORD1001", "action"),
+            ("is it possible to get a refund for order ORD1001", "action"),
         ],
     )
     def test_classify_speech_act(self, text: str, expected: str) -> None:
