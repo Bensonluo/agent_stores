@@ -204,9 +204,22 @@ a write or donating its permission to the next request.
   closed by `的话`: `ORD1001 坏了的话，退货 ORD1001，原因是损坏` used to stage
   the return. A conditional read asks about the order of its own request:
   `如果 ORD1002 坏了，查一下 ORD1001 到哪了` used to track ORD1002, the order
-  of the condition.
+  of the condition. The same holds without punctuation between the two
+  (`万一 ORD1002 坏了的话查一下 ORD1001 到哪了`). A softener such as
+  `如果方便的话` or `If needed` states no condition, so the request after it
+  stages its own confirmation. A statement that a refund or a return is due
+  (`应该退款 ORD1001，原因是损坏`) stages as well; only its question form
+  (`应该退款 ORD1001 吗`) asks for advice.
   Cancel, deny and handoff stop queued work, and overflow is reported instead
   of silently discarded.
+- Compound and refused messages keep their parts apart: `查一下 ORD1001，退款
+  ORD1002，原因是损坏` runs the lookup and stages the refund for ORD1002, `除非
+  ORD1001 坏了，退款 ORD1001，原因是损坏` offers the status check and stages
+  nothing, and `不退款 ORD1001` opens no task, so `我不打算退款 ORD1001，只查
+  一下到哪了` tracks ORD1001. Beside a waiting write, a cancel that travels
+  with other words (`好的，取消`), a cancel in request form and the decline
+  words (`不用了`, `never mind`) withdraw it; a question about the waiting
+  task is answered and the write keeps waiting.
 - Compound replies are buffered, checked and aggregated with their source
   snapshots. They are excluded from shared answer caches.
 

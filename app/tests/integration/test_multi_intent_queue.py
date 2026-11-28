@@ -689,3 +689,201 @@ async def test_failed_action_visibly_cancels_queued_requests(
     assert failed["state_stack"] == []
     assert "return order ORD1002 because defective" in failed["response"]
     assert "please send them again" in failed["response"]
+
+
+# ── Orders named outside the request's own clause ──
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("turns", "expected"),
+    [
+        # The order in the stated reason opened a second write of its own.
+        ("退货 ORD1001，原因是 ORD1002 发错货了 ||| 确认 ||| 确认", [("return", "ORD1001")]),
+        ("退款 ORD1001，因为 ORD1002 发错货了 ||| 确认 ||| 确认", [("refund", "ORD1001")]),
+        (
+            "Return order ORD1001 because order ORD1002 was wrong ||| confirm ||| confirm",
+            [("return", "ORD1001")],
+        ),
+        (
+            "退货 ORD1001 和 ORD1002，原因是 ORD1003 发错货了 ||| 确认 ||| 确认 ||| 确认",
+            [("return", "ORD1001"), ("return", "ORD1002")],
+        ),
+        (
+            "退货 ORD1001，原因是 ORD1002 发错货了而且包装也坏了看着像被人拆过，ORD1003 也退 ||| 确认 ||| 确认",
+            [("return", "ORD1001"), ("return", "ORD1003")],
+        ),
+        (
+            "退款 ORD1001，原因是 ORD1002 发错货了，查一下 ORD1003 ||| 确认 ||| 确认",
+            [("refund", "ORD1001"), ("query_order", "ORD1003")],
+        ),
+        # The request names no order of its own: the orders of its reason are
+        # what it is about, and both are returned.
+        (
+            "因为 ORD1001 和 ORD1002 坏了我想退货 ||| 确认 ||| 确认",
+            [("return", "ORD1001"), ("return", "ORD1002")],
+        ),
+        # The cancel glued to the end opened a return of its own.
+        ("退货 ORD1001 再取消 ORD1002 ||| 损坏 ||| 确认 ||| 确认", [("return", "ORD1001")]),
+        (
+            "Return order ORD1001 then cancel order ORD1002 ||| damaged ||| confirm ||| confirm",
+            [("return", "ORD1001")],
+        ),
+    ],
+)
+async def test_orders_outside_the_request_open_no_frame(
+    turns: str, expected: list[tuple[str, str]]
+) -> None:
+    from app.services.intent.rule_based import RuleBasedIntentDetector
+
+    graph, calls, _, _ = setup_graph(intent_detector=RuleBasedIntentDetector())
+    result: dict[str, Any] = {}
+    for turn in turns.split("|||"):
+        result = await invoke(graph, turn.strip(), thread="outside-order")
+    assert [(name, args["order_id"]) for name, args in calls] == expected
+    assert not result.get("state_stack") and not result.get("pending_slots")
+
+
+# ── A stated reason that leads in to its request ──
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("turns", "expected"),
+    [
+        # The order of the reason was staged and executed first.
+        ("因为 ORD1002 发错货了所以退款 ORD1001 ||| 确认", [("refund", "ORD1001")]),
+        ("因为 ORD1002 发错货了，所以我想退货 ORD1001 ||| 确认", [("return", "ORD1001")]),
+        ("因为 ORD1002 发错货了，ORD1001 我要退货 ||| 确认", [("return", "ORD1001")]),
+        ("因为 ORD1002 发错货了所以 ORD1001 我要退货 ||| 确认", [("return", "ORD1001")]),
+        # The label is the request's, not a noun of the reason.
+        ("因为 ORD1002 的退款被拒绝了我想退货 ORD1001 ||| 确认", [("return", "ORD1001")]),
+        # A read runs at once, on the order the request names.
+        ("因为 ORD1002 发错货了所以查一下 ORD1001 到哪了", [("track_shipping", "ORD1001")]),
+        ("因为 ORD1002 还没到货所以我想查 ORD1001", [("query_order", "ORD1001")]),
+        (
+            "Because order ORD1002 was wrong I want to refund order ORD1001 ||| confirm",
+            [("refund", "ORD1001")],
+        ),
+        (
+            "Because the refund for ORD1002 is stuck I want to return order ORD1001 ||| confirm",
+            [("return", "ORD1001")],
+        ),
+        (
+            "Since ORD1002 arrived broken I need to return ORD1001 ||| confirm",
+            [("return", "ORD1001")],
+        ),
+        (
+            "Because order ORD1002 was wrong I want to track order ORD1001",
+            [("track_shipping", "ORD1001")],
+        ),
+        (
+            "Because order ORD1002 was wrong I want to look up order ORD1001",
+            [("query_order", "ORD1001")],
+        ),
+    ],
+)
+async def test_leading_reason_targets_no_order_of_its_own(
+    turns: str, expected: list[tuple[str, str]]
+) -> None:
+    from app.services.intent.rule_based import RuleBasedIntentDetector
+
+    graph, calls, _, _ = setup_graph(intent_detector=RuleBasedIntentDetector())
+    result: dict[str, Any] = {}
+    for turn in turns.split("|||"):
+        result = await invoke(graph, turn.strip(), thread="leading-reason")
+    assert [(name, args["order_id"]) for name, args in calls] == expected
+    assert not result.get("state_stack") and not result.get("pending_slots")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("turns", "expected"),
+    [
+        # The reason was a span of its own: the request came without a reason
+        # and asked for one.
+        ("因为 ORD1002 发错货了，退款 ORD1001 ||| 确认", [("refund", "ORD1001")]),
+        ("因为 ORD1002 发错货了，退货 ORD1001 ||| 确认", [("return", "ORD1001")]),
+        ("因为 ORD1002 发错货了。我要退货 ||| 确认", [("return", "ORD1002")]),
+        ("因为尺寸不合适。退货 ORD1001 ||| 确认", [("return", "ORD1001")]),
+        ("因为申请退款被拒绝了，退货 ORD1001 ||| 确认", [("return", "ORD1001")]),
+        ("因为 ORD1002 的退款被拒绝了，退货 ORD1001 ||| 确认", [("return", "ORD1001")]),
+        # A frustration word would hand off before the request is read.
+        ("因为退款失败了，退款 ORD1001 ||| 确认", [("refund", "ORD1001")]),
+        (
+            "因为退款 ORD1002 被拒绝了所以 ORD1001 我要退货 ||| 确认",
+            [("return", "ORD1001")],
+        ),
+        (
+            "因为申请退款 ORD1002 被拒绝了所以 ORD1001 我要退货 ||| 确认",
+            [("return", "ORD1001")],
+        ),
+        (
+            "Because order ORD1002 was wrong, refund order ORD1001 ||| confirm",
+            [("refund", "ORD1001")],
+        ),
+        # A read runs at once, on the order the request names.
+        ("因为 ORD1002 发错货了，查一下 ORD1001 到哪了", [("track_shipping", "ORD1001")]),
+        ("Because order ORD1002 was wrong, check order ORD1001", [("query_order", "ORD1001")]),
+        # A stated reason alone, or with a statement after it, opens no write.
+        ("因为 ORD1002 的退款被拒绝了 ||| 确认", []),
+        ("因为申请退款被拒绝了 ||| 确认", []),
+        ("因为 ORD1002 的退款被拒绝了，一直没到账 ||| 确认", []),
+    ],
+)
+async def test_reason_across_a_separator_stays_with_its_request(
+    turns: str, expected: list[tuple[str, str]]
+) -> None:
+    from app.services.intent.rule_based import RuleBasedIntentDetector
+
+    graph, calls, _, _ = setup_graph(intent_detector=RuleBasedIntentDetector())
+    result: dict[str, Any] = {}
+    for turn in turns.split("|||"):
+        result = await invoke(graph, turn.strip(), thread="stated-reason")
+    assert [(name, args["order_id"]) for name, args in calls] == expected
+    assert not result.get("state_stack") and not result.get("pending_slots")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("turns", "call", "reason"),
+    [
+        # The confirmation showed the request inside the reason, and the
+        # write carried it ("…所以退款 ORD").
+        (
+            "因为 ORD1002 发错货了所以退款 ORD1001 ||| 确认",
+            ("refund", "ORD1001"),
+            "ORD1002 发错货了",
+        ),
+        ("因为尺寸不合适所以退货 ORD1001 ||| 确认", ("return", "ORD1001"), "尺寸不合适"),
+        ("因为 ORD1002 发错货了所以我要退货 ||| 确认", ("return", "ORD1002"), "ORD1002 发错货了"),
+        ("因为 ORD1002 发错货了所以换货 ||| 确认", ("return", "ORD1002"), "ORD1002 发错货了"),
+        ("因为没想要所以退货 ORD1001 ||| 确认", ("return", "ORD1001"), "没想要"),
+        ("因为商家不理我所以要退货 ORD1001 ||| 确认", ("return", "ORD1001"), "商家不理我"),
+        (
+            "Because it broke, can you refund order ORD1001 ||| confirm",
+            ("refund", "ORD1001"),
+            "it broke",
+        ),
+        (
+            "Because order ORD1002 was wrong I want to refund order ORD1001 ||| confirm",
+            ("refund", "ORD1001"),
+            "order ORD1002 was wrong",
+        ),
+    ],
+)
+async def test_staged_write_shows_the_stated_reason_alone(
+    turns: str, call: tuple[str, str], reason: str
+) -> None:
+    from app.services.intent.rule_based import RuleBasedIntentDetector
+
+    graph, calls, _, _ = setup_graph(intent_detector=RuleBasedIntentDetector())
+    first, second = (part.strip() for part in turns.split("|||"))
+    result: dict[str, Any] = await invoke(graph, first, thread="stated-reason")
+    staged = (result.get("pending_confirmation") or {}).get("args")
+    assert staged == {"order_id": call[1], "reason": reason}
+    assert not calls
+
+    result = await invoke(graph, second, thread="stated-reason")
+    assert [(name, args["order_id"]) for name, args in calls] == [call]
+    assert calls[0][1]["reason"] == reason

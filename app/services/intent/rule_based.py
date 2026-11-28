@@ -7,7 +7,7 @@ Fast, lightweight intent detection for customer service scenarios.
 import re
 from typing import Any
 
-from app.models.enums.intent import TASK_INTENTS, Intent
+from app.models.enums.intent import RAG_INTENTS, TASK_INTENTS, Intent
 from app.services.intent.base import CoDetectedIntent, IntentDetection, IntentDetector, IntentResult
 
 # Human-handoff vocabulary, shared by the detector's HANDOFF arm and the
@@ -380,7 +380,15 @@ class RuleBasedIntentDetector(IntentDetector):
                         # explicit cancel request produced an order-status
                         # query instead (detector probe, 2026-10-03).
                         r"(?:want\s+to|would\s+like\s+to|like\s+to|going\s+to)\s+cancel",
-                        r"^cancel\b",
+                        # The same command behind a lead word or clause:
+                        # "yes, cancel the refund", "Please cancel my order",
+                        # "no, cancel it". The keyword ties the refund or the
+                        # order keyword the command names; this arm stood only
+                        # at the start of the turn, and the tie went to that
+                        # request. With a write waiting, the turn left it
+                        # armed, and the next "confirm" ran what was being
+                        # cancelled.
+                        r"(?:^|[,，;；.。!！]\s*|(?:yes|ok|okay|sure|please|kindly|no|nope|nah)\s+)cancel\b",
                     ],
                     "weight": 1.3,
                 },
@@ -499,11 +507,16 @@ class RuleBasedIntentDetector(IntentDetector):
         scoring and its public API remain unchanged.
         """
         from app.services.intent.multi_intent import (
+            after_way_of_asking,
             classify_speech_act,
             is_blocked_request,
+            lookup_clause,
+            request_clause,
             request_spans,
             shared_target_count,
+            states_request_after_reason,
             visible_text,
+            without_way_of_asking,
         )
 
         spans = request_spans(query)
@@ -511,15 +524,55 @@ class RuleBasedIntentDetector(IntentDetector):
         suppressed = 0
         unresolved = 0
         for span in spans:
+            # A clause that is only a way of asking states nothing of its own.
+            # Read alone, its cue ("请" in "请问") made it a request without a
+            # label: beside an open prompt it was kept as the answer of the
+            # prompt and staged the task with the word as its reason, and
+            # behind an acknowledgement it read as the confirm word. The span
+            # is read as if the clause was not there; the question it opens is
+            # asked for from the word on.
+            question = without_way_of_asking(after_way_of_asking(span))
+            span = without_way_of_asking(span)
+            if not span:
+                continue
             act = classify_speech_act(span)
             # A conditional clause carries an action the user wants only if
             # a condition holds: keep the frame tagged for admission instead
             # of silently dropping the request (B3). Negations, deferrals
-            # and quoted mentions remain suppressed.
-            if is_blocked_request(span) and act != "conditional":
+            # and quoted mentions remain suppressed. An informational clause
+            # ("不退款怎么办") takes the knowledge lane, where no task can
+            # come from it, so a blocked word in it withholds nothing.
+            if is_blocked_request(span) and act not in {"conditional", "informational"}:
                 suppressed += 1
                 continue
-            result = await self.detect_with_confidence(visible_text(span), context)
+            # A stated reason in front of the request labels nothing: the
+            # label is the request's ("因为 ORD1002 的退款一直不到账我想退货
+            # ORD1001" asks for a return).
+            request = request_clause(span)
+            result = await self.detect_with_confidence(visible_text(request), context)
+            if result.intent is Intent.UNKNOWN and act == "action":
+                # The rules give an unlabelled lookup ("查一下 ORD1001") no
+                # label. It is the read it opens, of the order that clause
+                # names. Left unknown, it answered nothing on a turn of its
+                # own and stayed glued to a request that followed it, which
+                # then took the looked-up order for its own. A label the
+                # rules do give stands: a shipping question is no order read.
+                # The clause is sought in the request, not in a stated reason
+                # in front of it.
+                clause = lookup_clause(visible_text(request))
+                if clause:
+                    result = IntentResult(Intent.QUERY_ORDER, 0.5)
+                    span = clause
+            if (
+                result.intent is not Intent.UNKNOWN
+                and act == "action"
+                and not states_request_after_reason(span)
+            ):
+                # A stated reason that states no request is no task: its write
+                # words name what went wrong ("因为 ORD1002 的退款被拒绝了"
+                # opened a refund for ORD1002).
+                unresolved += 1
+                continue
             if (
                 result.intent
                 in {
@@ -546,6 +599,10 @@ class RuleBasedIntentDetector(IntentDetector):
                 )
                 if not active_slot_answer:
                     continue
+            if question and result.intent in RAG_INTENTS:
+                # The word opens the question: the knowledge lane is asked for
+                # it alone, as the policy lane is asked ("好的，请问，退款要多久").
+                span = question
             found.extend(
                 (result, span, act, index)
                 for index in range(shared_target_count(result.intent, span, act))

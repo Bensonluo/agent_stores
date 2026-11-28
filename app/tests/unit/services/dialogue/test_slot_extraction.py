@@ -189,14 +189,29 @@ class TestCollectSlotsNodeLLMPass:
         state = DialogueState(
             message="坏的",
             intent="refund",
+            filled_slots={"order_id": "A99"},
+            pending_slots=["reason"],
+        )
+
+        result = await factory.collect_slots_node(state)
+
+        assert len(llm.calls) == 1  # LLM was attempted
+        assert result["filled_slots"]["reason"] == "坏的"  # heuristic fired
+
+    async def test_heuristic_order_id_keeps_the_order_id_shape(self) -> None:
+        # The heuristic used to file "坏的" as the order number of the refund.
+        factory = _factory(None)
+        state = DialogueState(
+            message="坏的",
+            intent="refund",
             filled_slots={},
             pending_slots=["order_id", "reason"],
         )
 
         result = await factory.collect_slots_node(state)
 
-        assert len(llm.calls) == 1  # LLM was attempted
-        assert result["filled_slots"]["order_id"] == "坏的"  # heuristic fired
+        assert result["filled_slots"] == {}
+        assert result["pending_slots"] == ["order_id", "reason"]
 
     async def test_disabled_flag_skips_llm(self) -> None:
         from app.config.settings import get_settings
@@ -231,6 +246,97 @@ class TestCollectSlotsNodeLLMPass:
         await factory.collect_slots_node(state)
 
         assert llm.calls == []
+
+    async def test_acknowledgement_answer_is_not_sent_to_the_llm(self) -> None:
+        llm = _StubLLM('{"reason": "yes"}')
+        factory = _factory(llm)
+        state = DialogueState(
+            message="yes",
+            intent="refund",
+            filled_slots={"order_id": "A99"},
+            pending_slots=["reason"],
+        )
+
+        result = await factory.collect_slots_node(state)
+
+        # "yes" to "what is the reason?" names no reason.
+        assert llm.calls == []
+        assert result["filled_slots"] == {"order_id": "A99"}
+        assert result["pending_slots"] == ["reason"]
+
+    async def test_llm_order_id_keeps_the_order_id_shape(self) -> None:
+        llm = _StubLLM('{"order_id": "yes"}')
+        factory = _factory(llm)
+        state = DialogueState(
+            message="订单号我记不清了",
+            intent="refund",
+            filled_slots={},
+            pending_slots=["order_id", "reason"],
+        )
+
+        result = await factory.collect_slots_node(state)
+
+        assert len(llm.calls) == 1
+        assert result["filled_slots"] == {}
+        assert result["pending_slots"] == ["order_id", "reason"]
+
+    @pytest.mark.parametrize(
+        ("turn", "content"),
+        [
+            ("ORD1001", '{"reason": "ORD1001"}'),
+            ("ORD1002", '{"reason": "ORD1002"}'),
+            ("订单号 ORD1001", '{"reason": "ORD1001", "order_id": "ORD1001"}'),
+        ],
+    )
+    async def test_llm_reason_is_not_taken_from_an_order_number(
+        self, turn: str, content: str
+    ) -> None:
+        llm = _StubLLM(content)
+        factory = _factory(llm)
+        state = DialogueState(
+            message=turn,
+            intent="refund",
+            filled_slots={"order_id": "A99"},
+            pending_slots=["reason"],
+        )
+
+        result = await factory.collect_slots_node(state)
+
+        # The number answers the order question, which is not open.
+        assert result["filled_slots"] == {"order_id": "A99"}
+        assert result["pending_slots"] == ["reason"]
+
+    async def test_llm_order_of_an_order_number_answer_fills_the_open_order(self) -> None:
+        llm = _StubLLM('{"order_id": "ORD1002", "reason": "ORD1002"}')
+        factory = _factory(llm)
+        state = DialogueState(
+            message="ORD1002",
+            intent="refund",
+            filled_slots={},
+            pending_slots=["order_id", "reason"],
+        )
+
+        result = await factory.collect_slots_node(state)
+
+        # The order is the answer; the reason is still asked.
+        assert result["filled_slots"] == {"order_id": "ORD1002"}
+        assert result["pending_slots"] == ["reason"]
+
+    async def test_llm_order_of_a_complaint_answer_fills_the_optional_order(self) -> None:
+        llm = _StubLLM('{"order_id": "ORD1001", "category": "ORD1001"}')
+        factory = _factory(llm)
+        state = DialogueState(
+            message="ORD1001",
+            intent="complaint",
+            filled_slots={},
+            pending_slots=["category", "description"],
+        )
+
+        result = await factory.collect_slots_node(state)
+
+        # The order of a complaint is optional: the number still fills it.
+        assert result["filled_slots"] == {"order_id": "ORD1001"}
+        assert result["pending_slots"] == ["category", "description"]
 
 
 # ── Finding ① (2026-09-30): rule-path resilience under extractor outage ───
@@ -363,3 +469,389 @@ class TestComplaintDescriptionOutageTerminator:
         result = await factory.collect_slots_node(state)
 
         assert "description" not in result["filled_slots"]
+
+
+class TestReasonValueHoldsTheReasonAlone:
+    """The reason slot stores the reason, not what follows it in the turn.
+
+    The patterns take up to 20 (zh) / 40 (en) characters after the cue, so
+    the value kept a softener ("原因是损坏，如果方便的话"), a question tag,
+    the sentence terminator, or the next request ("原因是损坏，帮我退货
+    ORD1002，原因是尺寸不合适" → "损坏，帮我退货 ORD1002，原因是尺").
+    """
+
+    @pytest.mark.parametrize(
+        ("intent", "message", "expected"),
+        [
+            # A softener or a politeness note after the reason.
+            ("refund", "退款 ORD1001，原因是损坏，如果方便的话", "损坏"),
+            (
+                "refund",
+                "退款 ORD1001，原因是损坏，可以的话，帮我退货 ORD1002，原因是尺寸不合适",
+                "损坏",
+            ),
+            (
+                "return",
+                "退货 ORD1002，因为尺码偏小，穿着不合身，如果方便的话",
+                "尺码偏小，穿着不合身",
+            ),
+            ("refund", "退款 ORD1001，原因是损坏，麻烦的话明天处理", "损坏"),
+            ("refund", "退款 ORD1001，原因是坏了，不急", "坏了"),
+            ("refund", "退款 ORD1001，原因是坏了，谢谢", "坏了"),
+            ("refund", "Refund order ORD1001 because damaged, if possible", "damaged"),
+            (
+                "refund",
+                "Refund order ORD1001 because it is damaged, if possible. Return order ORD1002",
+                "it is damaged",
+            ),
+            ("return", "Return order ORD1002 because it does not fit, please", "it does not fit"),
+            ("refund", "Refund order ORD1001 because it is broken, thanks", "it is broken"),
+            ("refund", "Refund order ORD1001 because damaged, no rush, thanks", "damaged"),
+            # The sentence terminator and the sentence after it.
+            ("refund", "退款 ORD1001，原因是损坏。", "损坏"),
+            ("refund", "退款 ORD1001，原因是质量有问题！", "质量有问题"),
+            ("refund", "退款 ORD1001，因为尺寸不合适？", "尺寸不合适"),
+            (
+                "refund",
+                "如果方便的话。帮我退款 ORD1001，原因是损坏。如果 ORD1002 坏了。退款 ORD1002，原因是损坏",
+                "损坏",
+            ),
+            (
+                "refund",
+                "If needed. Refund order ORD1001 because damaged. Return order ORD1002 because wrong size",
+                "damaged",
+            ),
+            ("refund", "Refund order ORD1001. Reason: damaged. Thanks", "damaged"),
+            # A second request in the same sentence.
+            ("refund", "退款 ORD1001，原因是损坏；帮我退货 ORD1002", "损坏"),
+            ("refund", "退款 ORD1001，原因是损坏，帮我退货 ORD1002，原因是尺寸不合适", "损坏"),
+            ("refund", "退款 ORD1001，原因是损坏，退货 ORD1002，原因是尺寸不合适", "损坏"),
+            (
+                "refund",
+                "Refund order ORD1001 because it is damaged; return order ORD1002",
+                "it is damaged",
+            ),
+            (
+                "refund",
+                "Refund order ORD1001 because damaged, return order ORD1002 because wrong size",
+                "damaged",
+            ),
+            # A closing question tag.
+            ("return", "退货 ORD1002，原因是尺寸不合适，对吗", "尺寸不合适"),
+            ("refund", "退款 ORD1001，原因是不想要了，可以吗", "不想要了"),
+            ("refund", "退款 ORD1001，原因是尺寸不合适，对吗？如果不合适我想退货", "尺寸不合适"),
+            ("refund", "Refund order ORD1001 because it is damaged, right?", "it is damaged"),
+            # A reason of several clauses stays whole.
+            ("refund", "退款 ORD1001，原因是商品有划痕，包装也破了", "商品有划痕，包装也破了"),
+            ("refund", "退款 ORD1001，原因是尺寸不合适，穿着不合身", "尺寸不合适，穿着不合身"),
+            (
+                "refund",
+                "退款 ORD1001，原因是质量问题，另外物流也太慢了",
+                "质量问题，另外物流也太慢了",
+            ),
+            (
+                "refund",
+                "Refund order ORD1001 because it arrived broken, the box was crushed",
+                "it arrived broken, the box was crushed",
+            ),
+            (
+                "refund",
+                "退款 ORD1001，原因是收到的是 3.5 米的，太长了",
+                "收到的是 3.5 米的，太长了",
+            ),
+            ("refund", "退款 ORD1001，原因是 e.g. 尺寸不对", "e.g. 尺寸不对"),
+            # A clause that declines at every prompt ends the reason of a request.
+            ("refund", "退款 ORD1002，原因是损坏，我不用了", "损坏"),
+            ("refund", "退款 ORD1002，原因是损坏，不用了", "损坏"),
+            ("refund", "退款 ORD1002，原因是买多了，那算了", "买多了"),
+            (
+                "refund",
+                "Refund order ORD1002 because it arrived broken, never mind",
+                "it arrived broken",
+            ),
+            ("refund", "Refund order ORD1002 because damaged, forget it", "damaged"),
+            ("refund", "Refund order ORD1002 because it broke, stop", "it broke"),
+            ("refund", "Refund order ORD1002 because it broke, I changed my mind", "it broke"),
+            # The words are the reason itself, or a clause of it.
+            ("return", "退货 ORD1002，原因是不想要了", "不想要了"),
+            ("refund", "退款 ORD1002，原因是用不了", "用不了"),
+            ("refund", "退款 ORD1002，原因是买多了，不想留了", "买多了，不想留了"),
+            ("return", "退货 ORD1002，原因是尺寸不合适，不要了", "尺寸不合适，不要了"),
+            ("return", "退货 ORD1001，原因是颜色不对，不想要了", "颜色不对，不想要了"),
+            (
+                "refund",
+                "Refund order ORD1002 because it broke, I no longer need it",
+                "it broke, I no longer need it",
+            ),
+            # An answer that carries the cue states no request: the clause is
+            # part of its reason, as it is without the cue.
+            ("return", "原因是尺寸不合适，不换了", "尺寸不合适，不换了"),
+            ("refund", "because it broke, never mind", "it broke, never mind"),
+            # A reason without any of these is unchanged.
+            ("refund", "因为质量问题", "质量问题"),
+            ("refund", "because it arrived broken", "it arrived broken"),
+            ("return", "item arrived damaged", "damaged"),
+        ],
+    )
+    def test_reason_ends_where_the_reason_ends(
+        self, intent: str, message: str, expected: str
+    ) -> None:
+        from app.services.slot_filling.slot_types import extract_slots_from_message
+
+        result = extract_slots_from_message(intent, message, {})
+
+        assert result.get("reason") == expected
+
+    @pytest.mark.parametrize(
+        ("intent", "message"),
+        [
+            ("refund", "退款 ORD1001，原因是，可以的话"),
+            ("refund", "退款 ORD1001，原因是。"),
+            ("refund", "Refund order ORD1001 because , if possible"),
+        ],
+    )
+    def test_nothing_after_the_cue_leaves_the_reason_unfilled(
+        self, intent: str, message: str
+    ) -> None:
+        from app.services.slot_filling.slot_types import extract_slots_from_message
+
+        result = extract_slots_from_message(intent, message, {})
+
+        assert "reason" not in result
+
+
+class TestReasonAnswerHoldsTheReasonAlone:
+    """An answer to the reason prompt gets the clip of a captured reason.
+
+    A clause that declines ends the reason of a request only (the class
+    before): an answer that ends in one states a reason of the item.
+    """
+
+    @pytest.mark.parametrize(
+        ("answer", "expected"),
+        [
+            ("尺寸不合适，可以的话", "尺寸不合适"),
+            ("尺寸不合适。", "尺寸不合适"),
+            ("不想要了，对吗", "不想要了"),
+            # An answer that ends in a decline clause states one reason of the
+            # item: the clause ends the reason of a request only.
+            ("坏了，不用了", "坏了，不用了"),
+            ("it broke, never mind", "it broke, never mind"),
+            ("坏了，谢谢", "坏了"),
+            ("尺码偏小，穿着不合身", "尺码偏小，穿着不合身"),
+            ("不好吃", "不好吃"),
+        ],
+    )
+    async def test_reason_answer_keeps_the_reason_alone(self, answer: str, expected: str) -> None:
+        factory = _factory(_StubLLM("{}"))
+        state = DialogueState(
+            message=answer,
+            intent="refund",
+            filled_slots={"order_id": "ORD1001"},
+            pending_slots=["reason"],
+        )
+
+        result = await factory.collect_slots_node(state)
+
+        assert result["filled_slots"]["reason"] == expected
+
+
+class TestFrameOrderComesFromTheRequestTargets:
+    """Shared-target expansion binds every frame to an order of the request."""
+
+    @pytest.mark.parametrize(
+        ("message", "entity_index", "expected"),
+        [
+            # The order in the reason stood before a second order of the request.
+            (
+                "退货 ORD1001，原因是 ORD1002 发错货了而且包装也坏了看着像被人拆过，ORD1003 也退",
+                1,
+                "ORD1003",
+            ),
+            # The orders of the request itself.
+            ("退款 ORD1001 和 ORD1002", 1, "ORD1002"),
+            ("退货 ORD1001 和 ORD1002，原因是 ORD1003 发错货了", 1, "ORD1002"),
+            ("Refund orders ORD1001 and ORD1002 because damaged", 1, "ORD1002"),
+            ("退货 ORD1001，原因是 ORD1002 发错货了", 0, "ORD1001"),
+            # A stated reason leads in to the request: its order is not the
+            # target of the request.
+            ("因为 ORD1002 发错货了所以退款 ORD1001", 0, "ORD1001"),
+            ("因为 ORD1002 发错货了，ORD1001 我要退货", 0, "ORD1001"),
+            ("因为 ORD1002 发错货了所以 ORD1001 我要退货", 0, "ORD1001"),
+            ("因为 ORD1001 和 ORD1002 坏了我想退货", 0, "ORD1001"),
+            ("因为 ORD1001 和 ORD1002 坏了我想退货", 1, "ORD1002"),
+        ],
+    )
+    def test_frame_takes_the_target_of_its_index(
+        self, message: str, entity_index: int, expected: str
+    ) -> None:
+        from app.services.slot_filling.slot_types import extract_slots_for_frame
+
+        result = extract_slots_for_frame("refund", message, {}, entity_index)
+
+        assert result["order_id"] == expected
+
+    def test_leading_reason_stays_available_to_its_request(self) -> None:
+        from app.services.slot_filling.slot_types import extract_slots_for_frame
+
+        result = extract_slots_for_frame("refund", "因为尺寸不合适所以退款 ORD1001", {}, 0)
+
+        assert result["order_id"] == "ORD1001"
+        assert result["reason"]
+
+    @pytest.mark.parametrize(
+        ("intent", "message", "order"),
+        [
+            # The request is a clause of its own after the reason: its order is
+            # its own, and the reason stays with it.
+            ("refund", "因为 ORD1002 发错货了，退款 ORD1001", "ORD1001"),
+            ("return", "因为 ORD1002 的退款被拒绝了，退货 ORD1001", "ORD1001"),
+            ("return", "因为 ORD1002 发错货了。我要退货", "ORD1002"),
+            ("return", "因为尺寸不合适。退货 ORD1001", "ORD1001"),
+            ("refund", "Because order ORD1002 was wrong, refund order ORD1001", "ORD1001"),
+            ("return", "因为退款 ORD1002 被拒绝了所以 ORD1001 我要退货", "ORD1001"),
+        ],
+    )
+    def test_request_after_a_reason_keeps_the_reason(
+        self, intent: str, message: str, order: str
+    ) -> None:
+        from app.services.slot_filling.slot_types import extract_slots_for_frame
+
+        result = extract_slots_for_frame(intent, message, {}, 0)
+
+        assert result["order_id"] == order
+        assert result["reason"]
+
+
+class TestReasonEndsInFrontOfItsRequest:
+    """A stated reason that leads in to its request ends where the request starts."""
+
+    @pytest.mark.parametrize(
+        ("intent", "message", "expected"),
+        [
+            # No separator parts the reason from the request: the value ran
+            # into the request and stopped at the character cap.
+            ("refund", "因为 ORD1002 发错货了所以退款 ORD1001", "ORD1002 发错货了"),
+            ("return", "因为尺寸不合适所以退货 ORD1001", "尺寸不合适"),
+            ("return", "因为 ORD1002 坏了所以我要退货 ORD1001", "ORD1002 坏了"),
+            ("return", "因为 ORD1002 发错货了想退货 ORD1001", "ORD1002 发错货了"),
+            ("return", "因为尺寸不合适就退货 ORD1001", "尺寸不合适"),
+            ("return", "因为 ORD1002 发错货了所以 ORD1001 我要退货", "ORD1002 发错货了"),
+            ("refund", "由于 ORD1002 发错货了所以退款 ORD1001", "ORD1002 发错货了"),
+            ("refund", "原因是 ORD1002 发错货了所以退款 ORD1001", "ORD1002 发错货了"),
+            ("return", "因为 ORD1002 发错货了所以我要退货", "ORD1002 发错货了"),
+            ("refund", "因为 ORD1002 发错货了所以退款", "ORD1002 发错货了"),
+            ("return", "因为申请退款被拒绝了所以 ORD1001 我要退货", "申请退款被拒绝了"),
+            ("return", "因为退款 ORD1002 被拒绝了所以 ORD1001 我要退货", "退款 ORD1002 被拒绝了"),
+            ("return", "因为 ORD1002 的退款被拒绝了所以退货 ORD1001", "ORD1002 的退款被拒绝了"),
+            ("return", "因为质量有问题所以退货 ORD1001", "质量有问题"),
+            # The words that lead into the request are no part of the reason.
+            ("refund", "因为 ORD1002 发错货了所以请退款 ORD1001", "ORD1002 发错货了"),
+            ("refund", "因为 ORD1002 发错货了所以帮我退款 ORD1001", "ORD1002 发错货了"),
+            ("refund", "因为 ORD1002 发错货了所以我想请帮我退款 ORD1001", "ORD1002 发错货了"),
+            ("return", "因为尺码买错了我要退货 ORD1001", "尺码买错了"),
+            ("return", "因为商家不理我所以要退货 ORD1001", "商家不理我"),
+            # A modal that opens the reason is its own.
+            ("return", "因为要出差所以退货 ORD1001", "要出差"),
+            ("return", "因为 ORD1002 坏了还是退货 ORD1001", "ORD1002 坏了"),
+            # A word of the reason that ends in a modal stays whole.
+            ("return", "因为没想要所以退货 ORD1001", "没想要"),
+            ("return", "因为我不想要了所以退货 ORD1001", "我不想要了"),
+            # A bare verb that ends the text is the request.
+            ("return", "因为 ORD1002 发错货了所以换货", "ORD1002 发错货了"),
+            ("refund", "因为 ORD1002 发错货了所以退款吧", "ORD1002 发错货了"),
+            # The subject of the request is no part of the reason; a 我 that
+            # the reason needs stays ("不理我").
+            ("return", "因为 ORD1002 坏了所以 ORD1001 退货", "ORD1002 坏了"),
+            ("return", "因为商家不理我退货 ORD1001", "商家不理我"),
+            ("return", "因为坏了就要退货 ORD1001", "坏了"),
+            ("return", "因为 ORD1002 坏了所以我想请帮我退货 ORD1001", "ORD1002 坏了"),
+            # A modal behind a connective is the reason's own, as is one that
+            # opens the reason.
+            ("return", "因为size不是我想要所以退货 ORD1001", "size不是我想要"),
+            ("return", "因为我要出差所以退货 ORD1001", "我要出差"),
+            ("return", "因为不能穿所以退货 ORD1001", "不能穿"),
+            ("return", "因为太重了我想换货", "太重了"),
+            # Other connectives and politeness words.
+            ("return", "由于 ORD1002 坏了因此我要退货 ORD1001", "ORD1002 坏了"),
+            ("return", "因为 ORD1002 坏了于是退货 ORD1001", "ORD1002 坏了"),
+            ("return", "因为 ORD1002 坏了那就退货 ORD1001", "ORD1002 坏了"),
+            ("refund", "因为 ORD1002 发错货了所以麻烦退款 ORD1001", "ORD1002 发错货了"),
+            ("refund", "因为 ORD1002 发错货了所以请帮我退款 ORD1001", "ORD1002 发错货了"),
+            # A reason of two characters, and a request that names no order.
+            ("return", "因为坏了所以退货 ORD1001", "坏了"),
+            ("return", "因为 ORD1002 坏了所以我要退货", "ORD1002 坏了"),
+            # A separator ended the value before: it is the same value.
+            ("refund", "因为 ORD1002 发错货了，退款 ORD1001", "ORD1002 发错货了"),
+            ("refund", "因为 ORD1002 发错货了。退款 ORD1001", "ORD1002 发错货了"),
+            ("return", "因为尺寸不合适，可以的话退货 ORD1001", "尺寸不合适"),
+            ("return", "因为 ORD1002 坏了的话，退货 ORD1001", "ORD1002 坏了的话"),
+            # English
+            (
+                "refund",
+                "Because order ORD1002 was wrong I want to refund order ORD1001",
+                "order ORD1002 was wrong",
+            ),
+            ("refund", "Because it broke, can you refund order ORD1001", "it broke"),
+            (
+                "return",
+                "Because it arrived broken so please return order ORD1001",
+                "it arrived broken",
+            ),
+            (
+                "refund",
+                "Because order ORD1002 was wrong, refund order ORD1001",
+                "order ORD1002 was wrong",
+            ),
+            ("refund", "Because it broke and I need to refund order ORD1001", "it broke"),
+            ("refund", "Because it broke but please refund order ORD1001", "it broke"),
+            ("return", "Because it broke so I want to return order ORD1001", "it broke"),
+            (
+                "refund",
+                "Because I changed my mind I want to refund order ORD1001",
+                "I changed my mind",
+            ),
+            (
+                "refund",
+                "Because the box was broken I would like to refund order ORD1001",
+                "the box was broken",
+            ),
+            # The reason comes after the request, or nothing follows the
+            # reason: the reading of the whole message stands.
+            ("refund", "退款 ORD1001，原因是 ORD1002 发错货了", "ORD1002 发错货了"),
+            ("refund", "退款 ORD1001，因为尺寸不合适", "尺寸不合适"),
+            (
+                "refund",
+                "我昨天买了 ORD1002，因为 ORD1003 发错货了，退款 ORD1001",
+                "ORD1003 发错货了",
+            ),
+            ("refund", "因为 ORD1002 发错货了", "ORD1002 发错货了"),
+        ],
+    )
+    def test_reason_ends_in_front_of_its_request(
+        self, intent: str, message: str, expected: str
+    ) -> None:
+        from app.services.slot_filling.slot_types import extract_slots_for_frame
+
+        result = extract_slots_for_frame(intent, message, {}, 0)
+
+        assert result["reason"] == expected
+
+    def test_a_reason_given_before_is_kept(self) -> None:
+        from app.services.slot_filling.slot_types import extract_slots_for_frame
+
+        result = extract_slots_for_frame(
+            "refund", "因为 ORD1002 发错货了所以退款 ORD1001", {"reason": "质量问题"}, 0
+        )
+
+        assert result["reason"] == "质量问题"
+        assert result["order_id"] == "ORD1001"
+
+    def test_a_read_takes_no_reason(self) -> None:
+        from app.services.slot_filling.slot_types import extract_slots_for_frame
+
+        result = extract_slots_for_frame(
+            "track_shipping", "因为 ORD1002 发错货了所以查一下 ORD1001 到哪了", {}, 0
+        )
+
+        assert result == {"order_id": "ORD1001"}

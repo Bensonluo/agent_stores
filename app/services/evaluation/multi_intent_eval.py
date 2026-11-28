@@ -198,6 +198,16 @@ FrameKey = tuple[str, str, str]
 
 def _entity(query: str, index: int) -> str:
     entities = list(dict.fromkeys(ORDER_PATTERN.findall(query)))
+    # Mirror the graph: a frame takes its order from the request's own text
+    # when the request names one — every frame beyond the first, and the
+    # first too when a stated reason leads in to the request. An order named
+    # in a stated reason or in a cancel glued to the end opens no frame and
+    # binds none.
+    from app.services.intent.multi_intent import request_start, target_order_ids
+
+    targets = target_order_ids(query)
+    if targets and (index >= 1 or request_start(query) is not None):
+        entities = targets
     return entities[index] if 0 <= index < len(entities) else ""
 
 

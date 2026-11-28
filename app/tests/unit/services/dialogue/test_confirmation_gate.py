@@ -218,6 +218,26 @@ class TestMetaIntentResolution:
         registry.execute.assert_not_awaited()
         assert updates["pending_confirmation"] is None
 
+    @pytest.mark.parametrize(
+        ("intent", "expected"),
+        [
+            ("cancel", "已取消当前操作。"),
+            ("deny", "好的，已取消。请问还有什么可以帮您的？"),
+            ("confirm", "好的，已确认。请稍等，我正在为您处理。"),
+        ],
+    )
+    async def test_state_without_a_message_keeps_the_chinese_copy(self, intent, expected):
+        """Control replies follow the turn; a hand-built state has no turn to follow."""
+        registry = create_default_tool_registry()
+        registry.execute = AsyncMock()  # type: ignore[method-assign]
+        factory = _make_factory(tool_registry=registry)
+
+        state: DialogueState = {"intent": intent}
+        updates = await factory._handle_meta_intent(state)
+
+        registry.execute.assert_not_awaited()
+        assert updates["response"] == expected
+
 
 # ── Per-user authorization on order-scoped tools ─────────────────────────
 

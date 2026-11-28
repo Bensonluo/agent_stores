@@ -74,6 +74,9 @@ class TurnState(TypedDict, total=False):
     multi_intent_overflow: list[str]
     multi_intent_next: bool
     multi_intent_stop: bool
+    # Set on a cancel or a denial that keeps the requests made after it on
+    # the same turn: they are served once its reply is out.
+    cancel_with_requests: bool
     # Which order instance inside the active request's source span this
     # frame owns (shared-target expansion): slot extraction binds the
     # entity_index-th order reference, not always the first.
@@ -181,6 +184,7 @@ def begin_turn(state: DialogueState) -> DialogueState:
         "multi_intent_overflow": [],
         "multi_intent_next": False,
         "multi_intent_stop": False,
+        "cancel_with_requests": False,
         "admission_clarify": False,
         "admission_read_grant": None,
         "entity_index": 0,

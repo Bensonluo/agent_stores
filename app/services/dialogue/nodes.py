@@ -76,15 +76,22 @@ from app.services.dialogue.funnel_metrics import (
     record_funnel_layer,
 )
 from app.services.dialogue.i18n import (
+    CANCEL_BACK_TO_PREVIOUS,
+    CANCEL_CURRENT,
     CLARIFY_WRITE_ALTERNATIVE,
     CLARIFY_WRITE_CONDITION,
     CLARIFY_WRITE_DEGRADED,
     CLARIFY_WRITE_HISTORY,
+    CONFIRM_NOTHING_WAITING,
+    CONFIRM_RESUME,
+    CONFIRM_RESUME_UNNAMED,
     CONFIRMATION_ACTION_NAMES,
     CONFIRMATION_ASK,
     CONFIRMATION_DETAIL_EMPTY,
     CONFIRMATION_DETAIL_JOIN,
     CONFIRMATION_EXPIRED,
+    DENY_PLAIN,
+    DENY_STAGED_ACTION,
     GENERAL_KNOWLEDGE_DISCLAIMER,
     GENERATION_FAILED,
     GENERATION_LANG_DIRECTIVE,
@@ -99,27 +106,54 @@ from app.services.dialogue.i18n import (
     HANDOFF_REFUND_REVIEW_PREFIX,
     LANG_EN,
     LANG_ZH,
+    META_UNUNDERSTOOD,
     NO_EVIDENCE,
     POLICY_REFUSED,
+    RESUME_HINT,
     RETRIEVAL_DEGRADED,
     detect_language,
 )
 from app.services.dialogue.multi_intent import (
+    WRITE_INTENTS,
+    acknowledged_history_question,
+    acknowledged_task_policy,
+    acknowledgement_only,
+    acknowledgement_rest,
+    acknowledgement_words_only,
     aggregate_outputs,
+    answers_reason_prompt,
+    asks_task_policy,
+    asks_to_cancel,
     bind_frame_order,
+    cancel_command,
+    cancel_frame_with_rest,
+    decline_only,
+    denies_cancel,
     discard_queue,
     enqueue_requests,
+    holds_request,
+    leading_control,
     make_request_policy,
     normalize_admission,
+    opens_with_acknowledgement,
+    order_answer_only,
     pack_detection,
     policy_denies,
     policy_fields,
+    policy_question_text,
     pop_queued,
     pop_resumable_frame,
+    queue_requests_with_cancel,
+    states_no_answer,
+    states_only_history,
+    states_refusal,
+    strip_denied_cancel,
     terminate_queue,
+    trailing_control,
 )
 from app.services.dialogue.query_rewriter import condense_for_retrieval
 from app.services.dialogue.state import DialogueState
+from app.services.dialogue.tools import valid_order_id_token
 from app.services.facts.metrics import CLAIM_CHECKS, CLAIM_VIOLATIONS
 from app.services.guardrails.base import GuardrailService
 from app.services.guardrails.stream_redactor import PIIStreamRedactor
@@ -129,6 +163,7 @@ from app.services.handoff.service import (
     REASON_REFUND_THRESHOLD,
 )
 from app.services.intent.base import IntentResult
+from app.services.intent.multi_intent import opens_lookup
 from app.services.intent.rule_based import looks_like_handoff
 from app.services.observability.pipeline_tracer import traced_stage
 from app.services.observability.trace_events import TraceEvent, emit_trace
@@ -240,6 +275,45 @@ def _looks_like_knowledge_question(text: str) -> bool:
     if any(token in stripped for token in _KNOWLEDGE_QUESTION_TOKENS_ZH):
         return True
     return bool(_KNOWLEDGE_QUESTION_EN.search(stripped))
+
+
+def _opens_lookup(text: str) -> bool:
+    """A lookup, also behind a leading acknowledgement ("好的，查一下 ORD1002")."""
+    return opens_lookup(text) or opens_lookup(acknowledgement_rest(text))
+
+
+def _write_waits_for_order(state: DialogueState) -> bool:
+    """A refund or a return is collecting, and its order is the open slot."""
+    return (
+        state.get("intent") in WRITE_INTENTS
+        and "order_id" in (state.get("pending_slots") or [])
+        and not state.get("task_executed")
+        and not state.get("pending_confirmation")
+    )
+
+
+def _lookup_while_write_waits_for_order(state: DialogueState) -> bool:
+    """A lookup beside an order answers no order prompt of a waiting write.
+
+    The rule leg leaves "查一下 ORD1002" unlabelled, and the order prompts
+    of a refund or a return took its order: the lookup was lost and the
+    write waited on the order of another request. The order prompts of a
+    read are different: the same words there name the order to look up.
+    """
+    return _write_waits_for_order(state) and _opens_lookup(state.get("message", ""))
+
+
+# The frame of a turn that holds no request. A control word the text denies
+# leaves this behind.
+_NO_REQUEST: dict[str, Any] = {
+    "intent": "unknown",
+    "confidence": 0.0,
+    "primary_query": "",
+    "speech_act": "action",
+    "entity_index": 0,
+    "admission_verdict": "task",
+    "co_detected": [],
+}
 
 
 def _stream_queue(config: Optional[RunnableConfig]) -> asyncio.Queue[Any] | None:
@@ -409,14 +483,16 @@ class NodeFactory:
         # light-tier LLM round-trip to the hottest mid-collection path that
         # the pre-multi graph never paid. An empty detection keeps
         # route_after_cache on the legacy should_skip_intent behavior.
-        # is_order_reference_only alone also matches single free-text words
-        # ("damaged"), so require an actual order reference in the message.
+        # order_answer_only also matches single free-text words ("damaged"),
+        # so require an actual order reference in the message. It leaves no
+        # verb beside the order: is_order_reference_only let one word through,
+        # and "track ORD1002" was read as the order of the waiting task.
         if (
             state.get("pending_slots")
             and state.get("intent") in TASK_INTENTS
             and not state.get("task_executed")
             and not state.get("pending_confirmation")
-            and is_order_reference_only(message)
+            and order_answer_only(message)
             and find_order_ids(message)
         ):
             return {"multi_intent_original_message": message}
@@ -525,6 +601,30 @@ class NodeFactory:
             "co_detected": [],
         }
 
+    async def _history_then_cancel(
+        self, message: str, detection: dict[str, Any], state: DialogueState
+    ) -> dict[str, Any] | None:
+        """The cancel frame of a turn that states the past and closes with a cancel clause.
+
+        "我退货了，取消" and "I already returned it, cancel the refund": the
+        rule leg reads the statement of the past, cancel word included, and
+        names no request. The clause that closes the turn withdraws what is
+        waiting and is the one thing to answer. What stands before it must
+        state the past and nothing else, as read over the whole turn or over
+        the rest on its own ("我已经退货了，不用退款了" reads unknown as a
+        whole). A turn that holds a request ("查一下 ORD1002 到哪了，我退货了，
+        取消") is read as detected.
+        """
+        tail = trailing_control(message)
+        rest = message[: message.rfind(tail)].strip(" ,，;；.。!！?？\n") if tail else ""
+        if not rest:
+            return None
+        if not states_only_history(detection):
+            detection = normalize_admission(await self._detect_requests(rest, state=state), rest)
+            if not states_only_history(detection):
+                return None
+        return {**_NO_REQUEST, "intent": "cancel", "confidence": 1.0, "primary_query": tail}
+
     async def _detect_intent_logic(self, state: DialogueState) -> dict[str, Any]:
         """Overrides win; active slot answers precede FIFO co-requests."""
         message = state.get("message", "")
@@ -535,6 +635,223 @@ class NodeFactory:
         detection = normalize_admission(detection, message)
         detected_intent = detection["intent"]
         confidence = detection["confidence"]
+        staged_write: dict[str, Any] = state.get("pending_confirmation") or {}
+        pending_read = state.get("pending_admission_request") or {}
+        # The rule leg lists "yes" and the Chinese words only. With a write
+        # waiting or a status check proposed, "confirm please" and "confirmed"
+        # are the acknowledgement the template asks for.
+        if (
+            detected_intent == "unknown"
+            and (staged_write or pending_read)
+            and acknowledgement_only(message)
+        ):
+            confidence = 1.0
+            detection = {**detection, "intent": "confirm", "confidence": confidence}
+            detected_intent = "confirm"
+        # "yes, cancel", "好的，取消吧" and "取消，确认" tie in the rule leg,
+        # and the tie went to the confirmation. With a write waiting, the turn
+        # ran the write the customer was cancelling.
+        if (
+            detected_intent == "confirm"
+            and detection.get("speech_act", "action") == "action"
+            and staged_write.get("intent") != "cancel"
+            and cancel_command(message)
+        ):
+            confidence = 1.0
+            detection = {**detection, "intent": "cancel", "confidence": confidence}
+            detected_intent = "cancel"
+        # "我没说要取消", "取消不了" and "It is not the refund I want to
+        # cancel, track order ORD1001" say that nothing is to be cancelled.
+        # The rule leg reads the cancel word: the turn discarded the waiting
+        # write, and a lookup beside it was lost with it. The clause is no
+        # request. The rest of the turn is read on its own; what waits
+        # stays waiting.
+        if denies_cancel(message):
+            span = detection["primary_query"] or message
+            control = detected_intent in {"cancel", "deny"}
+            if control or not strip_denied_cancel(span).strip():
+                rest = strip_denied_cancel(message).strip()
+                reread: dict[str, Any] | None = None
+                if rest:
+                    again = normalize_admission(
+                        await self._detect_requests(rest, state=state), rest
+                    )
+                    if holds_request(again):
+                        reread = again
+                if reread:
+                    detection = reread
+                    detected_intent, confidence = reread["intent"], reread["confidence"]
+                elif control:
+                    detection = {**_NO_REQUEST}
+                    detected_intent, confidence = "unknown", 0.0
+        # "不用了", "不要了" and "不退了" are no request and no cancel frame:
+        # the blocked span left the turn unknown. A waiting write stayed armed
+        # and an open slot prompt took the words as the reason.
+        slot_prompt_open = (
+            bool(state.get("pending_slots"))
+            and prev_intent in TASK_INTENTS
+            and not state.get("task_executed")
+        )
+        # A question about the task that waits ("取消退款要收费吗", "退款流程是什么",
+        # "does the refund cost anything?") is no request and no cancel. The
+        # rule leg reads the action word or the cancel word in it: a staged
+        # write stayed armed behind the question, and the "确认" after the
+        # question ran it; some forms withdrew it ("取消订单有手续费吗"); at an
+        # open prompt the question was left unanswered; beside a proposed
+        # check it opened a refund task. The question is answered as the how-to
+        # question is ("怎么取消退款"), and what waits stays waiting behind it.
+        # With nothing waiting the turn is a question all the same: read by the
+        # rule leg alone, "退款流程是什么" opened a refund task and "is there a
+        # cancellation fee?" cancelled.
+        acknowledged = acknowledged_task_policy(message)
+        asked_policy = asks_task_policy(message)
+        if detected_intent != "handoff" and (
+            staged_write or pending_read or slot_prompt_open or asked_policy or acknowledged
+        ):
+            # An acknowledgement opens the question ("好的，取消退款要收费吗",
+            # "yes; is there a cancellation fee?"). Beside a write or at a
+            # prompt the question is answered and the word runs nothing: the
+            # write waits for the word alone. Beside a proposed check the word
+            # lets the check go ahead and the question is answered after it,
+            # as beside a question about the past. The word is the one that
+            # opens the turn, whatever the rule leg made of the whole turn: it
+            # reads the thing the question names ("refund", or "cancel" by the
+            # tie rule), and the word was lost with it. Politeness or a filler
+            # before the question ("please, is there a cancellation fee?")
+            # is no word: the question opens no task and cancels nothing.
+            word_opens = acknowledged and opens_with_acknowledgement(message)
+            read_as_word = detected_intent == "confirm" or word_opens
+            if asked_policy or (acknowledged and not (pending_read and read_as_word)):
+                # The knowledge lane is asked for the question alone: the word
+                # of asking, the acknowledgement, the politeness or the filler
+                # that opens the turn is no part of it.
+                question = policy_question_text(message)
+                detection = normalize_admission(
+                    {
+                        **detection,
+                        "speech_act": "informational",
+                        "primary_query": question,
+                        "co_detected": [],
+                    },
+                    question,
+                )
+                detected_intent, confidence = detection["intent"], detection["confidence"]
+            elif acknowledged:
+                # The question's frames are knowledge: read by the rule leg,
+                # they name the cancel and the refund as commands. The turn
+                # that holds the question in the same span gets one.
+                frames = [
+                    {**item, "speech_act": "informational"} for item in detection["co_detected"]
+                ] or [
+                    {
+                        "intent": "faq",
+                        "confidence": confidence,
+                        "query": policy_question_text(message),
+                        "speech_act": "informational",
+                        "entity_index": 0,
+                    }
+                ]
+                detection = normalize_admission({**detection, "co_detected": frames}, message)
+                if word_opens and detected_intent != "confirm":
+                    # The word opens the turn: the check takes it as its
+                    # answer, and the question is answered after it.
+                    detection = {**detection, "intent": "confirm"}
+                    detected_intent = "confirm"
+        # "不需要了" and "不要了" say why the item is not wanted. At the
+        # reason prompt they answer it, as they do beside the request; taken
+        # for the decline of the task, the question stayed unanswered.
+        reason_answer = (
+            slot_prompt_open
+            and state.get("pending_slots") == ["reason"]
+            and answers_reason_prompt(message)
+        )
+        # "nope", "nah" and "不" refuse as "no" does. The rule leg reads the
+        # one as the denial and knows the others not: beside a write that
+        # waited, or a read that was proposed, the turn was unknown, the
+        # write was parked under a note that invited "confirm", and it was
+        # staged again. At an open slot prompt the refusal is no answer, and
+        # the question is asked again.
+        if (
+            detected_intent == "unknown"
+            and (staged_write or pending_read)
+            and not slot_prompt_open
+            and states_refusal(message)
+        ):
+            confidence = 1.0
+            detection = {**detection, "intent": "deny", "confidence": confidence}
+            detected_intent = "deny"
+        # The refusal before the words is the rule leg's verdict ("no, forget
+        # it" reads deny, "不是，算了" reads deny at an open prompt). The words
+        # withdraw what is waiting all the same: the denial reached the open
+        # task, which filed the turn as its answer, and beside a staged write
+        # the forms the leg does not know parked it for the next "confirm".
+        # "never cancel it" is made of the English decline words and says that
+        # nothing is to be cancelled: the clause above read it so, and read as
+        # a decline it withdrew the write the customer meant to keep. What
+        # waits stays waiting, as by "don't cancel it".
+        # A cancel that is asked for withdraws what is waiting as the decline
+        # word does ("can I cancel the refund?", "麻烦取消退款"). The rule leg
+        # reads the thing the question names: a staged write stayed armed
+        # behind it, and the "确认" after the question ran it; at an open
+        # prompt the question was filed as the answer.
+        if (
+            detected_intent != "handoff"
+            and (staged_write or pending_read or slot_prompt_open)
+            and not reason_answer
+            and (decline_only(message) or asks_to_cancel(message))
+            and not denies_cancel(message)
+        ):
+            confidence = 1.0
+            detection = {
+                **detection,
+                "intent": "cancel",
+                "confidence": confidence,
+                "speech_act": "action",
+                "admission_verdict": "task",
+                "co_detected": [],
+            }
+            detected_intent = "cancel"
+        # "取消，退款 ORD1002，原因是损坏" and "不用了，查一下 ORD1002 到哪了"
+        # open with the clause that withdraws what is waiting and go on with
+        # a request. The rule leg reads the request alone, so the waiting
+        # write was parked, to be resumed, and the cancel never answered. The
+        # clause is the cancel; the rest of the turn is read on its own and
+        # follows the reply.
+        lead = leading_control(message)
+        if lead and (staged_write or pending_read or slot_prompt_open):
+            control_frame = detected_intent in {"handoff", "cancel", "deny"} or any(
+                item["intent"] in {"cancel", "deny"} and not item.get("admission_verdict")
+                for item in detection["co_detected"]
+            )
+            # A cancel frame read over the whole turn hides the request after
+            # it: "取消，查订单 ORD1002" names the cancel and nothing else.
+            held = any(
+                item.get("query")
+                and item["intent"] not in {"cancel", "deny"}
+                and message.find(item["query"], len(lead)) >= 0
+                for item in detection["co_detected"]
+            )
+            swallowed = detected_intent in {"cancel", "deny"} and not held
+            rest = message[len(lead) :].strip()
+            if rest and (swallowed or not control_frame):
+                reread = cancel_frame_with_rest(
+                    lead,
+                    normalize_admission(await self._detect_requests(rest, state=state), rest),
+                )
+                if reread:
+                    detection, detected_intent, confidence = reread, "cancel", 1.0
+        # "我退货了，取消" and "I already returned it, cancel the refund" close
+        # with the clause that withdraws what is waiting. Read as the
+        # statement of the past, the turn asked whether to check its status,
+        # the write stayed armed and the cancel was never answered. With
+        # nothing waiting the statement asks its question.
+        withdrawn = (
+            await self._history_then_cancel(message, detection, state)
+            if staged_write or pending_read or slot_prompt_open
+            else None
+        )
+        if withdrawn:
+            detection, detected_intent, confidence = withdrawn, "cancel", 1.0
         # Apply current control requests before interpreting a confirmation
         # as permission to run a previously proposed read.
         for override in ("handoff", "cancel", "deny"):
@@ -546,48 +863,113 @@ class NodeFactory:
             ):
                 detected_intent = override
                 break
-        pending_read = state.get("pending_admission_request") or {}
+        # A cancel frame that is history ("取消成功了吗") asks about a past
+        # cancellation. Run as the command, it discarded a staged write and
+        # answered that the operation was cancelled. Under any other verdict
+        # the command keeps its turn, as before.
+        cancel_is_history = (
+            detected_intent == "cancel" and detection.get("admission_verdict") == "clarify_history"
+        )
+        # "yes, wait" and "好的，我再想想" say more than the word the question
+        # asks for. Run as the answer, the check went ahead while the customer
+        # asked to hold. As for a write that waits, only the acknowledgement
+        # runs it. A question about the past beside the word ("好的，取消成功
+        # 了吗") is answered by the check itself; a request beside it, and a
+        # prompt that is open, keep their turn.
+        holds_read = (
+            bool(acknowledgement_rest(message))
+            and not acknowledged_history_question(message)
+            and not detection.get("co_detected")
+            and not slot_prompt_open
+        )
         authorized_read = False
         if pending_read and detected_intent == "confirm":
             if time.time() - pending_read.get("staged_at", 0.0) > 300:
-                return self._admission_prompt(state, "clarify_condition", "", 0)
-            # Reuse evidence only for extracting the order. It must not be
-            # sent to an unrestricted agent or fill a previous write task.
-            detection = {
-                **detection,
-                "intent": "query_order",
-                "confidence": 1.0,
-                "primary_query": pending_read["query"],
-                "speech_act": "action",
-                "entity_index": pending_read.get("entity_index", 0),
-            }
-            detected_intent, confidence = "query_order", 1.0
-            authorized_read = True
+                # The question is asked again with its own evidence, so that the
+                # renewed "yes" reaches the read. Asked without it, the word fell
+                # through to a write that waited for its own confirmation.
+                return self._admission_prompt(
+                    state,
+                    pending_read.get("verdict", "clarify_condition"),
+                    pending_read["query"],
+                    pending_read.get("entity_index", 0),
+                )
+            if not holds_read:
+                # Reuse evidence only for extracting the order. It must not be
+                # sent to an unrestricted agent or fill a previous write task.
+                detection = {
+                    **detection,
+                    "intent": "query_order",
+                    "confidence": 1.0,
+                    "primary_query": pending_read["query"],
+                    "speech_act": "action",
+                    "entity_index": pending_read.get("entity_index", 0),
+                }
+                detected_intent, confidence = "query_order", 1.0
+                authorized_read = True
         elif (
-            detected_intent not in {"handoff", "cancel", "deny"}
-            and detection.get("admission_verdict", "task") != "task"
-        ):
+            detected_intent not in {"handoff", "cancel", "deny"} or cancel_is_history
+        ) and detection.get("admission_verdict", "task") != "task":
             return self._admission_prompt(
                 state,
                 detection["admission_verdict"],
                 detection["primary_query"],
                 detection.get("entity_index", 0),
             )
+        # A turn that opens no task is no answer of a proposed check and
+        # cancels nothing: a question ("what is your return policy?",
+        # "取消退款要收费吗"), thanks ("谢谢", "thanks"), a hold phrase
+        # ("我再想想", "let me think") or a question the rules do not know. It is
+        # answered, and the check waits behind it for the word, as a write that
+        # is staged waits behind the same turn. Dropped, the conditional
+        # request was forgotten, and the word after the turn confirmed
+        # nothing. A prompt that is open comes first: the proposal gives way
+        # to it.
+        opens_no_task = (
+            detected_intent in DIRECT_INTENTS
+            or detected_intent == "unknown"
+            or (detected_intent in RAG_INTENTS and detection.get("speech_act") == "informational")
+        )
+        keeps_read = (
+            bool(pending_read)
+            and not authorized_read
+            and not slot_prompt_open
+            and opens_no_task
+            and not detection.get("co_detected")
+        )
         base: dict[str, Any] = {
             "intent": detected_intent,
             "prev_intent": prev_intent,
             "confidence": confidence,
             "request_detection": detection,
-            "pending_admission_request": None,
+            "pending_admission_request": pending_read if keeps_read else None,
             # Routing installs this only after handle_switch snapshots the old owner.
             "admission_read_grant": pending_read if authorized_read else None,
         }
 
+        # "no. continue" and "no. please" are read as a refusal with a span
+        # beside it. The span holds words that carry no answer, as they do in
+        # "no, continue": it is no request to keep for later, and the refusal
+        # reaches the question that is open instead of answering that
+        # something was cancelled.
+        if (
+            detected_intent == "deny"
+            and detection["co_detected"]
+            and all(
+                acknowledgement_words_only(str(item.get("query") or ""))
+                for item in detection["co_detected"]
+            )
+        ):
+            detection = {**detection, "co_detected": []}
         if detected_intent in {"handoff", "cancel", "deny"}:
             base.update(discard_queue(state))
             base["multi_intent_stop"] = True
             if detected_intent == "handoff":
                 base["handoff_reason"] = REASON_EXPLICIT
+            else:
+                # A request made after the control word is not hidden by it:
+                # it is served once the reply is out.
+                base.update(queue_requests_with_cancel(state, detection, detected_intent))
             # Denial must not resume an interrupted or hidden queued task.
             if (
                 detected_intent != "deny"
@@ -607,8 +989,90 @@ class NodeFactory:
                 "multi_intent_stop": True,
             }
 
+        # The word asked to hold: the question is put again, as it is when the
+        # proposal has grown old. The word alone runs the check.
+        if pending_read and holds_read and detected_intent == "confirm" and not authorized_read:
+            return self._admission_prompt(
+                state,
+                pending_read.get("verdict", "clarify_condition"),
+                pending_read["query"],
+                pending_read.get("entity_index", 0),
+            )
+
+        # "not sure", "I don't know" and "don't cancel it" answer the proposed
+        # check neither way and cancel nothing. The proposal was dropped
+        # behind an empty answer, and the "yes" after it confirmed nothing.
+        # The question is put again, as it is when the proposal has grown
+        # old. At an open prompt the turn is that prompt's to read. A bare
+        # way of asking ("请问") and politeness alone ("please", "thanks")
+        # answer as little: the reply to them was empty.
+        if (
+            pending_read
+            and detected_intent == "unknown"
+            and not slot_prompt_open
+            and not detection.get("co_detected")
+            and (
+                states_no_answer(message)
+                or denies_cancel(message)
+                or acknowledgement_words_only(message)
+            )
+        ):
+            return self._admission_prompt(
+                state,
+                pending_read.get("verdict", "clarify_condition"),
+                pending_read["query"],
+                pending_read.get("entity_index", 0),
+            )
+
+        # A waiting write is executed by an acknowledgement and nothing else.
+        # Any other words on the turn ("好的，我再想想", "确认，等一下") are not
+        # the "确认" the template asks for: the write keeps waiting, the
+        # question is put again, and requests on the turn wait behind it.
+        if detected_intent == "confirm" and staged_write:
+            # The spans name their own text. Whatever else the turn says
+            # ("好的。我再想想。然后查一下…") is read after removing them.
+            span = detection["primary_query"] or message
+            remainder = message.replace(span, " ", 1) if span in message else ""
+            for item in detection["co_detected"]:
+                if item.get("admission_verdict") or not item.get("query"):
+                    continue
+                remainder = remainder.replace(item["query"], " ", 1)
+            question = acknowledged_history_question(remainder)
+            if question:
+                return self._admission_prompt(state, "clarify_history", question, 0)
+            if not acknowledgement_only(span) or acknowledgement_rest(remainder):
+                return {
+                    **base,
+                    "intent": staged_write.get("intent") or state.get("intent", "unknown"),
+                    **enqueue_requests(state, detection),
+                }
+
         if detected_intent in ("confirm", "deny") and state.get("pending_confirmation"):
             return {**base, **enqueue_requests(state, detection)}
+
+        # A confirm word with nothing to confirm ("可以。", "好的。") only
+        # introduces the request after it. Kept as a confirm frame, the turn
+        # answered "confirmed" and that request stayed in the queue for good.
+        if detected_intent == "confirm" and not authorized_read:
+            queued = detection["co_detected"]
+            if queued and not queued[0].get("admission_verdict"):
+                head, *rest = queued
+                detection = {
+                    **detection,
+                    "intent": head["intent"],
+                    "confidence": head["confidence"],
+                    "primary_query": head.get("query", ""),
+                    "speech_act": head.get("speech_act", "action"),
+                    "entity_index": head.get("entity_index", 0),
+                    "co_detected": rest,
+                }
+                detected_intent, confidence = detection["intent"], detection["confidence"]
+                base = {
+                    **base,
+                    "intent": detected_intent,
+                    "confidence": confidence,
+                    "request_detection": detection,
+                }
 
         # Interrupted tasks are LIFO; queued requests are never resumed by
         # an affirmative. Only the completion boundary dispatches them.
@@ -623,7 +1087,9 @@ class NodeFactory:
 
         # An answer to the active slot can be one piece of a mixed turn,
         # even when a new FAQ/task scored as primary. Never extract slots
-        # from the complete compound text in that case.
+        # from the complete compound text in that case. A request for
+        # another order ("track order ORD1002") is no such answer: it ran
+        # as nothing, and the waiting task took its order.
         primary_query = detection["primary_query"] or message
         active = (
             bool(prev_intent) and prev_intent in TASK_INTENTS and not state.get("task_executed")
@@ -645,13 +1111,22 @@ class NodeFactory:
                 },
                 *detection["co_detected"],
             ]
+            # A lookup the rule leg left unlabelled is no answer either: its
+            # order is the one to look up ("查一下 ORD1002", also behind an
+            # acknowledgement: "好的，查一下 ORD1002").
+            lookup: dict[str, Any] | None = None
             for index, piece in enumerate(pieces):
                 query = piece["query"]
                 if piece.get("admission_verdict") or piece.get("speech_act", "action") != "action":
                     continue
-                if piece["intent"] not in {prev_intent, "unknown"} and not is_order_reference_only(
-                    query
+                if (
+                    piece["intent"] in {"unknown", "confirm"}
+                    and _write_waits_for_order(state)
+                    and _opens_lookup(query)
                 ):
+                    lookup = piece
+                    continue
+                if piece["intent"] not in {prev_intent, "unknown"} and not order_answer_only(query):
                     continue
                 if not query:
                     continue
@@ -678,6 +1153,24 @@ class NodeFactory:
                         "intent": prev_intent,
                         **({"message": query} if detection["co_detected"] else {}),
                     }
+            if lookup is not None:
+                # The lookup is the request of the turn. Unlabelled, it runs
+                # as nothing: the write is parked with its order still open.
+                unlabelled = {
+                    "intent": "unknown",
+                    "confidence": lookup.get("confidence", 0.0),
+                    "primary_query": lookup["query"],
+                    "speech_act": "action",
+                    "entity_index": lookup.get("entity_index", 0),
+                    "co_detected": [],
+                }
+                return {
+                    **base,
+                    "request_detection": unlabelled,
+                    **enqueue_requests(state, unlabelled),
+                    "intent": "unknown",
+                    **({"message": lookup["query"]} if state.get("multi_intent_turn") else {}),
+                }
             if detected_intent in META_INTENTS:
                 return {**base, "intent": prev_intent}
             if detected_intent == "unknown" and state.get("pending_slots"):
@@ -698,12 +1191,15 @@ class NodeFactory:
             "admission_clarify": True,
             "slot_prompt": _ADMISSION_CLARIFY[verdict][_turn_lang(state)],
             "shared_cache_blocked": True,
+            # Both questions offer a status check first. A bare "yes" answers
+            # that offer; it must not run, or promise, anything else.
             "pending_admission_request": {
                 "query": query,
                 "entity_index": entity_index,
                 "staged_at": time.time(),
+                "verdict": verdict,
             }
-            if verdict == "clarify_condition" and query
+            if verdict in {"clarify_condition", "clarify_history"} and query
             else None,
         }
 
@@ -755,7 +1251,18 @@ class NodeFactory:
 
         stack = list(state.get("state_stack") or [])
         restored: dict[str, Any] | None = None
-        if intent in TASK_INTENTS and not different_order and not new_grant and not same_task:
+        # A task that ran is terminal: the turn does not continue it, and
+        # its order is not the one the turn's order is compared with. The
+        # parked frame of the turn's intent is looked for as it is after a
+        # task of another intent. Counted as one task with the return that
+        # ran ("退货 ORD1001" staged, parked by "退货 ORD1002", which ran),
+        # the word that resumes it started an empty task and left the frame
+        # on the stack, where it staged the first return again later.
+        # While the other task is still open, a message that names the order
+        # of a parked frame states that request as well: its frame is looked
+        # for too, and the open task is parked in its turn.
+        finished = previous in TASK_INTENTS and bool(state.get("task_executed"))
+        if intent in TASK_INTENTS and not new_grant and (finished or not same_task):
             for index in range(len(stack) - 1, -1, -1):
                 item = stack[index]
                 if item.get("queued_from") == "multi_intent" or item.get("intent") != intent:
@@ -792,9 +1299,14 @@ class NodeFactory:
             "request_policy_required": False,
         }
         if restored is not None:
+            # A slot the message states is the user's latest word on it; the
+            # frame fills what the message leaves out.
+            stated = {key: value for key, value in incoming.items() if value}
             updates.update(
-                filled_slots=restored.get("filled_slots", {}),
-                pending_slots=restored.get("pending_slots", []),
+                filled_slots={**(restored.get("filled_slots") or {}), **stated},
+                pending_slots=[
+                    slot for slot in restored.get("pending_slots") or [] if slot not in stated
+                ],
                 active_request_id=restored.get("request_id", ""),
                 active_request_query=restored.get("query", ""),
                 **policy_fields(restored),
@@ -862,8 +1374,14 @@ class NodeFactory:
         # missed, not smalltalk: route it into retrieval so an honest
         # KB miss lands the no-evidence copy and the gap recorder
         # sees the turn (862a777 deferred finding). Deterministic by
-        # construction — no LLM in the decision.
-        if intent == "unknown" and _looks_like_knowledge_question(state.get("message", "")):
+        # construction — no LLM in the decision. A turn of words that carry
+        # no answer is smalltalk with the question mark ("请问？", "please?",
+        # "thanks?"): it was asked of the knowledge lane as a question.
+        if (
+            intent == "unknown"
+            and not acknowledgement_words_only(state.get("message", ""))
+            and _looks_like_knowledge_question(state.get("message", ""))
+        ):
             return {"route": "rag"}
 
         return {"route": "direct"}
@@ -890,6 +1408,28 @@ class NodeFactory:
             extract_slots_for_frame(intent, message, filled_slots, state.get("entity_index", 0)),
         )
 
+        # An acknowledgement ("yes", "好的") answers no slot question, and
+        # neither does a bare refusal or non-answer ("no", "不知道"), nor a
+        # clause that only says nothing is to be cancelled ("don't cancel").
+        # Taken for one, the word became the reason of a staged refund, or the
+        # order number of a read. Politeness alone ("please", "麻烦了") and
+        # the words that ask to go on ("continue", "go on") answer as little:
+        # they were staged as the reason, and one "confirm" ran the write.
+        # A bare way of asking ("请问", "问一下") states as little.
+        # The words are read once the denied cancel is taken off: "no, don't
+        # cancel" leaves the refusal, which was filed with the clause.
+        answers_a_question = (
+            not acknowledgement_words_only(message.strip())
+            and not states_no_answer(strip_denied_cancel(message))
+            and bool(strip_denied_cancel(message).strip())
+        )
+        # A turn that names an order and nothing else answers the order
+        # question, so it fills no other slot: filed as the reason of a
+        # staged write, the number was executed with it ("退货 ORD1001 ||
+        # ORD1001 ||| 确认"). The open slot is asked again. Words beside the
+        # order ("ORD1001 坏了") state a reason as before.
+        order_reference = order_answer_only(message) and bool(find_order_ids(message))
+
         # LLM pass: when regex found nothing new during an active
         # collection, let the LLM pull free-form answers into slots
         # before the whole-message heuristic guesses. Failures return
@@ -897,6 +1437,7 @@ class NodeFactory:
         if (
             len(merged) == len(filled_slots)
             and state.get("pending_slots")
+            and answers_a_question
             and self._llm_service is not None
         ):
             from app.config.settings import get_settings
@@ -906,6 +1447,11 @@ class NodeFactory:
 
                 extra = await llm_extract_slots(intent, message, filled_slots, self._llm_service)
                 for key, value in extra.items():
+                    # An order id has a shape (see valid_order_id_token).
+                    if key == "order_id" and not valid_order_id_token(value):
+                        continue
+                    if key != "order_id" and order_reference:
+                        continue
                     merged.setdefault(key, value)
 
         # Fallback: when in a slot-collection flow and the message looks like
@@ -914,6 +1460,7 @@ class NodeFactory:
         if (
             len(merged) == len(filled_slots)
             and state.get("pending_slots")
+            and answers_a_question
             and len(message.strip()) > 1
             and len(message.strip()) < 30
             and not (
@@ -941,6 +1488,7 @@ class NodeFactory:
             from app.services.slot_filling.slot_types import (
                 INTENT_SLOT_SCHEMAS,
                 slot_accepts_value,
+                slot_value_from_answer,
             )
 
             schema = INTENT_SLOT_SCHEMAS.get(intent, {})
@@ -955,8 +1503,17 @@ class NodeFactory:
                     # flow re-prompts instead of filing garbage. The
                     # refund reason「不好吃」stays admissible (free-form
                     # slot, no floor).
-                    if slot_accepts_value(intent, slot_name, message.strip()):
-                        merged[slot_name] = message.strip()
+                    value = slot_value_from_answer(intent, slot_name, message.strip())
+                    if (
+                        value
+                        and slot_accepts_value(intent, slot_name, value)
+                        # An order id has a shape as well: "yes" or "不知道"
+                        # to "please provide your order number" is not the
+                        # order of a read, nor of a staged write.
+                        and (slot_name != "order_id" or valid_order_id_token(value))
+                        and (slot_name == "order_id" or not order_reference)
+                    ):
+                        merged[slot_name] = value
                     break
 
         # Outage terminator for the free-form complaint description
@@ -2083,7 +2640,9 @@ class NodeFactory:
 
         Every terminal serving path joins here, including FAQ, agent and
         confirmation staging. Slot/confirmation boundaries preserve FIFO
-        work; override/handoff boundaries discard it without dispatch.
+        work; override/handoff boundaries discard it without dispatch. A
+        cancel or a denial that kept the requests made after it dispatches
+        those once its reply is out.
         """
         task_finished = bool(
             state.get("intent") in TASK_INTENTS
@@ -2121,6 +2680,12 @@ class NodeFactory:
         )
         waiting = bool(
             state.get("admission_clarify")
+            # A check that stays proposed behind the turn waits for the word,
+            # as the question that proposed it does. A turn whose question is
+            # read as a span of its own ("请问，怎么退货") ended the chain
+            # here: the check was forgotten, and the word after the answer
+            # confirmed nothing.
+            or state.get("pending_admission_request")
             or state.get("pending_confirmation")
             or state.get("pending_slots")
             or (intent in TASK_INTENTS and not state.get("task_executed"))
@@ -2130,7 +2695,10 @@ class NodeFactory:
             )
         )
         action = state.get("action_execution") or {}
-        completed = not (
+        # A cancel or a denial that kept the requests made after it is done
+        # once its reply is out: they are next.
+        kept = bool(intent in {"cancel", "deny"} and state.get("cancel_with_requests"))
+        completed = kept or not (
             stop
             or waiting
             or intent in META_INTENTS
@@ -2268,6 +2836,16 @@ class NodeFactory:
         if state.get("route_after_cache") == "hit":
             return "hit"
         detection = state.get("request_detection") or {}
+        # "不用了" answers an open slot prompt by declining the task. Skipped
+        # as a slot answer, the prompt took the words as the reason.
+        if decline_only(state.get("message", "")):
+            return "full"
+        # A lookup the detector left unlabelled ("查一下 ORD1002"), or read as
+        # its leading acknowledgement ("好的，查一下 ORD1002"), is no order
+        # answer for a waiting write. Skipped as one, the prompt took its order.
+        unlabelled = detection.get("intent", "unknown") in {"unknown", "confirm"}
+        if unlabelled and _lookup_while_write_waits_for_order(state):
+            return "full"
         if (
             state.get("pending_admission_request")
             or detection.get("speech_act", "action") != "action"
@@ -2535,6 +3113,10 @@ class NodeFactory:
         user_id; ``deny`` / ``cancel`` discard any staged action.
         """
         intent = state.get("intent", "")
+        # The replies follow the turn, like the other copy in this branch.
+        # A state without a message is no turn to follow: it keeps the
+        # Chinese copy these replies had before they followed the turn.
+        lang = _turn_lang(state) if state.get("message") else LANG_ZH
 
         pending = state.get("pending_confirmation")
         if (
@@ -2556,11 +3138,13 @@ class NodeFactory:
 
         if intent == "cancel":
             state_stack: list[dict[str, Any]] = list(state.get("state_stack") or [])
-            # Try to resume a suspended task after cancellation.
-            if state_stack:
+            # Try to resume a suspended task after cancellation. Not when the
+            # turn goes on with its own requests: they follow this reply, and
+            # the suspended tasks keep their place.
+            if state_stack and not state.get("cancel_with_requests"):
                 restored = state_stack.pop()
                 return {
-                    "response": "已取消当前操作。返回到之前的任务。",
+                    "response": CANCEL_BACK_TO_PREVIOUS[lang],
                     "state_stack": state_stack,
                     "intent": restored.get("intent", ""),
                     **policy_fields(restored),
@@ -2576,7 +3160,7 @@ class NodeFactory:
                     "task_executed": False,
                 }
             return {
-                "response": "已取消当前操作。",
+                "response": CANCEL_CURRENT[lang],
                 "filled_slots": {},
                 "pending_slots": [],
                 "pending_confirmation": None,
@@ -2671,11 +3255,14 @@ class NodeFactory:
             state_stack = list(state.get("state_stack") or [])
             resumed, state_stack = pop_resumable_frame(state_stack)
             if resumed is not None:
-                display = INTENT_DISPLAY_NAMES.get(resumed.get("intent", ""), "")
+                resumed_intent = resumed.get("intent", "")
+                display = CONFIRMATION_ACTION_NAMES.get(resumed_intent, {}).get(
+                    lang, INTENT_DISPLAY_NAMES.get(resumed_intent, "")
+                )
                 return {
-                    "response": f"好的，继续为您处理{display}。"
+                    "response": CONFIRM_RESUME[lang].format(display=display)
                     if display
-                    else "好的，继续为您处理。",
+                    else CONFIRM_RESUME_UNNAMED[lang],
                     "state_stack": state_stack,
                     "intent": resumed.get("intent", ""),
                     **policy_fields(resumed),
@@ -2688,20 +3275,20 @@ class NodeFactory:
                     # handle_switch resume note).
                     "task_executed": False,
                 }
-            return {"response": "好的，已确认。请稍等，我正在为您处理。"}
+            return {"response": CONFIRM_NOTHING_WAITING[lang]}
 
         if intent == "deny":
             if state.get("pending_confirmation"):
                 return {
                     "pending_confirmation": None,
-                    "response": "好的，已取消本次操作，未执行任何更改。请问还有什么可以帮您的？",
+                    "response": DENY_STAGED_ACTION[lang],
                 }
             return {
                 "pending_refund_review": None,
-                "response": "好的，已取消。请问还有什么可以帮您的？",
+                "response": DENY_PLAIN[lang],
             }
 
-        return {"response": "抱歉，我没有理解您的意思，请重新描述。"}
+        return {"response": META_UNUNDERSTOOD[lang]}
 
     async def _handle_durable_confirmation(
         self, state: DialogueState, config: Optional[RunnableConfig]
@@ -3225,14 +3812,21 @@ def _safe_json(obj: Any) -> str:
 
 
 def _maybe_append_resume_hint(response: str, state: DialogueState) -> str:
-    """Append a hint about a suspended task if one exists on the stack."""
+    """Append a hint about a suspended task if one exists on the stack.
+
+    The hint follows the language of the turn and names the task as the
+    confirmation gate names it ("退款", "Refund").
+    """
     state_stack = [
         item for item in state.get("state_stack") or [] if item.get("queued_from") != "multi_intent"
     ]
     if state_stack:
         suspended = state_stack[-1]
         suspended_intent = suspended.get("intent", "")
-        display = INTENT_DISPLAY_NAMES.get(suspended_intent, suspended_intent)
+        lang = _turn_lang(state)
+        display = CONFIRMATION_ACTION_NAMES.get(suspended_intent, {}).get(
+            lang, INTENT_DISPLAY_NAMES.get(suspended_intent, suspended_intent)
+        )
         if display:
-            response += f"\n\n（提示：您还有一个进行中的{display}任务，随时可以继续。）"
+            response += "\n\n" + RESUME_HINT[lang].format(display=display)
     return response

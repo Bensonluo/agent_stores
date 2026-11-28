@@ -121,11 +121,249 @@ async def test_real_advice_question_never_stages_the_write() -> None:
     assert faq.match.await_args.args == ("should I return it because damaged",)
 
 
+@pytest.mark.parametrize(
+    "query",
+    [
+        "应该退货 ORD1001，原因是尺寸不合适，对吗",
+        "有必要退货 ORD1001，原因是尺寸不合适，对吗",
+        "我应该退货 ORD1001，因为尺寸不合适，对吧",
+        "应该退货 ORD1001，原因是尺寸不合适吗",
+        "是否应该退货 ORD1001",
+        "是否有必要退货 ORD1001",
+        "我应不应该退货 ORD1001",
+        "我应该退货 ORD1001 还是换个尺寸",
+        "应该退货 ORD1001 还是继续用",
+        "应该退货 ORD1001 呢",
+        "我应该退货 ORD1001 不",
+        "应该退货 ORD1001 对吧",
+        "请问应该退货 ORD1001",
+        "你应该退货 ORD1001 吗",
+        "是否退货 ORD1001",
+        "有没有必要退货 ORD1001",
+    ],
+)
+async def test_real_advice_question_without_a_near_particle_stages_nothing(query: str) -> None:
+    # The question particle stood more than 16 characters after the write, or
+    # the question had none. The advice question became a return or a refund
+    # frame, and "yes" ran it.
+    graph, calls, faq, _ = setup_graph(intent_detector=RuleBasedIntentDetector())
+    result = await invoke(graph, query)
+    assert not calls
+    assert not result.get("pending_confirmation")
+    assert not result.get("pending_slots")
+    assert not result.get("state_stack")
+    # The FAQ lane takes the whole message, and no frame waits in the queue.
+    assert faq.match.await_args.args == (query,)
+    assert "co_detected" not in result or not result["co_detected"]
+    done = await invoke(graph, "yes")
+    assert not calls
+    assert not done.get("pending_confirmation")
+
+
+@pytest.mark.parametrize(
+    ("query", "intent", "order"),
+    [
+        ("可以。帮我退款 ORD1001，原因是损坏", "refund", "ORD1001"),
+        ("好的。帮我退款 ORD1001，原因是损坏", "refund", "ORD1001"),
+        ("可以。另外帮我退货 ORD1002，原因是尺寸不合适", "return", "ORD1002"),
+    ],
+)
+async def test_real_confirm_word_with_nothing_to_confirm_stages_the_request_after_it(
+    query: str, intent: str, order: str
+) -> None:
+    # The confirm word became a confirm frame: the turn answered "confirmed"
+    # and the request after it stayed in the queue for good.
+    graph, calls, _, _ = setup_graph(intent_detector=RuleBasedIntentDetector())
+    result = await invoke(graph, query)
+    assert result["intent"] == intent
+    assert result["pending_confirmation"]["intent"] == intent
+    assert result["pending_confirmation"]["args"]["order_id"] == order
+    assert not result.get("admission_clarify")
+    assert not calls
+    assert not result.get("state_stack")
+    done = await invoke(graph, "yes")
+    assert [(name, args.get("order_id")) for name, args in calls] == [(intent, order)]
+    assert not done.get("pending_confirmation")
+
+
+async def test_real_acknowledgement_before_a_read_runs_the_read() -> None:
+    graph, calls, _, _ = setup_graph(intent_detector=RuleBasedIntentDetector())
+    result = await invoke(graph, "好的。查一下 ORD1001 到哪了")
+    assert [(name, args.get("order_id")) for name, args in calls] == [("track_shipping", "ORD1001")]
+    assert not result.get("pending_confirmation")
+    assert not result.get("pending_slots")
+    assert not result.get("state_stack")
+
+
+async def test_real_status_question_stays_a_history_clarification() -> None:
+    # "Has this order been returned?" reached the FAQ lane as a question
+    # about what to do. It is a question about what was done.
+    graph, calls, faq, _ = setup_graph(intent_detector=RuleBasedIntentDetector())
+    result = await invoke(graph, "这个订单是不是退货了")
+    assert result["admission_clarify"]
+    faq.match.assert_not_awaited()
+    assert not calls
+    assert not result.get("pending_confirmation")
+    assert not result.get("pending_slots")
+
+
+COMPLETION_QUESTIONS = [
+    "退款到账了吗",
+    "我的退款到了没",
+    "退货签收了没有",
+    "退款处理完了吗",
+    "换货到了吗",
+    "退款还在审核中吗",
+    "Has my refund for order ORD1001 been processed?",
+    "Did you receive my return for order ORD1001?",
+    "Has my refund arrived yet?",
+    "Is my refund done yet?",
+    "Where is my refund?",
+]
+
+
+@pytest.mark.parametrize("query", COMPLETION_QUESTIONS)
+async def test_real_completion_question_opens_no_write_flow(query: str) -> None:
+    # Each form was taken for the write itself: the assistant asked for the
+    # order and the reason, and staged the write once they were given.
+    graph, calls, faq, _ = setup_graph(intent_detector=RuleBasedIntentDetector())
+    result = await invoke(graph, query)
+    assert result["admission_clarify"]
+    faq.match.assert_not_awaited()
+    assert not calls
+    assert not result.get("pending_confirmation")
+    assert not result.get("pending_slots")
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        *COMPLETION_QUESTIONS,
+        # It read as the command that drops the staged write, and answered
+        # that the current operation was cancelled.
+        "取消成功了吗",
+    ],
+)
+async def test_real_completion_question_keeps_a_staged_write(question: str) -> None:
+    graph, calls, faq, _ = setup_graph(intent_detector=RuleBasedIntentDetector())
+    staged = await invoke(graph, "退款 ORD1001，原因是损坏")
+    assert (staged.get("pending_confirmation") or {}).get("intent") == "refund"
+    result = await invoke(graph, question)
+    assert result["admission_clarify"]
+    # The question neither runs nor discards the write that waits for "确认".
+    assert result.get("pending_confirmation") == staged.get("pending_confirmation")
+    assert not calls
+    faq.match.assert_not_awaited()
+
+
+async def test_real_cancellation_question_never_reads_as_the_cancel_command() -> None:
+    # With nothing pending it still answered that the current operation was
+    # cancelled, to a customer who asked whether a cancellation had succeeded.
+    graph, calls, _, _ = setup_graph(intent_detector=RuleBasedIntentDetector())
+    result = await invoke(graph, "取消成功了吗")
+    assert result["admission_clarify"]
+    assert "取消" not in result["response"]
+    assert not calls
+
+
+async def test_real_polite_request_with_a_question_particle_still_stages() -> None:
+    # The particle made it an advice question on HEAD; the request was held back.
+    graph, calls, faq, _ = setup_graph(intent_detector=RuleBasedIntentDetector())
+    query = "应该退货 ORD1001，尺寸不合适，帮我退好吗"
+    result = await invoke(graph, query)
+    assert result["intent"] == "return"
+    assert not result.get("admission_clarify")
+    assert not calls
+    faq.match.assert_not_awaited()
+    # The reason stands in the next clause, so the frame asks for it.
+    answered = await invoke(graph, "原因是尺寸不合适")
+    assert answered["pending_confirmation"]["intent"] == "return"
+    assert answered["pending_confirmation"]["args"]["order_id"] == "ORD1001"
+    done = await invoke(graph, "yes")
+    assert [(name, item["order_id"]) for name, item in calls] == [("return", "ORD1001")]
+    assert not done["pending_confirmation"]
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Skip the refund, just track order ORD1001",
+        "I would skip the refund for order ORD1001 and just track it",
+    ],
+)
+async def test_real_skipped_write_is_never_staged(query: str) -> None:
+    # The clause before "just" became a refund frame of its own. It asked for
+    # the order number, and "yes" then ran a refund nobody asked for.
+    graph, calls, _, _ = setup_graph(intent_detector=RuleBasedIntentDetector())
+    result = await invoke(graph, query)
+    assert [(name, args.get("order_id")) for name, args in calls] == [("track_shipping", "ORD1001")]
+    assert not result.get("pending_confirmation")
+    assert not result.get("pending_slots")
+    assert not result.get("state_stack")
+    done = await invoke(graph, "yes")
+    assert [(name, args.get("order_id")) for name, args in calls] == [("track_shipping", "ORD1001")]
+    assert not done.get("pending_confirmation")
+
+
 async def test_real_request_phrased_as_a_question_still_stages() -> None:
     graph, calls, _, _ = setup_graph(intent_detector=RuleBasedIntentDetector())
     staged = await invoke(graph, "Can I get a refund for order ORD1001 because damaged?")
     assert staged["pending_confirmation"]["args"]["order_id"] == "ORD1001"
     assert not calls
+
+
+@pytest.mark.parametrize(
+    "query,intent,args",
+    [
+        ("应该退款 ORD1001，原因是损坏", "refund", {"order_id": "ORD1001", "reason": "损坏"}),
+        (
+            "有必要退货 ORD1001，原因是尺寸不合适",
+            "return",
+            {"order_id": "ORD1001", "reason": "尺寸不合适"},
+        ),
+    ],
+)
+async def test_real_advice_form_without_a_question_still_stages(
+    query: str, intent: str, args: dict[str, str]
+) -> None:
+    # 该/应该 without 吗 tells the assistant what to do. The advice rule
+    # routed these requests to the FAQ lane and staged nothing.
+    graph, calls, faq, _ = setup_graph(intent_detector=RuleBasedIntentDetector())
+    staged = await invoke(graph, query)
+    assert staged["pending_confirmation"]["intent"] == intent
+    assert staged["pending_confirmation"]["args"] == args
+    assert not staged["admission_clarify"]
+    assert not calls
+    faq.match.assert_not_awaited()
+    done = await invoke(graph, "yes")
+    assert [(name, item["order_id"], item["reason"]) for name, item in calls] == [
+        (intent, args["order_id"], args["reason"])
+    ]
+    assert not done["pending_confirmation"]
+
+
+async def test_real_confirmation_before_a_request_does_both() -> None:
+    # 可以 was read as a softener of the request after it. Both became one
+    # span, so the approved refund stayed on the stack and did not run.
+    graph, calls, _, _ = setup_graph(intent_detector=RuleBasedIntentDetector())
+    staged = await invoke(graph, "退款 ORD1001，原因是损坏")
+    assert staged["pending_confirmation"]["intent"] == "refund"
+    result = await invoke(graph, "可以。另外帮我退货 ORD1002，原因是尺寸不合适")
+    assert [(name, item["order_id"]) for name, item in calls] == [("refund", "ORD1001")]
+    assert result["pending_confirmation"]["args"] == {"order_id": "ORD1002", "reason": "尺寸不合适"}
+    assert not result["state_stack"]
+
+
+async def test_real_advice_form_without_an_order_asks_for_the_order() -> None:
+    # "这个订单" names no order. The write is still a request, so its missing
+    # order is asked for; the FAQ lane answered without asking.
+    graph, calls, faq, _ = setup_graph(intent_detector=RuleBasedIntentDetector())
+    result = await invoke(graph, "这个订单应该退款，原因是损坏")
+    assert result["pending_slots"] == ["order_id"]
+    assert not result.get("pending_confirmation")
+    assert not result.get("admission_clarify")
+    assert not calls
+    faq.match.assert_not_awaited()
 
 
 async def test_real_pronoun_after_negated_clause_tracks_without_order_prompt() -> None:
@@ -194,6 +432,48 @@ async def test_real_ambiguous_pronoun_still_asks_for_the_order() -> None:
     result = await invoke(graph, "Do not refund ORD1001 or ORD1002; just track it")
     assert not calls
     assert result["pending_slots"] == ["order_id"]
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "不退款 ORD1001，查一下到哪了",
+        "不退款 ORD1001，只查一下到哪了",
+        "不退款 ORD1001 了，查一下到哪了",
+        "不退款 ORD1001，帮我查物流",
+        "Don't refund order ORD1001, what is the shipping status",
+    ],
+)
+async def test_real_read_without_a_target_takes_the_order_named_before_it(
+    message: str,
+) -> None:
+    # The read asked for an order the customer had just named, in the clause
+    # they refused. Whatever they answered then became the order.
+    graph, calls, _, _ = setup_graph(intent_detector=RuleBasedIntentDetector())
+    result = await invoke(graph, message)
+    assert [(intent, args["order_id"]) for intent, args in calls] == [("track_shipping", "ORD1001")]
+    assert not result["pending_slots"] and not result["state_stack"]
+
+
+async def test_real_read_after_two_orders_still_asks_for_the_order() -> None:
+    graph, calls, _, _ = setup_graph(intent_detector=RuleBasedIntentDetector())
+    result = await invoke(graph, "不退款 ORD1001 和 ORD1002，查一下到哪了")
+    assert not calls
+    assert result["pending_slots"] == ["order_id"]
+
+
+async def test_real_queued_read_without_a_target_keeps_the_order_named_before_it() -> None:
+    # The read comes second; its target is settled when it is queued.
+    graph, calls, _, _ = setup_graph(intent_detector=RuleBasedIntentDetector())
+    staged = await invoke(graph, "退款 ORD1001，原因是损坏，查一下到哪了")
+    assert staged["pending_confirmation"]["args"] == {"order_id": "ORD1001", "reason": "损坏"}
+    assert not calls
+    done = await invoke(graph, "yes")
+    assert [(intent, args["order_id"]) for intent, args in calls] == [
+        ("refund", "ORD1001"),
+        ("track_shipping", "ORD1001"),
+    ]
+    assert not done["pending_slots"] and not done["state_stack"]
 
 
 async def test_real_pronoun_never_takes_the_order_of_a_later_request() -> None:
@@ -588,3 +868,106 @@ async def test_real_llm_outage_vague_write_demands_restatement() -> None:
     assert not result.get("pending_confirmation")
     assert not calls
     assert "restate" in result["response"] or "重述" in result["response"]
+
+
+async def test_real_refused_write_is_never_staged() -> None:
+    # It asked for the reason on the first turn, and the answer staged the write.
+    graph, calls, _, _ = setup_graph(intent_detector=RuleBasedIntentDetector())
+    result = await invoke(graph, "不退款 ORD1001，原因是损坏")
+    assert not result.get("pending_slots") and not result.get("pending_confirmation")
+    assert not calls
+    answered = await invoke(graph, "损坏")
+    assert not answered.get("pending_confirmation") and not calls
+
+
+@pytest.mark.parametrize("query", ["不是退款，是退货状态", "如果 ORD1001 坏了，不是退款，是换货"])
+async def test_real_disavowed_write_without_a_request_is_never_staged(query: str) -> None:
+    # The disavowed write was staged and asked for its order and reason.
+    graph, calls, _, _ = setup_graph(intent_detector=RuleBasedIntentDetector())
+    result = await invoke(graph, query)
+    assert not result.get("pending_slots") and not result.get("pending_confirmation")
+    assert not calls
+
+
+@pytest.mark.parametrize(
+    ("query", "intent", "args"),
+    [
+        (
+            "不退货，退款 ORD1001，原因是尺寸不合适",
+            "refund",
+            {"order_id": "ORD1001", "reason": "尺寸不合适"},
+        ),
+        (
+            "不申请换货，我要退货 ORD1001，原因是瑕疵",
+            "return",
+            {"order_id": "ORD1001", "reason": "瑕疵"},
+        ),
+        (
+            "不满意，不换了，退款 ORD1001，原因是尺寸不合适",
+            "refund",
+            {"order_id": "ORD1001", "reason": "尺寸不合适"},
+        ),
+        (
+            "I do not want to exchange it, return order ORD1001 because damaged",
+            "return",
+            {"order_id": "ORD1001", "reason": "damaged"},
+        ),
+        (
+            "不是退款，是退货 ORD1001，原因是尺寸不合适",
+            "return",
+            {"order_id": "ORD1001", "reason": "尺寸不合适"},
+        ),
+        # Nothing but a space, or nothing at all, separates the two.
+        (
+            "不换货退款 ORD1001，原因是损坏",
+            "refund",
+            {"order_id": "ORD1001", "reason": "损坏"},
+        ),
+        (
+            "不换货我要退款 ORD1001，原因是损坏",
+            "refund",
+            {"order_id": "ORD1001", "reason": "损坏"},
+        ),
+        (
+            "不换货只想退货 ORD1001，原因是尺寸不合适",
+            "return",
+            {"order_id": "ORD1001", "reason": "尺寸不合适"},
+        ),
+        (
+            "不换货了退款 ORD1001，原因是损坏",
+            "refund",
+            {"order_id": "ORD1001", "reason": "损坏"},
+        ),
+        # One span held both writes, and the first one was staged.
+        (
+            "不退款退货 ORD1001，原因是尺寸不合适",
+            "return",
+            {"order_id": "ORD1001", "reason": "尺寸不合适"},
+        ),
+    ],
+)
+async def test_real_request_after_a_refused_write_runs(
+    query: str, intent: str, args: dict[str, str]
+) -> None:
+    # The refused write asked for its own slots, or the whole message was
+    # unknown: the request after it waited behind it or was lost.
+    graph, calls, _, _ = setup_graph(intent_detector=RuleBasedIntentDetector())
+    staged = await invoke(graph, query)
+    assert (staged.get("pending_confirmation") or {}).get("intent") == intent
+    assert (staged.get("pending_confirmation") or {}).get("args") == args
+    assert not staged.get("pending_slots") and not calls
+    done = await invoke(graph, "yes")
+    assert [(name, item["order_id"], item["reason"]) for name, item in calls] == [
+        (intent, args["order_id"], args["reason"])
+    ]
+    assert not done["pending_confirmation"]
+
+
+@pytest.mark.parametrize("query", ["不退款怎么办", "商家不退款怎么办", "不退款，退货政策是什么"])
+async def test_real_advice_after_a_refused_write_is_answered(query: str) -> None:
+    # The last form asked for the refund's order and reason first.
+    graph, calls, faq, _ = setup_graph(intent_detector=RuleBasedIntentDetector())
+    result = await invoke(graph, query)
+    faq.match.assert_awaited()
+    assert not result.get("pending_slots") and not result.get("pending_confirmation")
+    assert not calls

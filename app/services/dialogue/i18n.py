@@ -230,3 +230,57 @@ CONFIRMATION_EXPIRED: dict[str, str] = {
         "was not executed — please start again if you still need it."
     ),
 }
+
+# Replies to the gate (fixed copy as well). A customer who was asked in
+# English is answered in English.
+CANCEL_CURRENT: dict[str, str] = {
+    LANG_ZH: "已取消当前操作。",
+    LANG_EN: "The current operation has been cancelled.",
+}
+
+CANCEL_BACK_TO_PREVIOUS: dict[str, str] = {
+    LANG_ZH: "已取消当前操作。返回到之前的任务。",
+    LANG_EN: "The current operation has been cancelled. Back to the previous task.",
+}
+
+CONFIRM_RESUME: dict[str, str] = {
+    LANG_ZH: "好的，继续为您处理{display}。",
+    LANG_EN: "Okay, continuing with {display}.",
+}
+
+CONFIRM_RESUME_UNNAMED: dict[str, str] = {
+    LANG_ZH: "好的，继续为您处理。",
+    LANG_EN: "Okay, continuing.",
+}
+
+CONFIRM_NOTHING_WAITING: dict[str, str] = {
+    LANG_ZH: "好的，已确认。请稍等，我正在为您处理。",
+    LANG_EN: "Okay, confirmed. One moment please, I'm on it.",
+}
+
+# The hint that names a suspended task after an answer that interrupted it
+# (fixed copy as well). It follows the language of the turn. The English
+# gate asks for the word "confirm": it is the one the hint names, as "确认"
+# and "继续" are the words the Chinese reader has.
+RESUME_HINT: dict[str, str] = {
+    LANG_ZH: "（提示：您还有一个进行中的{display}任务，随时可以继续。）",
+    LANG_EN: '(Note: your {display} task is still in progress. Reply "confirm" to continue it.)',
+}
+
+DENY_STAGED_ACTION: dict[str, str] = {
+    LANG_ZH: "好的，已取消本次操作，未执行任何更改。请问还有什么可以帮您的？",
+    LANG_EN: (
+        "Okay, this operation has been cancelled and nothing was changed. "
+        "Is there anything else I can help you with?"
+    ),
+}
+
+DENY_PLAIN: dict[str, str] = {
+    LANG_ZH: "好的，已取消。请问还有什么可以帮您的？",
+    LANG_EN: "Okay, cancelled. Is there anything else I can help you with?",
+}
+
+META_UNUNDERSTOOD: dict[str, str] = {
+    LANG_ZH: "抱歉，我没有理解您的意思，请重新描述。",
+    LANG_EN: "Sorry, I didn't understand that. Please describe it again.",
+}

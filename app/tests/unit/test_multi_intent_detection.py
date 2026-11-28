@@ -8,14 +8,19 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from app.core.exceptions import ExternalServiceError
-from app.models.enums.intent import Intent
+from app.models.enums.intent import TASK_INTENTS, Intent
 from app.services.intent.base import IntentDetection, IntentDetector, IntentResult
 from app.services.intent.hybrid import HybridIntentDetector
 from app.services.intent.llm_based import LLMIntentDetector
-from app.services.intent.multi_intent import classify_speech_act, request_spans
+from app.services.intent.multi_intent import (
+    WAYS_OF_ASKING,
+    classify_speech_act,
+    is_blocked_request,
+    request_spans,
+)
 from app.services.intent.rule_based import RuleBasedIntentDetector
 from app.services.llm.base import LLMServiceBase
-from app.services.slot_filling.slot_types import find_order_ids
+from app.services.slot_filling.slot_types import extract_slots_from_message, find_order_ids
 
 
 def model(content: str) -> Mock:
@@ -99,12 +104,158 @@ async def test_independent_requests_keep_original_subspans(
         'He said "refund order A"',
         "Explain the phrase 'return my shoes'",
         "如果可以，明天再退款",
+        # A write the customer refuses, behind a bare negator.
+        "不退款 ORD1001，原因是损坏",
+        "我不打算退货 ORD1001，原因是尺寸不合适",
+        "不会再换货了，原因是尺寸不合适",
+        "没打算申请退款 ORD1001",
+        "A refund is not necessary for order ORD1001",
+        "I no longer want a refund for order ORD1001",
+        "Neither refund nor return order ORD1001",
+        "Refund is unnecessary for order ORD1001",
+        "It is not required to refund order ORD1001",
+        "Forget the refund for order ORD1001",
+        # A skipped write. "Just" splits the clause before it, so the skipped
+        # write stands alone and must be refused on its own.
+        "Skip the refund for order ORD1001",
+        "I would skip the refund for order ORD1001",
+        # The negation follows the write instead of preceding it.
+        "退款不是我要的",
+        "Refund order ORD1001 is not what I want",
+        # A write disavowed in favour of a state, of a description, or inside
+        # a question.
+        "不是退款，是退货状态",
+        "你们不是退款，是退货吗",
+        "我的意思不是退款，是退货 ORD1001 的问题",
     ],
 )
 async def test_negated_deferred_and_quoted_requests_are_not_executable(query: str) -> None:
     result = await RuleBasedIntentDetector().detect_multi(query)
     assert result.primary.intent not in {Intent.REFUND, Intent.RETURN, Intent.CANCEL}
     assert not result.co_detected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "query,expected",
+    [
+        ("不打算换货，退货 ORD1001，原因是瑕疵", [Intent.RETURN]),
+        ("不退货，退款 ORD1001，原因是尺寸不合适", [Intent.REFUND]),
+        ("不满意，不换了，退款 ORD1001，原因是尺寸不合适", [Intent.REFUND]),
+        ("不申请换货，我要退货 ORD1001，原因是瑕疵", [Intent.RETURN]),
+        ("不退款，退货政策是什么", [Intent.POLICY]),
+        (
+            "I do not want to exchange it, return order ORD1001 because damaged",
+            [Intent.RETURN],
+        ),
+        ("Do not exchange it, but refund order ORD1001 because damaged", [Intent.REFUND]),
+        (
+            "A refund is not necessary for order ORD1001, return order ORD1001 because it does not fit",
+            [Intent.RETURN],
+        ),
+        (
+            "I no longer want a refund for order ORD1001. Return order ORD1001 because damaged",
+            [Intent.RETURN],
+        ),
+        ("Forget the refund for order ORD1001; just track it", [Intent.TRACK_SHIPPING]),
+        # The refusal names something that is no request cue (an exchange, an
+        # invoice), so the clauses were merged and the request was lost.
+        ("不想换货，退款 ORD1001，原因是损坏", [Intent.REFUND]),
+        ("不用换货，退款 ORD1001，原因是损坏", [Intent.REFUND]),
+        ("不需要换货，退货 ORD1001，原因是尺寸不合适", [Intent.RETURN]),
+        ("别换货，退款 ORD1001，原因是损坏", [Intent.REFUND]),
+        ("不需要发票，帮我退款 ORD1001，原因是损坏", [Intent.REFUND]),
+        ("不要发票，只查一下 ORD1001 到哪了", [Intent.TRACK_SHIPPING]),
+        ("我不想麻烦你们，退货 ORD1001，原因是尺寸不合适", [Intent.RETURN]),
+        # Whatever separates the refusal from the request: a comma before a
+        # request that opens with no cue, a space, or nothing at all. Merged
+        # into one span, the refusal blocked the request after it.
+        ("不退货，可以退款吗", [Intent.REFUND]),
+        ("不退货，能退款吗 ORD1001", [Intent.REFUND]),
+        ("不想换货，想退款 ORD1001，原因是损坏", [Intent.REFUND]),
+        ("不换货，麻烦退款 ORD1001，原因是损坏", [Intent.REFUND]),
+        ("不打算换货，只想退款 ORD1001，原因是损坏", [Intent.REFUND]),
+        ("不换货 退款 ORD1001，原因是损坏", [Intent.REFUND]),
+        ("不换货退款 ORD1001，原因是损坏", [Intent.REFUND]),
+        ("不退货退款 ORD1001，原因是损坏", [Intent.REFUND]),
+        ("不换货我要退款 ORD1001，原因是损坏", [Intent.REFUND]),
+        ("不换货请退款 ORD1001，原因是损坏", [Intent.REFUND]),
+        ("不换货只想退货 ORD1001，原因是尺寸不合适", [Intent.RETURN]),
+        ("不换货了退款 ORD1001，原因是损坏", [Intent.REFUND]),
+        ("不用退货可以退款吗", [Intent.REFUND]),
+        # The request asks for the other write, whichever one scored first
+        # while both shared a span.
+        ("不退款退货 ORD1001，原因是尺寸不合适", [Intent.RETURN]),
+        # The negation follows the write ("退款不是我要的").
+        ("退款不是我要的，我要换货 ORD1001，原因是尺寸不合适", [Intent.RETURN]),
+        ("退货不是我的意思，退款 ORD1001，原因是损坏", [Intent.REFUND]),
+        ("退款不是我要的，查一下 ORD1001 到哪了", [Intent.TRACK_SHIPPING]),
+        ("换货不是我要的，退款 ORD1001，原因是损坏", [Intent.REFUND]),
+        ("Not a refund. Return order ORD1001 because damaged", [Intent.RETURN]),
+        ("Refund is not what I need, just track order ORD1001", [Intent.TRACK_SHIPPING]),
+        (
+            "This is not a refund, return order ORD1001 because it does not fit",
+            [Intent.RETURN],
+        ),
+        # A write disavowed in favour of another one ("不是退款，是退货"). The
+        # disavowed write was staged, and the one asked for was lost.
+        ("不是退款，是退货 ORD1001，原因是尺寸不合适", [Intent.RETURN]),
+        ("不是退款，是换货 ORD1001，原因是尺寸不合适", [Intent.RETURN]),
+        ("我的意思不是退款，是换货 ORD1002，原因是尺寸不合适", [Intent.RETURN]),
+        (
+            "帮我查一下 ORD1001 到哪了，不是退款，是退货 ORD1002，原因是尺寸不合适",
+            [Intent.TRACK_SHIPPING, Intent.RETURN],
+        ),
+    ],
+)
+async def test_request_after_a_refused_write_is_kept(query: str, expected: list[Intent]) -> None:
+    # The refused write was taken for a description of the request after it:
+    # both clauses became one blocked span, and the request was silently lost.
+    result = await RuleBasedIntentDetector().detect_multi(query)
+    found = requests(result, query)
+    assert [intent for intent, _ in found] == expected
+    assert result.primary_query != query
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "query", ["不退款怎么办", "商家不退款怎么办", "不退货的话怎么退款", "不能退款怎么办"]
+)
+async def test_advice_about_a_refused_write_stays_a_knowledge_answer(query: str) -> None:
+    result = await RuleBasedIntentDetector().detect_multi(query)
+    assert result.speech_act == "informational"
+    assert result.primary.intent is Intent.FAQ
+    assert not result.co_detected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "query",
+    [
+        # Deferred, hypothetical or conditional: the clause still holds the
+        # request after it, and nothing is staged.
+        "明天再说，帮我退货 ORD1001，原因是损坏",
+        "Maybe exchange it, return order ORD1001 because damaged",
+        "明天换货，帮我查一下 ORD1001 到哪了",
+        "不需要换货的话，退款 ORD1001，原因是损坏",
+        "以后再换货，退货政策是什么",
+    ],
+)
+async def test_clause_that_is_no_refusal_still_holds_the_next_request(query: str) -> None:
+    result = await RuleBasedIntentDetector().detect_multi(query)
+    # One span: the whole message is held back, and nothing is staged.
+    assert result.primary.intent in {Intent.UNKNOWN, Intent.POLICY}
+    assert not result.primary_query and not result.co_detected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "query", ["再不退款我就投诉", "不退款就投诉", "不退款的话我就投诉", "再不退款就投诉"]
+)
+async def test_threat_to_complain_keeps_the_refund_request(query: str) -> None:
+    # A threat states a demand, not a refusal (see f723874).
+    result = await RuleBasedIntentDetector().detect_multi(query)
+    assert [intent for intent, _ in requests(result, query)] == [Intent.REFUND]
 
 
 @pytest.mark.asyncio
@@ -135,6 +286,256 @@ async def test_entity_context_before_action_stays_one_request(query: str) -> Non
     assert result.primary.intent is Intent.REFUND
     assert not result.co_detected
     assert (result.primary_query or query) == query
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("query", "clause"),
+    [
+        ("查一下 ORD1001", "查一下 ORD1001"),
+        ("查 ORD1001", "查 ORD1001"),
+        ("查询 ORD1001", "查询 ORD1001"),
+        ("看一下 ORD1001", "看一下 ORD1001"),
+        ("看看 ORD1001", "看看 ORD1001"),
+        ("请问 ORD1001 在哪", "请问 ORD1001 在哪"),
+        ("ORD1001 在哪", "ORD1001 在哪"),
+        ("麻烦查一下 ORD1001", "麻烦查一下 ORD1001"),
+        ("帮我查一下 ORD1001", "帮我查一下 ORD1001"),
+        ("check ORD1001", "check ORD1001"),
+        ("look up ORD1001", "look up ORD1001"),
+        ("where is ORD1001", "where is ORD1001"),
+        ("where ORD1001", "where ORD1001"),
+        # What stands before the clause is no part of the lookup: its order
+        # is not one to look up.
+        ("我昨天买了东西，查一下 ORD1001", "查一下 ORD1001"),
+        ("ORD1001 到货了吗，查一下 ORD1002", "查一下 ORD1002"),
+    ],
+)
+async def test_lookup_clause_is_a_read_of_the_order_it_names(query: str, clause: str) -> None:
+    result = await RuleBasedIntentDetector().detect_multi(query)
+    assert result.primary.intent is Intent.QUERY_ORDER
+    assert result.co_detected == []
+    assert (result.primary_query or query) == clause
+    assert find_order_ids(result.primary_query or query) == find_order_ids(clause)
+
+
+@pytest.mark.asyncio
+async def test_lookup_of_several_orders_is_one_read_per_order() -> None:
+    result = await RuleBasedIntentDetector().detect_multi("查一下 ORD1001 和 ORD1002")
+    frames = [(result.primary.intent, result.entity_index)]
+    frames += [(item.intent, item.entity_index) for item in result.co_detected]
+    assert frames == [(Intent.QUERY_ORDER, 0), (Intent.QUERY_ORDER, 1)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        # A label the rules give stands: a shipping question is no order read.
+        ("track ORD1001", Intent.TRACK_SHIPPING),
+        ("查一下 ORD1001 到哪了", Intent.TRACK_SHIPPING),
+        ("怎么查 ORD1001", Intent.FAQ),
+        # A question about the past, an acknowledgement and a refusal open no
+        # read.
+        ("查一下 ORD1002 退款了吗", Intent.REFUND),
+        ("好的，查一下 ORD1002", Intent.CONFIRM),
+        ("不用查 ORD1001", Intent.UNKNOWN),
+        # A quoted lookup and a report of one are mentions, not reads.
+        ('"查一下 ORD1001"', Intent.UNKNOWN),
+        ("查不到 ORD1001", Intent.UNKNOWN),
+    ],
+)
+async def test_lookup_clause_keeps_the_label_the_rules_give_it(
+    query: str, expected: Intent
+) -> None:
+    result = await RuleBasedIntentDetector().detect_multi(query)
+    assert result.primary.intent is expected
+    assert result.primary_query == ""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        # A lookup before the request.
+        (
+            "查一下 ORD1001，退款 ORD1002，原因是损坏",
+            [(Intent.QUERY_ORDER, "查一下 ORD1001"), (Intent.REFUND, "退款 ORD1002，原因是损坏")],
+        ),
+        (
+            "查一下 ORD1001，退货 ORD1002，原因是尺寸不合适",
+            [
+                (Intent.QUERY_ORDER, "查一下 ORD1001"),
+                (Intent.RETURN, "退货 ORD1002，原因是尺寸不合适"),
+            ],
+        ),
+        (
+            "麻烦查一下 ORD1001，退款 ORD1002，原因是损坏",
+            [
+                (Intent.QUERY_ORDER, "麻烦查一下 ORD1001"),
+                (Intent.REFUND, "退款 ORD1002，原因是损坏"),
+            ],
+        ),
+        (
+            "ORD1001 在哪，退款 ORD1002，原因是损坏",
+            [(Intent.QUERY_ORDER, "ORD1001 在哪"), (Intent.REFUND, "退款 ORD1002，原因是损坏")],
+        ),
+        (
+            "look up ORD1001, refund ORD1002 because damaged",
+            [
+                (Intent.QUERY_ORDER, "look up ORD1001"),
+                (Intent.REFUND, "refund ORD1002 because damaged"),
+            ],
+        ),
+        (
+            "我昨天买了东西，查一下 ORD1001，退款 ORD1002",
+            [(Intent.QUERY_ORDER, "查一下 ORD1001"), (Intent.REFUND, "退款 ORD1002")],
+        ),
+        (
+            "查一下 ORD1001 到货了没，退货 ORD1002",
+            [(Intent.QUERY_ORDER, "查一下 ORD1001 到货了没"), (Intent.RETURN, "退货 ORD1002")],
+        ),
+        # A statement about another order before the request states no task.
+        ("ORD1001 到货了，退款 ORD1002，原因是损坏", [(Intent.REFUND, "退款 ORD1002，原因是损坏")]),
+        ("查不到 ORD1001，退款 ORD1002，原因是损坏", [(Intent.REFUND, "退款 ORD1002，原因是损坏")]),
+        ("ORD1001 到货了吗，退款 ORD1002", [(Intent.REFUND, "退款 ORD1002")]),
+        ("和 ORD1001 一样坏了，退款 ORD1002", [(Intent.REFUND, "退款 ORD1002")]),
+        ("ORD1001 arrived and refund ORD1002", [(Intent.REFUND, "refund ORD1002")]),
+        (
+            "ORD1001 arrived, refund ORD1002 because damaged",
+            [(Intent.REFUND, "refund ORD1002 because damaged")],
+        ),
+        ("我收到的 ORD1001 是坏的，帮我退货 ORD1002", [(Intent.RETURN, "帮我退货 ORD1002")]),
+        (
+            "我收到的 ORD1001 是坏的，查一下 ORD1002 到哪了",
+            [(Intent.TRACK_SHIPPING, "查一下 ORD1002 到哪了")],
+        ),
+    ],
+)
+async def test_lead_in_naming_another_order_is_no_part_of_the_request(
+    query: str, expected: list[tuple[Intent, str]]
+) -> None:
+    result = await RuleBasedIntentDetector().detect_multi(query)
+    # Glued to the request, the lead-in's order was the first order of the
+    # frame: the request took it for its own.
+    assert requests(result, query) == expected
+
+
+@pytest.mark.asyncio
+async def test_lookup_of_several_orders_before_a_request_keeps_each_order() -> None:
+    result = await RuleBasedIntentDetector().detect_multi("查一下 ORD1001 和 ORD1002，退款 ORD1003")
+    frames = [(result.primary.intent, result.entity_index, result.primary_query)]
+    frames += [
+        (item.intent, item.entity_index, result.primary_query) for item in result.co_detected[:1]
+    ]
+    frames += [(item.intent, item.entity_index, item.query) for item in result.co_detected[1:]]
+    assert frames == [
+        (Intent.QUERY_ORDER, 0, "查一下 ORD1001 和 ORD1002"),
+        (Intent.QUERY_ORDER, 1, "查一下 ORD1001 和 ORD1002"),
+        (Intent.REFUND, 0, "退款 ORD1003"),
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        # The request names no order of its own: the lead-in is its context.
+        ("ORD1001 到货了，退款", [(Intent.REFUND, "ORD1001 到货了，退款")]),
+        ("我收到的 ORD1001 是坏的，退货", [(Intent.RETURN, "我收到的 ORD1001 是坏的，退货")]),
+        (
+            "ORD1001 坏了，ORD1002 也坏了，退货",
+            [(Intent.RETURN, "ORD1001 坏了，ORD1002 也坏了，退货")] * 2,
+        ),
+        # The request after the enumeration keeps its own order.
+        (
+            "ORD1001 到货了，退款，查订单 ORD1002",
+            [(Intent.REFUND, "ORD1001 到货了，退款"), (Intent.QUERY_ORDER, "查订单 ORD1002")],
+        ),
+        # A condition keeps the request in its clause.
+        ("如果 ORD1001 坏了，退款 ORD1002", [(Intent.REFUND, "如果 ORD1001 坏了，退款 ORD1002")]),
+        # The same order: the lead-in stays the context of the request, and
+        # a lookup stays glued to a request that names no order of its own.
+        (
+            "ORD1001 坏了，退款 ORD1001，原因是损坏",
+            [(Intent.REFUND, "ORD1001 坏了，退款 ORD1001，原因是损坏")],
+        ),
+        ("查一下 ORD1001，退款", [(Intent.REFUND, "查一下 ORD1001，退款")]),
+        ("查一下 ORD1001，退货", [(Intent.RETURN, "查一下 ORD1001，退货")]),
+    ],
+)
+async def test_lead_in_stays_with_a_request_that_names_no_other_order(
+    query: str, expected: list[tuple[Intent, str]]
+) -> None:
+    result = await RuleBasedIntentDetector().detect_multi(query)
+    assert requests(result, query) == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        (
+            "查一下 ORD1001，退款 ORD1001，原因是损坏",
+            [(Intent.QUERY_ORDER, "查一下 ORD1001"), (Intent.REFUND, "退款 ORD1001，原因是损坏")],
+        ),
+        (
+            "查一下 ORD1001，查订单 ORD1001",
+            [(Intent.QUERY_ORDER, "查一下 ORD1001"), (Intent.QUERY_ORDER, "查订单 ORD1001")],
+        ),
+    ],
+)
+async def test_lookup_and_a_request_for_the_same_order_are_two_requests(
+    query: str, expected: list[tuple[Intent, str]]
+) -> None:
+    result = await RuleBasedIntentDetector().detect_multi(query)
+    # Glued to the request, the lookup was not served at all.
+    assert requests(result, query) == expected
+
+
+@pytest.mark.parametrize(
+    "query,expected",
+    [
+        (
+            "查一下 ORD1001，查一下 ORD1002",
+            [(Intent.QUERY_ORDER, "查一下 ORD1001"), (Intent.QUERY_ORDER, "查一下 ORD1002")],
+        ),
+        (
+            "查一下 ORD1001，看一下 ORD1002",
+            [(Intent.QUERY_ORDER, "查一下 ORD1001"), (Intent.QUERY_ORDER, "看一下 ORD1002")],
+        ),
+        (
+            "查一下 ORD1001，再查一下 ORD1002",
+            [(Intent.QUERY_ORDER, "查一下 ORD1001"), (Intent.QUERY_ORDER, "查一下 ORD1002")],
+        ),
+        (
+            "ORD1001 在哪，ORD1002 在哪",
+            [(Intent.QUERY_ORDER, "ORD1001 在哪"), (Intent.QUERY_ORDER, "ORD1002 在哪")],
+        ),
+        (
+            "查一下 ORD1001，看一下 ORD1002 的物流",
+            [
+                (Intent.QUERY_ORDER, "查一下 ORD1001"),
+                (Intent.TRACK_SHIPPING, "看一下 ORD1002 的物流"),
+            ],
+        ),
+    ],
+)
+async def test_two_lookups_side_by_side_are_two_reads(
+    query: str, expected: list[tuple[Intent, str]]
+) -> None:
+    result = await RuleBasedIntentDetector().detect_multi(query)
+    # Neither clause holds a request cue, so the second stayed glued to the
+    # first and only the first order was read.
+    assert requests(result, query) == expected
+
+
+async def test_lookup_and_a_tracking_question_about_it_stay_one_request() -> None:
+    query = "查一下 ORD1001，看一下它到哪了"
+    result = await RuleBasedIntentDetector().detect_multi(query)
+    # The tracking question names no order of its own: it asks about the one
+    # the lookup names.
+    assert requests(result, query) == [(Intent.TRACK_SHIPPING, query)]
 
 
 @pytest.mark.asyncio
@@ -446,6 +847,16 @@ async def test_hybrid_uses_confident_mixed_verdict_not_primary_score_alone() -> 
         ("我要退款并且查物流", [Intent.REFUND, Intent.TRACK_SHIPPING]),
         ("Refund order A, no, return my shoes", [Intent.RETURN]),
         ("Refund order A. return my shoes", [Intent.REFUND, Intent.RETURN]),
+        # A statement form in one sentence does not turn the next request
+        # into part of a question: both are requests.
+        (
+            "有必要退货 ORD1001，原因是尺寸不合适。退款 ORD1002，原因是损坏",
+            [Intent.RETURN, Intent.REFUND],
+        ),
+        (
+            "应该退款 ORD1001，原因是损坏。退货 ORD1002，原因是尺寸不合适",
+            [Intent.REFUND, Intent.RETURN],
+        ),
     ],
 )
 async def test_explicit_connectors_correction_and_lowercase_sentence(
@@ -470,6 +881,23 @@ async def test_explicit_connectors_correction_and_lowercase_sentence(
         ),
         ("不要退款 ORD1001，查一下它到哪了", [Intent.TRACK_SHIPPING]),
         ("先不退款 ORD1001，查一下这个订单", [Intent.QUERY_ORDER]),
+        # A contrastive "just" or 只 introduces the next request as well. The
+        # refused write and the read formed one span, which the refusal blocked.
+        ("不要退款 ORD1001，只查一下它到哪了", [Intent.TRACK_SHIPPING]),
+        ("不打算退款 ORD1001，只查一下到哪了", [Intent.TRACK_SHIPPING]),
+        ("无需退款，只查物流", [Intent.TRACK_SHIPPING]),
+        ("不要发票，只查一下 ORD1001 到哪了", [Intent.TRACK_SHIPPING]),
+        ("Do not refund order ORD1001, just track it", [Intent.TRACK_SHIPPING]),
+        ("Do not refund order ORD1001 and just track it", [Intent.TRACK_SHIPPING]),
+        ("No refund for order ORD1001, just track it", [Intent.TRACK_SHIPPING]),
+        (
+            "I do not want a refund for order ORD1001 and just track it",
+            [Intent.TRACK_SHIPPING],
+        ),
+        ("Neither refund nor return order ORD1001, just track it", [Intent.TRACK_SHIPPING]),
+        # The clause before "just" is a skipped write, not a request.
+        ("Skip the refund, just track order ORD1001", [Intent.TRACK_SHIPPING]),
+        ("I would skip the refund for order ORD1001 and just track it", [Intent.TRACK_SHIPPING]),
     ],
 )
 async def test_request_after_a_comma_connector_is_not_lost(
@@ -492,11 +920,226 @@ async def test_request_after_a_comma_connector_is_not_lost(
             ["Track order ORD1001", "refund it because damaged"],
         ),
         ("不要退款 ORD1001，查一下它到哪了", ["不要退款 ORD1001", "查一下它到哪了"]),
+        ("不要退款 ORD1001，只查一下它到哪了", ["不要退款 ORD1001", "查一下它到哪了"]),
+        ("Do not refund order ORD1001, just track it", ["Do not refund order ORD1001", "track it"]),
     ],
 )
 def test_comma_connector_belongs_to_the_boundary(query: str, expected: list[str]) -> None:
     # The connector is not part of either request.
     assert request_spans(query) == expected
+
+
+@pytest.mark.parametrize(
+    "query,expected",
+    [
+        (
+            "我要退货 ORD1001，再退款 ORD1002",
+            [(Intent.RETURN, "我要退货 ORD1001"), (Intent.REFUND, "退款 ORD1002")],
+        ),
+        (
+            "退款 ORD1001，再退货 ORD1002",
+            [(Intent.REFUND, "退款 ORD1001"), (Intent.RETURN, "退货 ORD1002")],
+        ),
+        (
+            "查一下 ORD1001，再退款 ORD1002",
+            [(Intent.QUERY_ORDER, "查一下 ORD1001"), (Intent.REFUND, "退款 ORD1002")],
+        ),
+        (
+            "查一下 ORD1001，再查一下 ORD1002",
+            [(Intent.QUERY_ORDER, "查一下 ORD1001"), (Intent.QUERY_ORDER, "查一下 ORD1002")],
+        ),
+        (
+            "退货 ORD1001，再帮我查一下 ORD1002",
+            [(Intent.RETURN, "退货 ORD1001"), (Intent.QUERY_ORDER, "帮我查一下 ORD1002")],
+        ),
+        (
+            "我要退货 ORD1001， 再退款 ORD1002",
+            [(Intent.RETURN, "我要退货 ORD1001"), (Intent.REFUND, "退款 ORD1002")],
+        ),
+        (
+            "退款 ORD1001，再退货 ORD1002，原因是尺寸不合适",
+            [(Intent.REFUND, "退款 ORD1001"), (Intent.RETURN, "退货 ORD1002，原因是尺寸不合适")],
+        ),
+        # A closed list of sequencing words; each still needs a request cue.
+        (
+            "退货 ORD1001，接着退款 ORD1002",
+            [(Intent.RETURN, "退货 ORD1001"), (Intent.REFUND, "退款 ORD1002")],
+        ),
+        (
+            "退货 ORD1001，还要退款 ORD1002",
+            [(Intent.RETURN, "退货 ORD1001"), (Intent.REFUND, "退款 ORD1002")],
+        ),
+        (
+            "退货 ORD1001，也要退款 ORD1002",
+            [(Intent.RETURN, "退货 ORD1001"), (Intent.REFUND, "退款 ORD1002")],
+        ),
+        (
+            "退货 ORD1001，也想退款 ORD1002",
+            [(Intent.RETURN, "退货 ORD1001"), (Intent.REFUND, "退款 ORD1002")],
+        ),
+        (
+            "退货 ORD1001，还得退款 ORD1002",
+            [(Intent.RETURN, "退货 ORD1001"), (Intent.REFUND, "退款 ORD1002")],
+        ),
+        (
+            "退货 ORD1001，而且要退款 ORD1002",
+            [(Intent.RETURN, "退货 ORD1001"), (Intent.REFUND, "退款 ORD1002")],
+        ),
+        (
+            "退货 ORD1001，而且退款 ORD1002",
+            [(Intent.RETURN, "退货 ORD1001"), (Intent.REFUND, "退款 ORD1002")],
+        ),
+    ],
+)
+async def test_sequencing_word_after_a_comma_opens_the_next_request(
+    query: str, expected: list[tuple[Intent, str]]
+) -> None:
+    # One frame read "退货 ORD1001，再退款 ORD1002" as two refunds, the first
+    # for ORD1001: the return was lost and a refund staged in its place. The
+    # sequencing word belongs to the boundary, like 只.
+    result = await RuleBasedIntentDetector().detect_multi(query)
+    assert requests(result, query) == expected
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "退款 ORD1001，再说",
+        "退货 ORD1001，再取消",
+        "如果需要，再退款 ORD1001",
+        "如果 ORD1001 坏了，再退款 ORD1001",
+        "要是明天还没到，再退货 ORD1002",
+        "我考虑一下，再退款 ORD1001",
+        "不退款了，再想想",
+        "ORD1001 再退款也不迟",
+    ],
+)
+async def test_sequencing_word_keeps_a_condition_a_softener_and_a_lead_in_whole(
+    query: str,
+) -> None:
+    # A condition owns its consequent, a softener and a cue-less lead-in belong
+    # to the request after them, and a word that opens no request is no boundary.
+    result = await RuleBasedIntentDetector().detect_multi(query)
+    assert not result.co_detected and not result.primary_query
+
+
+async def test_sequencing_word_inside_a_condition_keeps_it_conditional() -> None:
+    result = await RuleBasedIntentDetector().detect_multi("如果 ORD1001 坏了，再退款 ORD1001")
+    assert result.primary.intent is Intent.REFUND and result.speech_act == "conditional"
+
+
+@pytest.mark.parametrize(
+    "query,expected",
+    [
+        ("不要退货了，再退款 ORD1002", [(Intent.REFUND, "退款 ORD1002")]),
+        ("不退货了，再退款 ORD1002", [(Intent.REFUND, "退款 ORD1002")]),
+        ("别取消，再退款 ORD1001", [(Intent.REFUND, "退款 ORD1001")]),
+        ("不用了，再退款 ORD1001", [(Intent.REFUND, "退款 ORD1001")]),
+    ],
+)
+async def test_request_after_a_refused_write_and_a_sequencing_word_is_kept(
+    query: str, expected: list[tuple[Intent, str]]
+) -> None:
+    # One span: the refusal blocked the request after it as well.
+    result = await RuleBasedIntentDetector().detect_multi(query)
+    assert requests(result, query) == expected
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "不要再退款了",
+        "不再退款",
+        "不要再退款 ORD1001",
+        "不要退货了，再想想",
+        "别取消，再想想",
+    ],
+)
+async def test_refused_write_stays_blocked_around_a_sequencing_word(query: str) -> None:
+    result = await RuleBasedIntentDetector().detect_multi(query)
+    assert result.primary.intent is Intent.UNKNOWN and not result.co_detected
+
+
+@pytest.mark.parametrize(
+    "query,expected",
+    [
+        (
+            "不是退款，是退货 ORD1001，原因是尺寸不合适",
+            ["不是退款", "是退货 ORD1001，原因是尺寸不合适"],
+        ),
+        (
+            "帮我查一下 ORD1001 到哪了，不是退款，是退货 ORD1002，原因是尺寸不合适",
+            ["帮我查一下 ORD1001 到哪了", "不是退款", "是退货 ORD1002，原因是尺寸不合适"],
+        ),
+    ],
+)
+def test_disavowed_write_ends_before_its_replacement(query: str, expected: list[str]) -> None:
+    # The disavowed write and the replacement are two spans. A correction marker
+    # would drop the whole text before the replacement, including a condition.
+    assert request_spans(query) == expected
+
+
+@pytest.mark.parametrize(
+    "query,expected",
+    [
+        (
+            "可以。另外帮我退货 ORD1002，原因是尺寸不合适",
+            ["可以。", "帮我退货 ORD1002，原因是尺寸不合适"],
+        ),
+        (
+            "需要。帮我退货 ORD1002，原因是尺寸不合适",
+            ["需要。", "帮我退货 ORD1002，原因是尺寸不合适"],
+        ),
+        (
+            "方便。另外帮我退货 ORD1002，原因是尺寸不合适",
+            ["方便。", "帮我退货 ORD1002，原因是尺寸不合适"],
+        ),
+    ],
+)
+def test_bare_confirmation_word_is_its_own_span(query: str, expected: list[str]) -> None:
+    # 可以 answers a pending confirmation; it does not soften the request after
+    # it. Taken for a softener clause, it glued both into one span and the
+    # approved write stayed on the stack.
+    assert request_spans(query) == expected
+
+
+@pytest.mark.asyncio
+async def test_confirmation_before_another_request_confirms_and_stages_the_next() -> None:
+    result = await RuleBasedIntentDetector().detect_multi(
+        "可以。另外帮我退货 ORD1002，原因是尺寸不合适"
+    )
+    assert result.primary.intent is Intent.CONFIRM
+    assert result.co_detected[0].intent is Intent.RETURN
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "query",
+    [
+        "如果 ORD1001 坏了，不是退款，是换货",
+        "如果 ORD1001 坏了，不是退款，是退货 ORD1001，原因是尺寸不合适",
+    ],
+)
+async def test_disavowal_inside_a_conditional_message_stays_one_frame(query: str) -> None:
+    # The condition owns the disavowal and its replacement, so no unconditional
+    # write splits off. The frame stays conditional: admission offers the status
+    # check first, and the disavowed write is blocked inside it.
+    result = await RuleBasedIntentDetector().detect_multi(query)
+    assert result.speech_act == "conditional"
+    assert not result.primary_query and not result.co_detected
+    assert is_blocked_request(query)
+
+
+@pytest.mark.parametrize(
+    "query,expected",
+    [
+        # "just" narrows the request itself; it separates nothing.
+        ("Please, just track it", ["Please, just track it"]),
+        ("I want to refund order ORD1001, just the shipping fee", None),
+    ],
+)
+def test_just_inside_one_request_keeps_it_whole(query: str, expected: list[str] | None) -> None:
+    assert request_spans(query) == (expected or [query])
 
 
 @pytest.mark.asyncio
@@ -867,6 +1510,8 @@ class TestClassifySpeechAct:
             ("有必要退款吗", "informational"),
             ("我们应该退货吗", "informational"),
             ("是不是该退货", "informational"),
+            ("是不是应该退货 ORD1001", "informational"),
+            ("应该退款 ORD1001？", "informational"),
             # A request phrased as a question, an instruction, and advice
             # about a read keep their meaning.
             ("Can I get a refund for order ORD1001?", "action"),
@@ -878,6 +1523,84 @@ class TestClassifySpeechAct:
             ("你应该退款 ORD1001", "action"),
             ("你们应该退款 ORD1001", "action"),
             ("is it possible to get a refund for order ORD1001", "action"),
+            # 该/应该 asks for advice only as a question. Without 吗 it tells
+            # the assistant what to do, like "you should".
+            ("应该退款 ORD1001，原因是损坏", "action"),
+            ("这个订单应该退款，原因是损坏", "action"),
+            ("有必要退货 ORD1001", "action"),
+            # A particle may follow a reason clause, and 呢, 对吧 or a final 不
+            # ask as well.
+            ("应该退货 ORD1001，原因是尺寸不合适，对吗", "informational"),
+            ("有必要退货 ORD1001，原因是尺寸不合适，对吗", "informational"),
+            ("我应该退货 ORD1001，因为尺寸不合适，对吧", "informational"),
+            ("应当退货 ORD1001，原因是尺寸不合适，对吗", "informational"),
+            ("应该退货 ORD1001，原因是尺寸不合适吗", "informational"),
+            ("应该退货 ORD1001，原因是尺寸不合适，可以吗", "informational"),
+            ("应该退货 ORD1001 呢", "informational"),
+            ("有必要退货 ORD1001 呢", "informational"),
+            ("我应该退货 ORD1001 不", "informational"),
+            ("应该退货 ORD1001 对吧", "informational"),
+            # 是否, 是不是, 有没有 and 应不应该 ask without a particle.
+            ("是否应该退货 ORD1001", "informational"),
+            ("是否该退货 ORD1001", "informational"),
+            ("是否应该退款 ORD1001", "informational"),
+            ("是否有必要退货 ORD1001", "informational"),
+            ("有没有必要退货 ORD1001", "informational"),
+            ("是不是有必要退货 ORD1001", "informational"),
+            ("我应不应该退货 ORD1001", "informational"),
+            # An option question ("A 还是 B").
+            ("我应该退货 ORD1001 还是换个尺寸", "informational"),
+            ("我应该退货 ORD1001 还是换货", "informational"),
+            ("该退货 ORD1001 还是该换货", "informational"),
+            ("请问应该退货 ORD1001 还是退款", "informational"),
+            ("应该退货 ORD1001 还是继续用", "informational"),
+            ("我应该退货 ORD1001，尺寸不合适，还是换货", "informational"),
+            ("是否应该退货 ORD1001，尺寸不合适", "informational"),
+            # A question is a question whoever its subject is.
+            ("你应该退货 ORD1001 吗", "informational"),
+            ("你们是不是该退货 ORD1001", "informational"),
+            # 是否, 是不是 and 有没有 ask also without a modal, and 请问
+            # opens a question.
+            ("是否退货 ORD1001", "informational"),
+            ("我在考虑是否退货 ORD1001", "informational"),
+            ("有没有退货 ORD1001", "informational"),
+            ("是否要退货 ORD1001", "informational"),
+            ("是不是要退货 ORD1001", "informational"),
+            ("请问应该退货 ORD1001", "informational"),
+            # A polite request keeps its particle: the assistant is to do
+            # the write. A question may still ask the assistant something.
+            ("应该退货 ORD1001，尺寸不合适，帮我退好吗", "action"),
+            ("你应该退款 ORD1001，帮我处理一下可以吗", "action"),
+            ("我应该退货 ORD1001 吗，麻烦告诉我", "informational"),
+            ("应该退货 ORD1001 吗，帮我看看", "informational"),
+            # A request phrased as a permission question stays a request.
+            ("是不是可以帮我退货 ORD1001", "action"),
+            ("是不是可以帮我退款 ORD1001", "action"),
+            ("是否可以帮我退货 ORD1001", "action"),
+            ("能不能退货 ORD1001", "action"),
+            # A status question asks what was done, not what to do: the aspect
+            # particle after a bare write makes it history.
+            ("这个订单是不是退货了", "historical"),
+            ("是不是退款了 ORD1001", "historical"),
+            ("有没有退货过 ORD1001", "historical"),
+            ("是不是在退货 ORD1001", "action"),
+            # A completion question asks the same: whether the write has
+            # arrived, succeeded or been received. It opened the write flow.
+            ("退款到账了吗", "historical"),
+            ("我的退款到了没", "historical"),
+            ("退货签收了没有", "historical"),
+            ("退款处理完了吗", "historical"),
+            ("取消成功了吗", "historical"),
+            ("换货到了吗", "historical"),
+            ("退款还在审核中吗", "historical"),
+            ("Has my refund for order ORD1001 been processed?", "historical"),
+            ("Did you receive my return for order ORD1001?", "historical"),
+            ("Has my refund arrived yet?", "historical"),
+            ("Is my refund done yet?", "historical"),
+            ("Where is my refund?", "historical"),
+            # Behind a modal the particle changes nothing: the question still
+            # asks whether to do the write.
+            ("是不是该退货了 ORD1001", "informational"),
         ],
     )
     def test_classify_speech_act(self, text: str, expected: str) -> None:
@@ -1249,3 +1972,899 @@ async def test_llm_whole_input_shared_expansion_keeps_secondary_source_evidence(
 )
 def test_current_noun_form_request_is_not_history(query: str) -> None:
     assert classify_speech_act(query) == "action"
+
+
+# ── A reason stated with the request ──
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("query", "expected", "reason"),
+    [
+        ("退货 ORD1001，原因是颜色不对", Intent.RETURN, "颜色不对"),
+        ("退货 ORD1001，原因是不想要了", Intent.RETURN, "不想要了"),
+        ("退货 ORD1001，因为不喜欢", Intent.RETURN, "不喜欢"),
+        ("退款 ORD1001，因为不需要了", Intent.REFUND, "不需要了"),
+        # A colon without a space opens the reason for the slot extractor too.
+        ("Return order ORD1001, reason:I do not like it", Intent.RETURN, "I do not like it"),
+        # Two markers: the extractor takes the "because" clause; every reason clause
+        # is hidden.
+        (
+            "For some reason the box is open, return order ORD1001 because I do not like it",
+            Intent.RETURN,
+            "I do not like it",
+        ),
+        # A negator stands before the reason; it denies nothing of the request.
+        (
+            "There is no reason to wait, refund order ORD1001 because it is broken",
+            Intent.REFUND,
+            "it is broken",
+        ),
+        (
+            "Not because I changed my mind, refund order ORD1001",
+            Intent.REFUND,
+            "I changed my mind",
+        ),
+        (
+            "Return order ORD1001, the reason is I do not like it",
+            Intent.RETURN,
+            "I do not like it",
+        ),
+        ("Return order ORD1001 because I don't like it", Intent.RETURN, "I don't like it"),
+        (
+            "Return order ORD1001 because I no longer need it",
+            Intent.RETURN,
+            "I no longer need it",
+        ),
+        ("Refund order ORD1001 because I don't need it", Intent.REFUND, "I don't need it"),
+    ],
+)
+async def test_reason_stated_with_the_request_keeps_it(
+    query: str, expected: Intent, reason: str
+) -> None:
+    from app.services.slot_filling.slot_types import extract_slots_from_message
+
+    # A negation or correction cue inside the reason ("不对", "do not")
+    # blocked the whole turn or cut it: nothing was staged and nothing asked.
+    result = await RuleBasedIntentDetector().detect_multi(query)
+    assert result.primary.intent is expected
+    # An empty primary query stands for the whole message.
+    assert result.primary_query in {"", query}
+    assert result.co_detected == []
+    assert extract_slots_from_message(expected.value, query, {}) == {
+        "order_id": "ORD1001",
+        "reason": reason,
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "query",
+    [
+        # The refusal stands before the reason.
+        "不退款 ORD1001，原因是颜色不对",
+        "我不打算退货 ORD1001，因为不想要了",
+        "I no longer want a refund for order ORD1001 because I do not like it",
+        # A reason that runs into a refused write hides nothing: the write keeps
+        # its negator.
+        "退货 ORD1001，因为不要退款了",
+        "退款 ORD1001，原因是尺寸不合适，不需要退货",
+        "Refund order ORD1001 because I do not want to return it",
+    ],
+)
+async def test_reason_clause_withholds_no_refusal(query: str) -> None:
+    result = await RuleBasedIntentDetector().detect_multi(query)
+    assert result.primary.intent not in {Intent.REFUND, Intent.RETURN, Intent.CANCEL}
+    assert result.co_detected == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "query",
+    [
+        # A correction outside the reason still replaces the earlier request.
+        "退款 ORD1001，原因是颜色不对。不对，我要退货 ORD1001",
+        "Refund order ORD1001 because it is broken, actually return my shoes",
+    ],
+)
+async def test_correction_outside_the_reason_still_replaces(query: str) -> None:
+    result = await RuleBasedIntentDetector().detect_multi(query)
+    assert result.primary.intent is Intent.RETURN
+    assert result.co_detected == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("cued", "twin"),
+    [
+        ("退货 ORD1001，原因是颜色不对", "退货 ORD1001，原因是质量问题"),
+        ("退款 ORD1001，因为颜色不对", "退款 ORD1001，因为坏了"),
+        ("退货 ORD1001，因为不喜欢", "退货 ORD1001，因为尺码偏小"),
+        ("退款 ORD1001，因为不需要了", "退款 ORD1001，因为尺寸不合适"),
+        (
+            "退货 ORD1001，因为坏了，另外退款 ORD1002，原因是颜色不对",
+            "退货 ORD1001，因为坏了，另外退款 ORD1002，原因是质量问题",
+        ),
+        (
+            "退货 ORD1001，原因是颜色不对，不想要了",
+            "退货 ORD1001，原因是尺寸不合适，尺码偏小",
+        ),
+        (
+            "Return order ORD1001 because I no longer need it",
+            "Return order ORD1001 because it is the wrong size",
+        ),
+        (
+            "Refund order ORD1001 because I don't need it",
+            "Refund order ORD1001 because it is the wrong size",
+        ),
+        (
+            "Since I do not need it, refund order ORD1001",
+            "Since it is the wrong size, refund order ORD1001",
+        ),
+    ],
+)
+async def test_cue_inside_the_reason_reads_like_a_neutral_reason(cued: str, twin: str) -> None:
+    from app.services.intent.multi_intent import request_spans
+
+    # The requests of the message are the ones of the same message with a
+    # neutral reason: same intent, same speech act, same number of requests.
+    detector = RuleBasedIntentDetector()
+    left, right = await detector.detect_multi(cued), await detector.detect_multi(twin)
+    assert left.primary.intent is right.primary.intent
+    assert left.speech_act == right.speech_act
+    assert bool(left.primary_query) == bool(right.primary_query)
+    assert [(item.intent, item.speech_act) for item in left.co_detected] == [
+        (item.intent, item.speech_act) for item in right.co_detected
+    ]
+    assert len(request_spans(cued)) == len(request_spans(twin))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "query",
+    [
+        # The slot extractor reads no reason after this marker, so nothing is hidden.
+        "The reason was I do not like it, so return order ORD1001",
+        # A deferral inside the reason belongs to the request.
+        "退货 ORD1001，原因是损坏，明天再退",
+        "Return order ORD1001 because I never got the right size, maybe later",
+    ],
+)
+async def test_reason_that_carries_a_cue_of_its_own_hides_nothing(query: str) -> None:
+    result = await RuleBasedIntentDetector().detect_multi(query)
+    assert result.primary.intent is Intent.UNKNOWN
+    assert result.co_detected == []
+
+
+@pytest.mark.asyncio
+async def test_change_of_mind_stated_as_the_reason_still_replaces() -> None:
+    # The reason names another request ("改为退货"): it is no plain reason, and
+    # the correction still holds.
+    result = await RuleBasedIntentDetector().detect_multi("退款 ORD1001，原因是想改为退货")
+    assert result.primary.intent is Intent.RETURN and result.co_detected == []
+
+
+# ── A negator in another clause ──
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "query",
+    [
+        "No, refund order ORD1001",
+        'It is not "because I changed my mind", refund order ORD1001',
+        "No, if possible, refund order ORD1001",
+    ],
+)
+async def test_negator_in_another_clause_withholds_nothing(query: str) -> None:
+    from app.services.slot_filling.slot_types import extract_slots_from_message
+
+    # The clauses were joined with a space, which read "no refund".
+    result = await RuleBasedIntentDetector().detect_multi(query)
+    assert result.primary.intent is Intent.REFUND and result.co_detected == []
+    assert extract_slots_from_message("refund", query, {})["order_id"] == "ORD1001"
+
+
+def test_softener_clause_is_hidden_where_it_stands() -> None:
+    from app.services.intent.multi_intent import _blank_softeners
+
+    # Offsets are preserved: the reason mask of the same pass relies on them.
+    text = "No, if possible, refund order ORD1001"
+    assert _blank_softeners(text) == "No," + " " * 12 + ", refund order ORD1001"
+    assert len(_blank_softeners(text)) == len(text)
+
+
+# ── Orders named outside the request's own clause ──
+
+
+@pytest.mark.parametrize(
+    ("query", "targets"),
+    [
+        # An order in the stated reason is context, not a second target.
+        ("退货 ORD1001，原因是 ORD1002 发错货了", ["ORD1001"]),
+        ("退款 ORD1001，因为 ORD1002 发错货了", ["ORD1001"]),
+        ("Return order ORD1001 because order ORD1002 was wrong", ["ORD1001"]),
+        ("退货 ORD1001 和 ORD1002，原因是 ORD1003 发错货了", ["ORD1001", "ORD1002"]),
+        (
+            "退货 ORD1001，原因是 ORD1002 发错货了而且包装也坏了看着像被人拆过，ORD1003 也退",
+            ["ORD1001", "ORD1003"],
+        ),
+        # A cancel glued to the end is dialogue control, not a target.
+        ("退货 ORD1001，取消 ORD1002", ["ORD1001"]),
+        ("退货 ORD1001，再取消 ORD1002", ["ORD1001"]),
+        ("退货 ORD1001 再取消 ORD1002", ["ORD1001"]),
+        ("退货 ORD1001，原因是损坏，取消 ORD1002", ["ORD1001"]),
+        ("Return order ORD1001 then cancel order ORD1002", ["ORD1001"]),
+        # The orders of the request itself.
+        ("退款 ORD1001 和 ORD1002", ["ORD1001", "ORD1002"]),
+        ("退款 ORD1001，ORD1002 也退", ["ORD1001", "ORD1002"]),
+        ("Refund orders ORD1001 and ORD1002 because damaged", ["ORD1001", "ORD1002"]),
+        ("退货 ORD1001，原因是损坏", ["ORD1001"]),
+        # The request names no order of its own: the orders of its text
+        # are what it is about.
+        ("The reason is ORD1002 is damaged, return it", ["ORD1002"]),
+        ("因为 ORD1001 和 ORD1002 坏了我想退货", ["ORD1001", "ORD1002"]),
+        ("Because ORD1001 and ORD1002 are broken I want to return them", ["ORD1001", "ORD1002"]),
+    ],
+)
+def test_request_targets_are_the_orders_of_the_request_alone(
+    query: str, targets: list[str]
+) -> None:
+    from app.services.intent.multi_intent import target_order_ids
+
+    assert target_order_ids(query) == targets
+
+
+@pytest.mark.parametrize(
+    ("query", "count"),
+    [
+        ("退货 ORD1001，原因是 ORD1002 发错货了", 1),
+        ("退货 ORD1001 和 ORD1002，原因是 ORD1003 发错货了", 2),
+        ("退货 ORD1001，原因是 ORD1002 发错货了而且包装也坏了看着像被人拆过，ORD1003 也退", 2),
+        ("退货 ORD1001，取消 ORD1002", 1),
+        ("Return order ORD1001 then cancel order ORD1002", 1),
+        ("The reason is ORD1002 is damaged, return it", 1),
+        ("因为 ORD1001 和 ORD1002 坏了我想退货", 2),
+        ("Because ORD1001 and ORD1002 are broken I want to return them", 2),
+        ("退款 ORD1001 和 ORD1002", 2),
+    ],
+)
+def test_frames_expand_over_the_request_targets_alone(query: str, count: int) -> None:
+    from app.services.intent.multi_intent import shared_target_count
+
+    assert shared_target_count(Intent.RETURN, query, "action") == count
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("query", "frames"),
+    [
+        ("退货 ORD1001，原因是 ORD1002 发错货了", [("return", 0)]),
+        ("退款 ORD1001，因为 ORD1002 发错货了", [("refund", 0)]),
+        ("退货 ORD1001 和 ORD1002，原因是 ORD1003 发错货了", [("return", 0), ("return", 1)]),
+        (
+            "退货 ORD1001，原因是 ORD1002 发错货了而且包装也坏了看着像被人拆过，ORD1003 也退",
+            [("return", 0), ("return", 1)],
+        ),
+        ("退货 ORD1001 再取消 ORD1002", [("return", 0)]),
+        ("退款 ORD1001 和 ORD1002", [("refund", 0), ("refund", 1)]),
+        ("因为 ORD1001 和 ORD1002 坏了我想退货", [("return", 0), ("return", 1)]),
+    ],
+)
+async def test_orders_outside_the_request_open_no_frame(
+    query: str, frames: list[tuple[str, int]]
+) -> None:
+    result = await RuleBasedIntentDetector().detect_multi(query)
+    found = [(result.primary.intent.value, result.entity_index)]
+    found += [(item.intent.value, item.entity_index) for item in result.co_detected]
+    assert found == frames
+
+
+# ── A stated reason that leads in to its request ──
+
+
+@pytest.mark.parametrize(
+    ("query", "clause"),
+    [
+        ("因为 ORD1002 发错货了所以退款 ORD1001", "退款 ORD1001"),
+        ("因为 ORD1002 发错货了，所以我想退货 ORD1001", "所以我想退货 ORD1001"),
+        # A lookup opens the request as well.
+        ("因为 ORD1002 发错货了所以查一下 ORD1001 到哪了", "查一下 ORD1001 到哪了"),
+        ("因为 ORD1002 还没到货所以我想查 ORD1001", "查 ORD1001"),
+        ("因为 ORD1002 发错货了，ORD1001 我要退货", "ORD1001 我要退货"),
+        ("因为 ORD1002 发错货了所以 ORD1001 我要退货", "ORD1001 我要退货"),
+        ("因为 ORD1001 和 ORD1002 坏了我想退货", "我想退货"),
+        ("因为尺寸不合适所以退款 ORD1001", "退款 ORD1001"),
+        (
+            "Because order ORD1002 was wrong I want to refund order ORD1001",
+            "refund order ORD1001",
+        ),
+        (
+            "Because the refund for ORD1002 is stuck I want to return order ORD1001",
+            "return order ORD1001",
+        ),
+        ("Since ORD1002 arrived broken I need to return ORD1001", "return ORD1001"),
+        # No stated reason in front: the text is the request.
+        ("退款 ORD1001，原因是 ORD1002 发错货了", "退款 ORD1001，原因是 ORD1002 发错货了"),
+        (
+            "Return order ORD1001 because order ORD1002 was wrong",
+            "Return order ORD1001 because order ORD1002 was wrong",
+        ),
+        # A stated reason alone names no request.
+        ("因为 ORD1002 发错货了", "因为 ORD1002 发错货了"),
+    ],
+)
+def test_request_starts_after_a_stated_reason(query: str, clause: str) -> None:
+    from app.services.intent.multi_intent import request_clause
+
+    assert request_clause(query) == clause
+
+
+@pytest.mark.parametrize(
+    ("query", "targets"),
+    [
+        # The order of the reason is no target of the request.
+        ("因为 ORD1002 发错货了所以退款 ORD1001", ["ORD1001"]),
+        ("因为 ORD1002 发错货了，ORD1001 我要退货", ["ORD1001"]),
+        ("因为 ORD1002 发错货了所以 ORD1001 我要退货", ["ORD1001"]),
+        ("因为 ORD1002 发错货了所以查一下 ORD1001 到哪了", ["ORD1001"]),
+        ("因为 ORD1002 还没到货所以我想查 ORD1001", ["ORD1001"]),
+        ("Because order ORD1002 was wrong I want to refund order ORD1001", ["ORD1001"]),
+        ("Because the refund for ORD1002 is stuck I want to return order ORD1001", ["ORD1001"]),
+        # The request names no order of its own: the orders of its text
+        # are what it is about.
+        ("因为 ORD1002 发错货了所以我想退货", ["ORD1002"]),
+        ("因为 ORD1001 和 ORD1002 坏了我想退货", ["ORD1001", "ORD1002"]),
+    ],
+)
+def test_leading_reason_names_no_target(query: str, targets: list[str]) -> None:
+    from app.services.intent.multi_intent import target_order_ids
+
+    assert target_order_ids(query) == targets
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("query", "frames"),
+    [
+        ("因为 ORD1002 发错货了所以退款 ORD1001", [("refund", 0)]),
+        ("因为 ORD1002 发错货了，所以我想退货 ORD1001", [("return", 0)]),
+        ("因为 ORD1002 发错货了，ORD1001 我要退货", [("return", 0)]),
+        # The label is the request's: a noun of the reason labels nothing.
+        ("因为 ORD1002 的退款一直不到账我想退货 ORD1001", [("return", 0)]),
+        # A lookup is the request's too: it reads the order the request names.
+        ("因为 ORD1002 发错货了所以查一下 ORD1001 到哪了", [("track_shipping", 0)]),
+        ("因为 ORD1002 还没到货所以我想查 ORD1001", [("query_order", 0)]),
+        ("因为 ORD1001 和 ORD1002 坏了我想退货", [("return", 0), ("return", 1)]),
+        ("Because order ORD1002 was wrong I want to refund order ORD1001", [("refund", 0)]),
+        ("Because the refund for ORD1002 is stuck I want to return order ORD1001", [("return", 0)]),
+        ("Since ORD1002 arrived broken I need to return ORD1001", [("return", 0)]),
+    ],
+)
+async def test_leading_reason_opens_no_frame_of_its_own(
+    query: str, frames: list[tuple[str, int]]
+) -> None:
+    result = await RuleBasedIntentDetector().detect_multi(query)
+    found = [(result.primary.intent.value, result.entity_index)]
+    found += [(item.intent.value, item.entity_index) for item in result.co_detected]
+    assert found == frames
+
+
+# ── A stated reason alone states no request ──
+
+
+@pytest.mark.parametrize(
+    ("query", "stated"),
+    [
+        # The write word names what went wrong.
+        ("因为 ORD1002 的退款被拒绝了", False),
+        ("因为申请退款被拒绝了", False),
+        ("因为退款一直不到账", False),
+        ("因为申请退款 ORD1002 被拒绝了", False),
+        ("因为退款失败了", False),
+        ("因为 ORD1002 退款失败了", False),
+        ("因为 ORD1002 的退款还没到账", False),
+        ("因为退货还没退款", False),
+        ("因为申请退货被拒绝了", False),
+        ("因为 ORD1002 退货被拒绝了", False),
+        ("因为取消失败", False),
+        ("因为 ORD1002 取消不了", False),
+        ("因为退货 ORD1002 被拒绝了", False),
+        ("因为退款 ORD1002 没成功", False),
+        ("因为还没退款", False),
+        ("Because my refund was rejected", False),
+        ("Because the refund for ORD1002 was rejected", False),
+        ("Because order ORD1002 was wrong", False),
+        ("Because my refund for ORD1002 still has not arrived", False),
+        ("Because the refund of ORD1002 failed", False),
+        ("Because my return of ORD1002 was rejected", False),
+        ("Because they refused to refund ORD1002", False),
+        ("Because my refund ORD1002 was declined", False),
+        ("Because the refund for ORD1002 is stuck", False),
+        # No request cue follows the reason.
+        ("因为 ORD1002 发错货了", False),
+        ("因为尺寸不合适", False),
+        # The request is a clause of its own.
+        ("因为 ORD1002 发错货了，退款 ORD1001", True),
+        ("因为 ORD1002 发错货了。我要退货", True),
+        ("因为 ORD1002 的退款被拒绝了，我想退货", True),
+        ("因为退款被拒绝了，投诉", True),
+        ("Because order ORD1002 was wrong, refund order ORD1001", True),
+        ("Because the refund for ORD1002 was rejected, I want to return it", True),
+        # A volitional opener.
+        ("因为 ORD1002 发错货了所以我想退货", True),
+        ("Because it is the wrong size I want to return it", True),
+        ("Because it arrived broken can you refund it", True),
+        ("Because it arrived broken please refund order ORD1001", True),
+        # The cue with its order right after it.
+        ("因为 ORD1002 发错货了所以退款 ORD1001", True),
+        ("因为 ORD1002 还没到货所以我想查 ORD1001", True),
+        ("Because it arrived broken refund order ORD1001", True),
+        # An order right in front of its cue.
+        ("因为 ORD1002 发错货了所以 ORD1001 我要退货", True),
+        # A lookup.
+        ("因为 ORD1002 发错货了所以查一下 ORD1001 到哪了", True),
+        ("因为 ORD1002 到货了所以查一下", True),
+        ("因为 ORD1002 到货了所以查一下到哪了", True),
+        # A bare write verb that ends the text.
+        ("因为 ORD1002 发错货了想退货", True),
+        ("因为尺寸不合适所以退款", True),
+        ("因为尺寸不合适所以退", True),
+        ("因为 ORD1002 坏了所以换货", True),
+        ("因为 ORD1002 坏了所以想换货", True),
+        ("因为 ORD1002 发错货了所以取消", True),
+        ("因为不需要了所以取消 ORD1001", True),
+        ("Because it arrived broken return it", True),
+        ("Because it arrived broken track it", True),
+        ("Because it arrived broken could I get a refund", True),
+        # No stated reason in front: the text is the request.
+        ("退款 ORD1001", True),
+        ("ORD1001 到货了", True),
+    ],
+)
+def test_stated_reason_alone_states_no_request(query: str, stated: bool) -> None:
+    from app.services.intent.multi_intent import states_request_after_reason
+
+    assert states_request_after_reason(query) is stated
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "query",
+    [
+        "因为 ORD1002 的退款被拒绝了",
+        "因为申请退款被拒绝了",
+        "因为退款一直不到账",
+        "因为申请退款 ORD1002 被拒绝了",
+        "因为退款失败了",
+        "因为 ORD1002 退款失败了",
+        "因为 ORD1002 的退款还没到账",
+        "因为退货还没退款",
+        "因为申请退货被拒绝了",
+        "因为 ORD1002 退货被拒绝了",
+        "因为取消失败",
+        "因为 ORD1002 取消不了",
+        "因为退货 ORD1002 被拒绝了",
+        "因为退款 ORD1002 没成功",
+        "因为还没退款",
+        "因为 ORD1002 发错货了",
+        "Because my refund was rejected",
+        "Because the refund for ORD1002 was rejected",
+        "Because order ORD1002 was wrong",
+        "Because my refund for ORD1002 still has not arrived",
+        "Because the refund of ORD1002 failed",
+        "Because my return of ORD1002 was rejected",
+        "Because they refused to refund ORD1002",
+        "Because my refund ORD1002 was declined",
+        "Because the refund for ORD1002 is stuck",
+    ],
+)
+async def test_stated_reason_alone_opens_no_frame(query: str) -> None:
+    result = await RuleBasedIntentDetector().detect_multi(query)
+
+    assert result.primary.intent is Intent.UNKNOWN
+    assert result.co_detected == []
+
+
+# ── A stated reason stays with the request after it ──
+
+
+@pytest.mark.parametrize(
+    ("query", "spans"),
+    [
+        # The reason clause states no request: it stays with the request
+        # after it, whatever separates the two.
+        ("因为 ORD1002 发错货了，退款 ORD1001", ["因为 ORD1002 发错货了，退款 ORD1001"]),
+        ("因为 ORD1002 发错货了。退款 ORD1001", ["因为 ORD1002 发错货了。退款 ORD1001"]),
+        ("因为 ORD1002 发错货了；退款 ORD1001", ["因为 ORD1002 发错货了；退款 ORD1001"]),
+        ("因为 ORD1002 发错货了！退款 ORD1001", ["因为 ORD1002 发错货了！退款 ORD1001"]),
+        ("因为 ORD1002 发错货了\n退款 ORD1001", ["因为 ORD1002 发错货了\n退款 ORD1001"]),
+        ("由于 ORD1002 发错货了，退款 ORD1001", ["由于 ORD1002 发错货了，退款 ORD1001"]),
+        ("因为尺寸不合适。退货 ORD1001", ["因为尺寸不合适。退货 ORD1001"]),
+        # The write word of the reason is a noun of a statement.
+        (
+            "因为 ORD1002 的退款被拒绝了，退货 ORD1001",
+            ["因为 ORD1002 的退款被拒绝了，退货 ORD1001"],
+        ),
+        ("因为申请退款被拒绝了，退货 ORD1001", ["因为申请退款被拒绝了，退货 ORD1001"]),
+        (
+            "Because order ORD1002 was wrong, refund order ORD1001",
+            ["Because order ORD1002 was wrong, refund order ORD1001"],
+        ),
+        (
+            "Because order ORD1002 was wrong. Refund order ORD1001",
+            ["Because order ORD1002 was wrong. Refund order ORD1001"],
+        ),
+        (
+            "Because order ORD1002 was wrong, check order ORD1001",
+            ["Because order ORD1002 was wrong, check order ORD1001"],
+        ),
+        (
+            "Since it arrived broken. I want to return order ORD1001",
+            ["Since it arrived broken. I want to return order ORD1001"],
+        ),
+        # What comes before the reason is a span of its own.
+        (
+            "我昨天买了 ORD1002。因为 ORD1003 发错货了，退款 ORD1001",
+            ["我昨天买了 ORD1002。", "因为 ORD1003 发错货了，退款 ORD1001"],
+        ),
+        # A request of its own after the first is a span of its own.
+        (
+            "因为 ORD1002 发错货了，退款 ORD1001，退货 ORD1003",
+            ["因为 ORD1002 发错货了，退款 ORD1001", "退货 ORD1003"],
+        ),
+        (
+            "因为 ORD1002 发错货了。退款 ORD1001。退货 ORD1003",
+            ["因为 ORD1002 发错货了。退款 ORD1001。", "退货 ORD1003"],
+        ),
+        (
+            "因为 ORD1002 发错货了，退款 ORD1003，查一下 ORD1004",
+            ["因为 ORD1002 发错货了，退款 ORD1003", "查一下 ORD1004"],
+        ),
+        (
+            "因为 ORD1002 发错货了。退货 ORD1003。因为尺寸不合适，退货 ORD1004",
+            ["因为 ORD1002 发错货了。退货 ORD1003。", "因为尺寸不合适，退货 ORD1004"],
+        ),
+        # A joiner or a conjunction parts the two: the request after it is
+        # a span of its own.
+        (
+            "因为 ORD1002 发错货了，另外查一下 ORD1001",
+            ["因为 ORD1002 发错货了", "查一下 ORD1001"],
+        ),
+        (
+            "因为 ORD1002 发错货了，顺便查一下 ORD1001",
+            ["因为 ORD1002 发错货了", "查一下 ORD1001"],
+        ),
+        (
+            "Because order ORD1002 was wrong and I want to refund order ORD1001",
+            ["Because order ORD1002 was wrong", "I want to refund order ORD1001"],
+        ),
+        # The reason clause states a request of its own, no stated reason
+        # opens the left side, or a refusal stands in it.
+        (
+            "因为 ORD1002 发错货了想退货。退款 ORD1001",
+            ["因为 ORD1002 发错货了想退货。", "退款 ORD1001"],
+        ),
+        (
+            "我昨天买了 ORD1002，因为 ORD1003 发错货了，退款 ORD1001",
+            ["我昨天买了 ORD1002，因为 ORD1003 发错货了", "退款 ORD1001"],
+        ),
+        ("ORD1001 到货了，退款 ORD1002", ["ORD1001 到货了", "退款 ORD1002"]),
+        ("因为不需要了，退款 ORD1001", ["因为不需要了", "退款 ORD1001"]),
+        (
+            "退款 ORD1001。因为 ORD1002 的退款被拒绝了",
+            ["退款 ORD1001。", "因为 ORD1002 的退款被拒绝了"],
+        ),
+    ],
+)
+def test_stated_reason_stays_with_the_request(query: str, spans: list[str]) -> None:
+    from app.services.intent.multi_intent import request_spans
+
+    assert request_spans(query) == spans
+
+
+@pytest.mark.parametrize(
+    ("query", "clause"),
+    [
+        # A reason clause that states no request hands over to what follows.
+        ("因为 ORD1002 发错货了，退款 ORD1001", "退款 ORD1001"),
+        ("因为 ORD1002 发错货了。我要退货", "我要退货"),
+        ("因为 ORD1002 的退款被拒绝了，我想退货", "我想退货"),
+        ("Because order ORD1002 was wrong, refund order ORD1001", "refund order ORD1001"),
+        ("Because order ORD1002 was wrong. Refund order ORD1001", "Refund order ORD1001"),
+        (
+            "Since it arrived broken. I want to return order ORD1001",
+            "I want to return order ORD1001",
+        ),
+        ("因为 ORD1002 发错货了。可以的话退款 ORD1001", "可以的话退款 ORD1001"),
+        # What follows states no task either.
+        ("因为退款被拒绝了，投诉", "投诉"),
+        ("因为 ORD1002 的退款被拒绝了，一直没到账", "一直没到账"),
+        ("因为 ORD1002 发错货了。转人工", "转人工"),
+        # A write word of the reason in front of an order and its cue is no
+        # request.
+        ("因为退款 ORD1002 被拒绝了所以 ORD1001 我要退货", "ORD1001 我要退货"),
+        ("因为申请退款 ORD1002 被拒绝了所以 ORD1001 我要退货", "ORD1001 我要退货"),
+    ],
+)
+def test_request_starts_after_a_reason_that_states_none(query: str, clause: str) -> None:
+    from app.services.intent.multi_intent import request_clause
+
+    assert request_clause(query) == clause
+
+
+@pytest.mark.parametrize(
+    ("query", "targets"),
+    [
+        ("因为 ORD1002 发错货了，退款 ORD1001", ["ORD1001"]),
+        ("因为 ORD1002 的退款被拒绝了，退货 ORD1001", ["ORD1001"]),
+        ("Because order ORD1002 was wrong, refund order ORD1001", ["ORD1001"]),
+        ("因为退款 ORD1002 被拒绝了所以 ORD1001 我要退货", ["ORD1001"]),
+        ("因为申请退款 ORD1002 被拒绝了所以 ORD1001 我要退货", ["ORD1001"]),
+        ("因为 ORD1002 和 ORD1003 发错货了，退货 ORD1001", ["ORD1001"]),
+        # The request names no order of its own: the orders of its text are
+        # what it is about.
+        ("因为 ORD1002 发错货了。我要退货", ["ORD1002"]),
+    ],
+)
+def test_request_after_a_reason_names_its_own_orders(query: str, targets: list[str]) -> None:
+    from app.services.intent.multi_intent import target_order_ids
+
+    assert target_order_ids(query) == targets
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("query", "frames"),
+    [
+        # The request is a clause of its own after the reason.
+        ("因为 ORD1002 发错货了，退款 ORD1001", [("refund", 0)]),
+        ("因为 ORD1002 发错货了。我要退货", [("return", 0)]),
+        ("因为 ORD1002 的退款被拒绝了，退货 ORD1001", [("return", 0)]),
+        ("Because order ORD1002 was wrong, refund order ORD1001", [("refund", 0)]),
+        ("Because order ORD1002 was wrong, check order ORD1001", [("query_order", 0)]),
+        ("因为 ORD1002 发错货了。查一下 ORD1001 到哪了。", [("track_shipping", 0)]),
+        ("因为 ORD1002 发错货了，退款 ORD1001 和 ORD1003", [("refund", 0), ("refund", 1)]),
+        ("因为 ORD1002 和 ORD1003 发错货了，退货 ORD1001", [("return", 0)]),
+        # The label is the request's: a write word of the reason is a noun.
+        ("因为退款被拒绝了，投诉", [("complaint", 0)]),
+        ("因为退款一直不到账，退款 ORD1001", [("refund", 0)]),
+        # A write word of the reason in front of an order and its cue opens
+        # no write.
+        ("因为退款 ORD1002 被拒绝了所以 ORD1001 我要退货", [("return", 0)]),
+        ("因为申请退款 ORD1002 被拒绝了所以 ORD1001 我要退货", [("return", 0)]),
+    ],
+)
+async def test_request_after_a_reason_opens_its_own_frame(
+    query: str, frames: list[tuple[str, int]]
+) -> None:
+    result = await RuleBasedIntentDetector().detect_multi(query)
+    found = [(result.primary.intent.value, result.entity_index)]
+    found += [(item.intent.value, item.entity_index) for item in result.co_detected]
+    assert found == frames
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "query",
+    [
+        # What follows the reason states no task: a statement is no request.
+        "因为 ORD1002 的退款被拒绝了，一直没到账",
+        "因为 ORD1002 到货了，我很开心",
+    ],
+)
+async def test_statement_after_a_reason_opens_no_frame(query: str) -> None:
+    result = await RuleBasedIntentDetector().detect_multi(query)
+
+    assert result.primary.intent is Intent.UNKNOWN
+    assert result.co_detected == []
+
+
+@pytest.mark.parametrize(
+    ("query", "clause"),
+    [
+        ("退款 ORD1002，原因是损坏，我不用了", "我不用了"),
+        ("退款 ORD1002，原因是买多了，那算了", "那算了"),
+        ("Refund order ORD1002 because damaged, never mind", "never mind"),
+    ],
+)
+def test_reason_mask_keeps_a_trailing_decline_clause_hidden(query: str, clause: str) -> None:
+    from app.services.intent.multi_intent import mask_reason_clauses
+
+    masked = mask_reason_clauses(query)
+
+    # Shown to the request detectors, the clause reads as a refusal of the
+    # request itself; the stored reason of the request ends before it.
+    assert clause not in masked
+    assert "ORD1002" in masked
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("query", "intent"),
+    [
+        ("退款 ORD1002，原因是损坏，我不用了", "refund"),
+        ("退货 ORD1002，原因是尺寸不合适，不要了", "return"),
+        ("退款 ORD1002，原因是买多了，那算了", "refund"),
+        ("Refund order ORD1002 because damaged, never mind", "refund"),
+    ],
+)
+async def test_request_with_a_trailing_decline_clause_is_read_as_detected(
+    query: str, intent: str
+) -> None:
+    result = await RuleBasedIntentDetector().detect_multi(query)
+
+    assert result.primary.intent.value == intent
+    assert result.co_detected == []
+
+
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        # The word opens the question after it.
+        ("请问，怎么退货", ["请问，怎么退货"]),
+        ("请问一下，怎么退货", ["请问一下，怎么退货"]),
+        ("请问下，退款要多久", ["请问下，退款要多久"]),
+        ("麻烦请问一下，怎么退货", ["麻烦请问一下，怎么退货"]),
+        ("请教一下，怎么退货", ["请教一下，怎么退货"]),
+        ("我想问一下，怎么退货", ["我想问一下，怎么退货"]),
+        ("我想问下，退款要多久", ["我想问下，退款要多久"]),
+        # What opens the turn before the word states nothing of its own.
+        ("好的，请问，退款要多久", ["好的，请问，退款要多久"]),
+        ("嗯，请问，尺寸不合适", ["嗯，请问，尺寸不合适"]),
+        ("不好意思，请问，怎么退货", ["不好意思，请问，怎么退货"]),
+        ("ORD1002 到了，请问，退款要多久", ["ORD1002 到了，请问，退款要多久"]),
+        ("如果 ORD1002 坏了，请问，退款", ["如果 ORD1002 坏了，请问，退款"]),
+        # The word opens a request.
+        ("请问，退款 ORD1002", ["请问，退款 ORD1002"]),
+        ("我想问一下，退货 ORD1002", ["我想问一下，退货 ORD1002"]),
+        ("请问，查一下 ORD1002", ["请问，查一下 ORD1002"]),
+        ("ORD1001 坏了，请问，退款", ["ORD1001 坏了，请问，退款"]),
+        # A request stands beside the question.
+        ("请问，怎么退货，退款 ORD1002", ["请问，怎么退货", "退款 ORD1002"]),
+        ("ORD1001 到了，请问，退款 ORD1002", ["ORD1001 到了，请问", "退款 ORD1002"]),
+        # Glued to other words, the word is no clause of its own.
+        ("请问退款 ORD1002", ["请问退款 ORD1002"]),
+        ("请问退款，怎么退货", ["请问退款", "怎么退货"]),
+        # A word outside the closed list is a clause as it was.
+        ("请，怎么退货", ["请", "怎么退货"]),
+        ("请问啊，怎么退货", ["请问啊", "怎么退货"]),
+        # A word that closes a question is a clause of its own.
+        ("怎么退货，请问", ["怎么退货", "请问"]),
+    ],
+)
+def test_a_clause_that_is_only_a_way_of_asking_opens_what_follows_it(
+    query: str, expected: list[str]
+) -> None:
+    # Read alone, the cue in the word ("请" in "请问", "我想" in "我想问一下")
+    # made it a request of its own, and the question after it was cut off
+    # from the word.
+    assert request_spans(query) == expected
+
+
+@pytest.mark.parametrize("word", WAYS_OF_ASKING)
+def test_every_way_of_asking_opens_what_follows_it(word: str) -> None:
+    opened = [f"{word}，怎么退货"]
+    behind = [f"好的，{word}，退款要多久"]
+    if word == "顺便问一下":
+        # "顺便" is a joiner of requests: a joiner cuts what stands before it
+        # off, and one that opens the turn is dropped. The word holds no request
+        # cue, so the question stays with the rest of the word.
+        opened = ["问一下，怎么退货"]
+        behind = ["好的", "问一下，退款要多久"]
+    assert request_spans(f"{word}，怎么退货") == opened
+    assert request_spans(f"好的，{word}，退款要多久") == behind
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        # The knowledge lane is asked for the question the word opens.
+        ("请问，怎么退货", [(Intent.FAQ, "怎么退货")]),
+        ("请问一下，怎么退货", [(Intent.FAQ, "怎么退货")]),
+        ("麻烦请问一下，怎么退货", [(Intent.FAQ, "怎么退货")]),
+        ("请教一下，怎么退货", [(Intent.FAQ, "怎么退货")]),
+        ("我想问一下，怎么退货", [(Intent.FAQ, "怎么退货")]),
+        ("好的，请问，退款要多久", [(Intent.FAQ, "退款要多久")]),
+        ("不好意思，请问，怎么退货", [(Intent.FAQ, "怎么退货")]),
+        ("ORD1002 到了，请问，退款要多久", [(Intent.FAQ, "退款要多久")]),
+        # A request is read from the text as if the word was not there: it
+        # keeps the order and the condition of what stands before the word.
+        ("请问，退款 ORD1002", [(Intent.REFUND, "退款 ORD1002")]),
+        (
+            "请问，退款 ORD1002，原因是损坏",
+            [(Intent.REFUND, "退款 ORD1002，原因是损坏")],
+        ),
+        ("ORD1001 坏了，请问，退款", [(Intent.REFUND, "ORD1001 坏了，退款")]),
+        ("如果 ORD1002 坏了，请问，退款", [(Intent.REFUND, "如果 ORD1002 坏了，退款")]),
+        ("我想问一下，退货 ORD1002", [(Intent.RETURN, "退货 ORD1002")]),
+        (
+            "请问，帮我退货 ORD1002，原因是尺寸不合适",
+            [(Intent.RETURN, "帮我退货 ORD1002，原因是尺寸不合适")],
+        ),
+        ("请问，查一下 ORD1002", [(Intent.QUERY_ORDER, "查一下 ORD1002")]),
+        ("请问，帮我查一下 ORD1002", [(Intent.QUERY_ORDER, "帮我查一下 ORD1002")]),
+        (
+            "请问，怎么退货，退款 ORD1002",
+            [(Intent.FAQ, "怎么退货"), (Intent.REFUND, "退款 ORD1002")],
+        ),
+        # A word that closes a question is no frame.
+        ("怎么退货，请问", [(Intent.FAQ, "怎么退货")]),
+        # A word without a cue stays with its question.
+        ("不好意思，怎么取消退款", [(Intent.FAQ, "不好意思，怎么取消退款")]),
+        ("问一下，怎么退货", [(Intent.FAQ, "问一下，怎么退货")]),
+    ],
+)
+async def test_the_word_of_asking_is_no_part_of_a_frame(
+    query: str, expected: list[tuple[Intent, str]]
+) -> None:
+    result = await RuleBasedIntentDetector().detect_multi(query)
+    # A question is read from the word on. A request, an answer or a text
+    # without a label is read from the text as if the word was not there.
+    assert requests(result, query) == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("turn", "expected"),
+    [
+        ("请问，怎么退货", [(Intent.FAQ, "怎么退货")]),
+        ("好的，请问，退款要多久", [(Intent.FAQ, "退款要多久")]),
+        ("请问，退款 ORD1002", [(Intent.REFUND, "退款 ORD1002")]),
+        ("我想问一下，退货 ORD1002", [(Intent.RETURN, "退货 ORD1002")]),
+        ("请问，查一下 ORD1002", [(Intent.QUERY_ORDER, "查一下 ORD1002")]),
+        # An answer after the word is the answer alone.
+        ("嗯，请问，尺寸不合适", [(Intent.UNKNOWN, "嗯，尺寸不合适")]),
+    ],
+)
+async def test_the_word_of_asking_is_no_answer_to_an_open_prompt(
+    turn: str, expected: list[tuple[Intent, str]]
+) -> None:
+    result = await RuleBasedIntentDetector().detect_multi(
+        turn,
+        {
+            "current_intent": "refund",
+            "filled_slots": {"order_id": "ORD1001"},
+            "pending_slots": ["reason"],
+            "task_executed": False,
+        },
+    )
+    # Text without a label is kept beside an open prompt as its answer. The
+    # word is not that text: read alone, it staged the refund of the open
+    # task with the word as its reason.
+    assert requests(result, turn) == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("turn", ["请问", "请问一下", "怎么退货，请问"])
+async def test_a_word_of_asking_on_its_own_is_no_frame(turn: str) -> None:
+    result = await RuleBasedIntentDetector().detect_multi(
+        turn,
+        {
+            "current_intent": "refund",
+            "filled_slots": {"order_id": "ORD1001"},
+            "pending_slots": ["reason"],
+            "task_executed": False,
+        },
+    )
+    if turn == "怎么退货，请问":
+        assert requests(result, turn) == [(Intent.FAQ, "怎么退货")]
+        return
+    # Beside an open prompt, the word alone was kept as the answer of the
+    # prompt: it is neither a frame nor text left without a label.
+    assert result.primary.intent is Intent.UNKNOWN
+    assert result.primary_query == "" and result.co_detected == []
+    assert result.primary.metadata == {
+        "method": "rule_based",
+        "suppressed_segments": 0,
+        "unresolved_segments": 0,
+    }
+
+
+@pytest.mark.parametrize("word", WAYS_OF_ASKING)
+def test_a_way_of_asking_on_its_own_holds_no_slot_value(word: str) -> None:
+    # The slot node files a short answer whole. The extraction itself reads
+    # nothing in the word, for any task: the word alone never carries a slot.
+    for intent in sorted(TASK_INTENTS):
+        assert extract_slots_from_message(intent, word, {}) == {}

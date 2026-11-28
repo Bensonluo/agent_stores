@@ -16,12 +16,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Request admission distinguishes current actions from history, consultation,
   alternatives and conditional writes before slots, routing and scheduling.
   Shared order targets retain separate entity ownership and confirmations;
-  fallback writes require explicit requests. Includes an offline 45-case
+  fallback writes require explicit requests. Includes an offline 66-case
   admission/lifecycle challenge report and a fail-closed CI safety gate.
 - Task-owned query permissions survive interruption and checkpoint recovery,
   with explicit intent/user/target checks before staging, execution and
   confirmation. Conditional query proposals are consumed once; subsequent
   requests do not inherit earlier permissions or stale query markers.
+- Compound messages keep their parts apart. A lead-in that names one order
+  and a write for another are two requests: `查一下 ORD1001，退款 ORD1002，原因
+  是损坏` runs the lookup and stages the refund for ORD1002. An unlabelled
+  lookup (`查一下 ORD1001`, `where is ORD1001`) runs as an order query, and a
+  comma and a Chinese sequencing word (`，再`, `，接着`, `，还要`) open the next
+  request. Order numbers inside a stated reason or in quotes are not request
+  targets, and a first-turn reason with a negation or correction word is a
+  reason. `除非` and `unless` state a condition, so `除非 ORD1001 坏了，退款
+  ORD1001，原因是损坏` offers the status check and stages nothing. A refused
+  write opens no task, and a read beside it that leaves its target out asks
+  about that order: `不退款 ORD1001` stages nothing, and `我不打算退款
+  ORD1001，只查一下到哪了` tracks ORD1001.
+- Turns beside a waiting task are told apart. A cancel that travels with
+  other words (`好的，取消`), a cancel in request form (`还能取消退款吗`) and
+  the decline words (`不用了`, `never mind`) withdraw the waiting write, where
+  the confirmation word used to win the tie. A question about the waiting
+  task (`取消退款要收费吗`) is answered and the write keeps waiting instead
+  of running on the next `确认`. An acknowledgement word, politeness, thanks
+  and a bare way of asking (`请问`, `excuse me`) fill no slot and are no
+  knowledge question. Beside a proposed status check only the acknowledgement
+  word alone runs the check; a turn that opens no task leaves the proposal
+  in place for the next `yes`.
 
 - The commerce MCP server's agent-facing surface is now English-first
   bilingual: all 8 tool descriptions, the server instructions, the 4
@@ -201,6 +223,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ORD1003 到哪了` tracks ORD1003). A write keeps the order of its condition,
   since its check comes first. The admission challenge gains six cases for
   these two fixes.
+- A conditional read asks about the order of its request also when no
+  punctuation separates the condition from the request. A postposed `的话` or
+  the request's own cue opens the request clause:
+  `万一 ORD1002 坏了的话查一下 ORD1001 到哪了` and `In case order ORD1002 is damaged track order ORD1001`
+  used to track ORD1002, the order of the condition. A later clause of the
+  request no longer takes over its first clause
+  (`如果 ORD1002 坏了，查一下 ORD1001 到哪了，同时查一下 ORD1003 到哪了` used to track
+  ORD1003), and a condition keeps a later clause that repeats its marker
+  (`如果 ORD1002 坏了，要是 ORD1003 也坏了，查一下 ORD1001 到哪了` used to track
+  ORD1002). The second read of such a message is not served yet. The
+  admission challenge gains three cases for these forms.
+- A softener no longer holds back the request after it. `如果方便的话`,
+  `如果需要`, `If needed` and `In case you have time` state no condition of
+  the goods, so the request after them stands on its own. `If needed. Refund
+  order ORD1001 because damaged` used to be read as a conditional write: the
+  refund was never staged, and the reply only offered a status check. It now
+  stages the refund's own confirmation, behind a full stop or a comma. A
+  condition of the goods in the same place keeps its request: `If it is
+  damaged. Refund order ORD1001 because defective` and `Unless it is
+  necessary, refund order ORD1001 because damaged` offer the status check
+  first and stage nothing. The admission challenge gains six cases for these
+  forms.
+- A Chinese statement that a refund or a return is due is a request, as its
+  English form already was. `应该退款 ORD1001，原因是损坏` and
+  `有必要退货 ORD1001，原因是尺寸不合适` used to take the FAQ lane as advice
+  questions; they now stage their write. The question form
+  (`应该退款 ORD1001 吗`) still asks for advice and stages nothing. The
+  admission challenge gains three cases for these two forms.
 - The storefront's chat status badge was hardcoded `● online` — it claimed
   the API was up even while it was down, in English, on a bilingual page.
   The chat island already probed real health every 30s (`apiStatus`

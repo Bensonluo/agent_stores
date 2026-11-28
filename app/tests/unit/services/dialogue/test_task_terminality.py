@@ -13,6 +13,7 @@ tier with a visible hint about the suspended task; resume happens only
 on an affirmative ("确认" / "继续") or by restating the task.
 """
 
+import re
 from typing import Any
 from unittest.mock import AsyncMock, Mock
 
@@ -25,6 +26,8 @@ from app.services.dialogue.nodes import NodeFactory
 from app.services.dialogue.state import DialogueState
 from app.services.dialogue.tools import create_default_tool_registry
 from app.services.intent.base import IntentResult
+from app.services.intent.rule_based import RuleBasedIntentDetector
+from app.tests.integration.test_multi_intent_queue import invoke, setup_graph
 
 
 def _make_factory(**overrides: Any) -> NodeFactory:
@@ -42,6 +45,9 @@ def _make_factory(**overrides: Any) -> NodeFactory:
     }
     kwargs.update(overrides)
     return NodeFactory(**kwargs)
+
+
+_CJK = re.compile(r"[一-鿿]")
 
 
 def _detector_returning(intent: Intent, confidence: float = 0.9) -> Mock:
@@ -356,6 +362,69 @@ class TestDirectAnswerShowsResumeHint:
 
         assert "进行中" not in updates["response"]
 
+    @pytest.mark.parametrize(
+        ("suspended", "display"),
+        [
+            ("refund", "Refund"),
+            ("return", "Return"),
+            ("query_order", "Order lookup"),
+            ("track_shipping", "Shipping tracking"),
+            ("complaint", "Complaint"),
+        ],
+    )
+    async def test_english_turn_gets_the_hint_in_english(self, suspended: str, display: str):
+        """The hint follows the language of the turn and names the task as the
+        English confirmation names it."""
+        factory = _make_factory()
+
+        state: DialogueState = {
+            "message": "Where is the weather?",
+            "intent": "unknown",
+            "state_stack": [{"intent": suspended, "filled_slots": {}, "pending_slots": []}],
+        }
+        updates = await factory.direct_response_node(state)
+
+        assert f"your {display} task is still in progress" in updates["response"]
+        assert not _CJK.search(updates["response"])
+
+
+# ── Full graph: the hint follows the language of the turn ────────────────────
+
+
+class TestAnswerNamesTheSuspendedTaskInTheTurnLanguage:
+    @pytest.mark.parametrize(
+        ("first", "turn", "hint"),
+        [
+            (
+                "Refund order ORD1001",
+                "Where is order ORD1002?",
+                '(Note: your Refund task is still in progress. Reply "confirm" to continue it.)',
+            ),
+            (
+                "Return order ORD1001",
+                "Track order ORD1002 please",
+                '(Note: your Return task is still in progress. Reply "confirm" to continue it.)',
+            ),
+            (
+                "退款 ORD1001",
+                "查一下 ORD1002 到哪了",
+                "（提示：您还有一个进行中的退款任务，随时可以继续。）",
+            ),
+        ],
+    )
+    async def test_hint_follows_the_language_of_the_turn(
+        self, first: str, turn: str, hint: str
+    ) -> None:
+        graph, _, _, _ = setup_graph(intent_detector=RuleBasedIntentDetector())
+        await invoke(graph, first)
+        result = await invoke(graph, turn)
+
+        response = result["response"]
+        assert hint in response
+        # An English customer is answered in English alone; the Chinese hint
+        # keeps its wording.
+        assert bool(_CJK.search(response)) == hint.startswith("（")
+
 
 # ── Full graph: the live-demo regression, end to end ─────────────────────
 
@@ -407,3 +476,524 @@ class TestLiveBugRegression:
         assert "即将为您执行" not in turn4["response"]
         assert not turn4.get("pending_confirmation")
         assert turn4.get("state_stack") in (None, [])
+
+
+# ── handle_switch: a parked task after a task of its own intent ran ──────
+
+
+_PARKED = {
+    "intent": "return",
+    "filled_slots": {"order_id": "ORD1001", "reason": "损坏"},
+    "pending_slots": [],
+}
+
+
+class TestParkedTaskAfterATaskOfItsIntentRan:
+    """ "退货 ORD1001" was staged, then parked by "退货 ORD1002". That return
+    ran, and the turn that resumes the parked one found the turn before to
+    be a task of the same intent: one task, so the frame on the stack was
+    not looked for. The frame stayed, the word started an empty task, and
+    later the frame staged the return again after it had been made by hand.
+    A task that ran is terminal; its slots are not the task the turn
+    continues."""
+
+    @pytest.mark.parametrize(
+        ("message", "read_as"),
+        [
+            ("确认", "confirm"),
+            ("好的", "confirm"),
+            ("退货 ORD1001", "return"),
+            ("我要退货", "return"),
+        ],
+    )
+    async def test_word_or_restated_task_resumes_the_parked_frame(self, message, read_as):
+        factory = _make_factory()
+
+        state: DialogueState = {
+            "intent": "return",
+            "prev_intent": "return",
+            "message": message,
+            "request_detection": {"intent": read_as, "confidence": 1.0},
+            "filled_slots": {"order_id": "ORD1002", "reason": "尺寸不合适"},
+            "pending_slots": [],
+            "task_executed": True,
+            "state_stack": [dict(_PARKED)],
+        }
+        updates = await factory.handle_switch_node(state)
+
+        assert updates["state_stack"] == []
+        assert updates["filled_slots"] == {"order_id": "ORD1001", "reason": "损坏"}
+        assert updates["pending_slots"] == []
+        assert updates["task_executed"] is False
+
+    async def test_request_for_another_order_is_a_new_task(self):
+        factory = _make_factory()
+
+        state: DialogueState = {
+            "intent": "return",
+            "prev_intent": "return",
+            "message": "退货 ORD1003",
+            "filled_slots": {"order_id": "ORD1002", "reason": "尺寸不合适"},
+            "pending_slots": [],
+            "task_executed": True,
+            "state_stack": [dict(_PARKED)],
+        }
+        updates = await factory.handle_switch_node(state)
+
+        assert "state_stack" not in updates
+        assert updates["filled_slots"] == {}
+        assert updates["pending_slots"] == []
+
+    async def test_word_does_not_take_a_queued_request(self):
+        factory = _make_factory()
+        queued = {**_PARKED, "filled_slots": {"order_id": "ORD1004"}, "queued_from": "multi_intent"}
+
+        state: DialogueState = {
+            "intent": "return",
+            "prev_intent": "return",
+            "message": "确认",
+            "request_detection": {"intent": "confirm", "confidence": 1.0},
+            "filled_slots": {"order_id": "ORD1002", "reason": "尺寸不合适"},
+            "pending_slots": [],
+            "task_executed": True,
+            "state_stack": [dict(_PARKED), queued],
+        }
+        updates = await factory.handle_switch_node(state)
+
+        assert updates["state_stack"] == [queued]
+        assert updates["filled_slots"] == {"order_id": "ORD1001", "reason": "损坏"}
+
+    async def test_word_with_nothing_parked_starts_no_task(self):
+        factory = _make_factory()
+
+        state: DialogueState = {
+            "intent": "return",
+            "prev_intent": "return",
+            "message": "确认",
+            "request_detection": {"intent": "confirm", "confidence": 1.0},
+            "filled_slots": {"order_id": "ORD1002", "reason": "尺寸不合适"},
+            "pending_slots": [],
+            "task_executed": True,
+        }
+        updates = await factory.handle_switch_node(state)
+
+        assert "state_stack" not in updates
+        assert updates["filled_slots"] == {}
+        assert updates["pending_slots"] == []
+
+
+# ── Full graph: a write parked by a write of its kind, end to end ─────────
+
+
+def _writes(calls) -> list[tuple[str, str]]:
+    return [(intent, args["order_id"]) for intent, args in calls if intent in {"refund", "return"}]
+
+
+class TestParkedWriteAfterAWriteOfItsKindRan:
+    @pytest.mark.parametrize(
+        ("first", "second", "reason", "first_reason", "word", "intent"),
+        [
+            ("退货 ORD1001", "退货 ORD1002", "尺寸不合适", "损坏", "确认", "return"),
+            ("退款 ORD1001", "退款 ORD1002", "尺寸不合适", "损坏", "确认", "refund"),
+            ("退货 ORD1001", "退货 ORD1002", "尺寸不合适", "损坏", "好的", "return"),
+            (
+                "Return order ORD1001",
+                "Return order ORD1002",
+                "wrong size",
+                "damaged",
+                "confirm",
+                "return",
+            ),
+            (
+                "Refund order ORD1001",
+                "Refund order ORD1002",
+                "it arrived late",
+                "damaged",
+                "confirm",
+                "refund",
+            ),
+        ],
+    )
+    async def test_word_resumes_the_parked_write(
+        self, first, second, reason, first_reason, word, intent
+    ):
+        graph, calls, _, _ = setup_graph(intent_detector=RuleBasedIntentDetector())
+        for message in (first, first_reason, second, reason, word):
+            await invoke(graph, message)
+        assert _writes(calls) == [(intent, "ORD1002")]
+
+        resumed = await invoke(graph, word)
+
+        assert _writes(calls) == [(intent, "ORD1002")]
+        assert resumed["pending_confirmation"]["args"] == {
+            "order_id": "ORD1001",
+            "reason": first_reason,
+        }
+        assert resumed["state_stack"] == []
+
+        await invoke(graph, word)
+        assert _writes(calls) == [(intent, "ORD1002"), (intent, "ORD1001")]
+
+    @pytest.mark.parametrize(
+        ("first", "second", "reason", "first_reason", "word"),
+        [
+            ("退货 ORD1001", "退货 ORD1002", "尺寸不合适", "损坏", "确认"),
+            ("Return order ORD1001", "Return order ORD1002", "wrong size", "damaged", "confirm"),
+        ],
+    )
+    async def test_request_stated_again_resumes_the_parked_write(
+        self, first, second, reason, first_reason, word
+    ):
+        graph, calls, _, _ = setup_graph(intent_detector=RuleBasedIntentDetector())
+        for message in (first, first_reason, second, reason, word):
+            await invoke(graph, message)
+
+        again = await invoke(graph, first)
+
+        assert _writes(calls) == [("return", "ORD1002")]
+        assert again["pending_confirmation"]["args"] == {
+            "order_id": "ORD1001",
+            "reason": first_reason,
+        }
+        assert again["state_stack"] == []
+
+        await invoke(graph, word)
+        assert _writes(calls) == [("return", "ORD1002"), ("return", "ORD1001")]
+
+    async def test_resumed_write_leaves_no_frame_to_stage_it_again(self):
+        graph, calls, _, _ = setup_graph(intent_detector=RuleBasedIntentDetector())
+        for message in (
+            "退货 ORD1001",
+            "损坏",
+            "退货 ORD1002",
+            "尺寸不合适",
+            "确认",
+            "确认",
+            "确认",
+        ):
+            await invoke(graph, message)
+        assert _writes(calls) == [("return", "ORD1002"), ("return", "ORD1001")]
+
+        await invoke(graph, "查一下 ORD1003")
+        after = await invoke(graph, "确认")
+
+        assert after.get("pending_confirmation") is None
+        assert after.get("state_stack") in (None, [])
+        assert _writes(calls) == [("return", "ORD1002"), ("return", "ORD1001")]
+
+    async def test_request_for_another_order_leaves_the_parked_write(self):
+        graph, calls, _, _ = setup_graph(intent_detector=RuleBasedIntentDetector())
+        for message in ("退货 ORD1001", "损坏", "退货 ORD1002", "尺寸不合适", "确认"):
+            await invoke(graph, message)
+
+        other = await invoke(graph, "退货 ORD1003")
+
+        assert other["pending_slots"] == ["reason"]
+        assert [frame["filled_slots"]["order_id"] for frame in other["state_stack"]] == ["ORD1001"]
+
+        for message in ("尺寸不合适", "确认"):
+            await invoke(graph, message)
+        assert _writes(calls) == [("return", "ORD1002"), ("return", "ORD1003")]
+
+        resumed = await invoke(graph, "确认")
+
+        assert resumed["pending_confirmation"]["args"]["order_id"] == "ORD1001"
+        assert resumed["state_stack"] == []
+
+    async def test_word_leaves_a_queued_request_for_its_own_turn(self):
+        graph, calls, _, _ = setup_graph(intent_detector=RuleBasedIntentDetector())
+        for message in (
+            "退货 ORD1001",
+            "损坏",
+            "退货 ORD1002，另外查一下 ORD1003",
+            "尺寸不合适",
+            "确认",
+        ):
+            await invoke(graph, message)
+
+        resumed = await invoke(graph, "确认")
+
+        assert resumed["pending_confirmation"]["args"]["order_id"] == "ORD1001"
+        assert [frame.get("queued_from") for frame in resumed["state_stack"]] == ["multi_intent"]
+
+    @pytest.mark.parametrize(
+        ("first", "second", "reason", "first_reason", "word"),
+        [
+            ("退货 ORD1001", "退款 ORD1002", "尺寸不合适", "损坏", "确认"),
+            ("Return order ORD1001", "Refund order ORD1002", "late", "damaged", "confirm"),
+        ],
+    )
+    async def test_write_parked_by_another_kind_resumes_as_before(
+        self, first, second, reason, first_reason, word
+    ):
+        graph, calls, _, _ = setup_graph(intent_detector=RuleBasedIntentDetector())
+        for message in (first, first_reason, second, reason, word):
+            await invoke(graph, message)
+
+        resumed = await invoke(graph, word)
+
+        assert resumed["pending_confirmation"]["args"] == {
+            "order_id": "ORD1001",
+            "reason": first_reason,
+        }
+        assert resumed["state_stack"] == []
+
+
+# ── handle_switch: a parked task restated while another of its intent is open ──
+
+
+class TestParkedTaskRestatedWhileAnotherOfItsIntentIsOpen:
+    """ "退货 ORD1001" was staged and parked by "退货 ORD1002", which stopped at
+    its reason prompt. The user states the first request again. The turn named
+    another order than the open task, and that alone kept the frame from being
+    looked for: a new task asked for the reason again, and the frame stayed on
+    the stack after the request it held had run its own way."""
+
+    async def test_restated_order_resumes_the_parked_frame(self):
+        factory = _make_factory()
+
+        state: DialogueState = {
+            "intent": "return",
+            "prev_intent": "return",
+            "message": "退货 ORD1001",
+            "filled_slots": {"order_id": "ORD1002"},
+            "pending_slots": ["reason"],
+            "task_executed": False,
+            "state_stack": [dict(_PARKED)],
+        }
+        updates = await factory.handle_switch_node(state)
+
+        assert updates["filled_slots"] == {"order_id": "ORD1001", "reason": "损坏"}
+        assert updates["pending_slots"] == []
+        assert [(frame["intent"], frame["filled_slots"]) for frame in updates["state_stack"]] == [
+            ("return", {"order_id": "ORD1002"})
+        ]
+
+    async def test_order_no_frame_holds_starts_a_new_task(self):
+        factory = _make_factory()
+
+        state: DialogueState = {
+            "intent": "return",
+            "prev_intent": "return",
+            "message": "退货 ORD1003",
+            "filled_slots": {"order_id": "ORD1002"},
+            "pending_slots": ["reason"],
+            "task_executed": False,
+            "state_stack": [dict(_PARKED)],
+        }
+        updates = await factory.handle_switch_node(state)
+
+        assert updates["filled_slots"] == {}
+        assert updates["pending_slots"] == []
+        assert [frame["filled_slots"].get("order_id") for frame in updates["state_stack"]] == [
+            "ORD1001",
+            "ORD1002",
+        ]
+
+
+# ── handle_switch: what the message states and what the parked frame holds ──
+
+
+class TestSlotsStatedOnTheRestatedRequest:
+    """The message that resumes a parked task can state a slot the task
+    already holds: "退货 ORD1001" was staged with one reason and is restated
+    with another. The frame replaced all the message stated, after a task of
+    another intent as much as after one of its own."""
+
+    @pytest.mark.parametrize(
+        ("previous", "open", "executed"),
+        [
+            ("return", {"order_id": "ORD1002", "reason": "尺寸不合适"}, True),
+            ("return", {"order_id": "ORD1002"}, False),
+            ("refund", {"order_id": "ORD1002"}, False),
+        ],
+    )
+    async def test_stated_slot_replaces_the_frame_slot(self, previous, open, executed):
+        factory = _make_factory()
+
+        state: DialogueState = {
+            "intent": "return",
+            "prev_intent": previous,
+            "message": "退货 ORD1001，原因是尺寸不合适",
+            "filled_slots": dict(open),
+            "pending_slots": [] if "reason" in open else ["reason"],
+            "task_executed": executed,
+            "state_stack": [dict(_PARKED)],
+        }
+        updates = await factory.handle_switch_node(state)
+
+        assert updates["filled_slots"] == {"order_id": "ORD1001", "reason": "尺寸不合适"}
+        assert updates["pending_slots"] == []
+        assert [frame["intent"] for frame in updates["state_stack"]] == (
+            [] if executed else [previous]
+        )
+
+    async def test_stated_slot_closes_a_slot_the_frame_still_asked(self):
+        factory = _make_factory()
+        frame = {**_PARKED, "filled_slots": {"order_id": "ORD1001"}, "pending_slots": ["reason"]}
+
+        state: DialogueState = {
+            "intent": "return",
+            "prev_intent": "return",
+            "message": "退货 ORD1001，因为尺寸不合适",
+            "filled_slots": {"order_id": "ORD1002"},
+            "pending_slots": ["reason"],
+            "task_executed": True,
+            "state_stack": [frame],
+        }
+        updates = await factory.handle_switch_node(state)
+
+        assert updates["filled_slots"] == {"order_id": "ORD1001", "reason": "尺寸不合适"}
+        assert updates["pending_slots"] == []
+
+
+# ── Full graph: a reason stated on the restated write, and a write restated early ──
+
+
+def _reasons_of_the_write(calls, order_id: str) -> list[tuple[str, str]]:
+    return [(called, args["reason"]) for called, args in calls if args.get("order_id") == order_id]
+
+
+class TestReasonStatedOnTheRestatedWrite:
+    @pytest.mark.parametrize(
+        ("first", "first_reason", "second", "reason", "word", "restated", "stated", "intent"),
+        [
+            (
+                "退货 ORD1001",
+                "损坏",
+                "退货 ORD1002",
+                "尺寸不合适",
+                "确认",
+                "退货 ORD1001，原因是不喜欢",
+                "不喜欢",
+                "return",
+            ),
+            (
+                "退货 ORD1001",
+                "损坏",
+                "退货 ORD1002",
+                "尺寸不合适",
+                "确认",
+                "退货 ORD1001，因为不喜欢",
+                "不喜欢",
+                "return",
+            ),
+            (
+                "Refund order ORD1001",
+                "it arrived late",
+                "Refund order ORD1002",
+                "it was damaged",
+                "confirm",
+                "Refund order ORD1001 because it is the wrong size",
+                "it is the wrong size",
+                "refund",
+            ),
+            (
+                "退货 ORD1001",
+                "损坏",
+                "退款 ORD1002",
+                None,
+                "确认",
+                "退货 ORD1001，原因是尺寸不合适",
+                "尺寸不合适",
+                "return",
+            ),
+            (
+                "Return order ORD1001",
+                "damaged",
+                "Refund order ORD1002",
+                "it arrived late",
+                "confirm",
+                "Return order ORD1001 because it is the wrong size",
+                "it is the wrong size",
+                "return",
+            ),
+        ],
+    )
+    async def test_stated_reason_is_the_one_staged(
+        self, first, first_reason, second, reason, word, restated, stated, intent
+    ):
+        graph, calls, _, _ = setup_graph(intent_detector=RuleBasedIntentDetector())
+        for message in (first, first_reason, second, reason, word):
+            if message is not None:
+                await invoke(graph, message)
+
+        stated_again = await invoke(graph, restated)
+
+        assert stated_again["pending_confirmation"]["args"] == {
+            "order_id": "ORD1001",
+            "reason": stated,
+        }
+
+        await invoke(graph, word)
+        assert _reasons_of_the_write(calls, "ORD1001") == [(intent, stated)]
+
+
+class TestParkedWriteRestatedWhileAnotherOfItsKindIsOpen:
+    @pytest.mark.parametrize(
+        ("first", "first_reason", "second", "reason", "word", "intent"),
+        [
+            ("退货 ORD1001", "损坏", "退货 ORD1002", "尺寸不合适", "确认", "return"),
+            (
+                "Return order ORD1001",
+                "damaged",
+                "Return order ORD1002",
+                "wrong size",
+                "confirm",
+                "return",
+            ),
+        ],
+    )
+    async def test_restated_request_resumes_the_parked_write(
+        self, first, first_reason, second, reason, word, intent
+    ):
+        graph, calls, _, _ = setup_graph(intent_detector=RuleBasedIntentDetector())
+        for message in (first, first_reason, second):
+            await invoke(graph, message)
+
+        restated = await invoke(graph, first)
+
+        assert restated["pending_confirmation"]["args"] == {
+            "order_id": "ORD1001",
+            "reason": first_reason,
+        }
+        assert [frame["filled_slots"]["order_id"] for frame in restated["state_stack"]] == [
+            "ORD1002"
+        ]
+        assert _writes(calls) == []
+
+        await invoke(graph, word)
+        assert _writes(calls) == [(intent, "ORD1001")]
+
+        later = await invoke(graph, word)
+        assert later["pending_slots"] == ["reason"]
+
+        for message in (reason, word):
+            await invoke(graph, message)
+        assert _writes(calls) == [(intent, "ORD1001"), (intent, "ORD1002")]
+
+        after = await invoke(graph, word)
+
+        assert after.get("pending_confirmation") is None
+        assert after.get("state_stack") in (None, [])
+        assert _writes(calls) == [(intent, "ORD1001"), (intent, "ORD1002")]
+
+    async def test_frame_does_not_outlive_the_request_it_holds(self):
+        graph, calls, _, _ = setup_graph(intent_detector=RuleBasedIntentDetector())
+        for message in (
+            "退货 ORD1001",
+            "损坏",
+            "退货 ORD1002",
+            "退货 ORD1001",
+            "确认",
+            "确认",
+            "尺寸不合适",
+            "确认",
+            "确认",
+        ):
+            await invoke(graph, message)
+
+        after = await invoke(graph, "确认")
+
+        assert after.get("pending_confirmation") is None
+        assert _writes(calls) == [("return", "ORD1001"), ("return", "ORD1002")]

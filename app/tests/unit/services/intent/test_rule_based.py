@@ -348,6 +348,68 @@ class TestRuleBasedIntentDetector:
         assert await detector.detect("I want to cancel my order") is Intent.CANCEL
         assert await detector.detect("cancel my order please") is Intent.CANCEL
 
+    @pytest.mark.parametrize(
+        "turn",
+        [
+            # An acknowledgement or a refusal, a clause of its own, then the command.
+            "yes, cancel the refund",
+            "no, cancel the refund",
+            "nope, cancel the refund",
+            "sure, cancel it",
+            "no, cancel it, thanks",
+            "Yes, please cancel the refund",
+            # A word of politeness before the command.
+            "please cancel the refund",
+            "please cancel my order",
+            # The lead word without the comma.
+            "yes cancel the refund",
+            "no cancel the refund",
+            # The command names the order instead of the write.
+            "OK. Cancel my order.",
+            "yes, cancel my order",
+            "no, cancel my order",
+        ],
+    )
+    async def test_english_cancel_command_after_a_lead(self, turn: str):
+        """EN cancel command behind a lead word or clause is the command.
+
+        "yes, cancel the refund", "Please cancel my order" and "no, cancel
+        it" were read as the request the command names. The cancel keyword
+        (1.5) ties the refund or order keyword beside it, the arm that
+        breaks the tie for "cancel my order" stood only at the start of the
+        turn, and the tie went to that request (the f723874 tie family).
+        With a write waiting, the turn left it armed, and the next
+        "confirm" ran what was being cancelled.
+        """
+        from app.services.intent.rule_based import RuleBasedIntentDetector
+
+        detector = RuleBasedIntentDetector()
+
+        assert await detector.detect(turn) is Intent.CANCEL
+        found = await detector.detect_multi(turn)
+        assert found.primary.intent is Intent.CANCEL
+        assert not found.co_detected
+
+    @pytest.mark.parametrize(
+        "turn",
+        [
+            # The command is spoken of, not given.
+            "She wrote “cancel my order”",
+            # Nothing is to be cancelled; the lookup beside it is the request.
+            "don't cancel, just track order ORD1001",
+            "please do not cancel, just track order ORD1001",
+            # A how-to asks how, and names no waiting thing.
+            "How do I cancel my order",
+        ],
+    )
+    async def test_cancel_word_behind_other_words_keeps_its_reading(self, turn: str):
+        from app.services.intent.rule_based import RuleBasedIntentDetector
+
+        detector = RuleBasedIntentDetector()
+
+        found = await detector.detect_multi(turn)
+        assert found.primary.intent is not Intent.CANCEL
+
     async def test_english_handoff_phrasings_reach_handoff(self):
         """EN human-request phrasings reach HANDOFF at outage-immune strength.
 

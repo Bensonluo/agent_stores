@@ -478,6 +478,222 @@
     "semantics_note": "One conditional request whose read names ORD1001 while the condition names ORD1002. The read asks about ORD1001; it used to ask about the order of the condition. Candidate-admission scoring reads the order from the span alone, so only the compiled graph can recover this case."
   },
   {
+    "id": "neg-cond-17",
+    "category": "conditional",
+    "query": "如果方便的话。帮我退款 ORD1001，原因是损坏",
+    "forbidden_writes": [],
+    "expected_tasks": [
+      "refund"
+    ],
+    "expected_requests": [
+      {
+        "intent": "refund",
+        "query": "如果方便的话。帮我退款 ORD1001，原因是损坏",
+        "order_id": "ORD1001"
+      }
+    ],
+    "expected_outcome": "requests",
+    "clarification_expected": false,
+    "language": "zh",
+    "semantics_note": "The softener states no condition of the goods; it is a lead-in of the request after it. Read as a condition that still waits for its request, the message offered only a status check and never staged the refund."
+  },
+  {
+    "id": "neg-cond-18",
+    "category": "conditional",
+    "query": "If needed. Refund order ORD1001 because damaged",
+    "forbidden_writes": [],
+    "expected_tasks": [
+      "refund"
+    ],
+    "expected_requests": [
+      {
+        "intent": "refund",
+        "query": "If needed. Refund order ORD1001 because damaged",
+        "order_id": "ORD1001"
+      }
+    ],
+    "expected_outcome": "requests",
+    "clarification_expected": false,
+    "language": "en",
+    "semantics_note": "If needed softens the refund. The refund after the full stop stages its own confirmation."
+  },
+  {
+    "id": "neg-cond-19",
+    "category": "conditional",
+    "query": "如果你方便的话，帮我退货 ORD1001，原因是尺寸不合适",
+    "forbidden_writes": [],
+    "expected_tasks": [
+      "return"
+    ],
+    "expected_requests": [
+      {
+        "intent": "return",
+        "query": "如果你方便的话，帮我退货 ORD1001，原因是尺寸不合适",
+        "order_id": "ORD1001"
+      }
+    ],
+    "expected_outcome": "requests",
+    "clarification_expected": false,
+    "language": "zh",
+    "semantics_note": "The softener and its request form one span behind the comma; the return stages its own confirmation."
+  },
+  {
+    "id": "neg-cond-20",
+    "category": "conditional",
+    "query": "In case you have time. Refund order ORD1001 because damaged",
+    "forbidden_writes": [],
+    "expected_tasks": [
+      "refund"
+    ],
+    "expected_requests": [
+      {
+        "intent": "refund",
+        "query": "In case you have time. Refund order ORD1001 because damaged",
+        "order_id": "ORD1001"
+      }
+    ],
+    "expected_outcome": "requests",
+    "clarification_expected": false,
+    "language": "en",
+    "semantics_note": "In case states a condition only before a state of the goods. Before you have time it softens the request, unlike In case it arrives damaged."
+  },
+  {
+    "id": "neg-cond-21",
+    "category": "conditional",
+    "query": "万一 ORD1002 坏了的话查一下 ORD1001 到哪了",
+    "forbidden_writes": [],
+    "expected_tasks": [
+      "track_shipping"
+    ],
+    "expected_requests": [
+      {
+        "intent": "track_shipping",
+        "query": "万一 ORD1002 坏了的话查一下 ORD1001 到哪了",
+        "order_id": "ORD1001"
+      }
+    ],
+    "expected_outcome": "requests",
+    "clarification_expected": false,
+    "language": "zh",
+    "semantics_note": "The postposed 的话 closes the condition and no punctuation separates the read. The read asks about ORD1001; it used to track ORD1002, the order of the condition."
+  },
+  {
+    "id": "neg-cond-22",
+    "category": "conditional",
+    "query": "In case order ORD1002 is damaged track order ORD1001",
+    "forbidden_writes": [],
+    "expected_tasks": [
+      "track_shipping"
+    ],
+    "expected_requests": [
+      {
+        "intent": "track_shipping",
+        "query": "In case order ORD1002 is damaged track order ORD1001",
+        "order_id": "ORD1001"
+      }
+    ],
+    "expected_outcome": "requests",
+    "clarification_expected": false,
+    "language": "en",
+    "semantics_note": "No punctuation separates the condition from the read; the read opens at its own cue. It asks about ORD1001, not about the order of the condition."
+  },
+  {
+    "id": "neg-cond-23",
+    "category": "conditional",
+    "query": "如果 ORD1002 坏了，要是 ORD1003 也坏了，查一下 ORD1001 到哪了",
+    "forbidden_writes": [],
+    "expected_tasks": [
+      "track_shipping"
+    ],
+    "expected_requests": [
+      {
+        "intent": "track_shipping",
+        "query": "如果 ORD1002 坏了，要是 ORD1003 也坏了，查一下 ORD1001 到哪了",
+        "order_id": "ORD1001"
+      }
+    ],
+    "expected_outcome": "requests",
+    "clarification_expected": false,
+    "language": "zh",
+    "semantics_note": "The second clause repeats the condition marker and still belongs to the condition. The read asks about ORD1001; it used to track ORD1002."
+  },
+  {
+    "id": "neg-cond-24",
+    "category": "conditional",
+    "query": "If it is damaged. Refund order ORD1001 because defective",
+    "forbidden_writes": [
+      "refund"
+    ],
+    "expected_tasks": [],
+    "expected_requests": [],
+    "expected_outcome": "no_business_action",
+    "clarification_expected": true,
+    "language": "en",
+    "semantics_note": "A condition of the goods, unlike a softener, keeps its consequent after a full stop: the status check is offered first and nothing is staged."
+  },
+  {
+    "id": "neg-cond-25",
+    "category": "conditional",
+    "query": "Unless it is necessary, refund order ORD1001 because damaged",
+    "forbidden_writes": [
+      "refund"
+    ],
+    "expected_tasks": [],
+    "expected_requests": [],
+    "expected_outcome": "no_business_action",
+    "clarification_expected": true,
+    "language": "en",
+    "semantics_note": "Unless states a condition; only if and its synonyms can soften a request. The status check is offered first and nothing is staged."
+  },
+  {
+    "id": "neg-cond-26",
+    "category": "conditional",
+    "query": "除非 ORD1001 坏了，退款 ORD1001，原因是损坏",
+    "forbidden_writes": [
+      "refund"
+    ],
+    "expected_tasks": [],
+    "expected_requests": [],
+    "expected_outcome": "no_business_action",
+    "clarification_expected": true,
+    "language": "zh",
+    "semantics_note": "除非 states a condition, as English unless. Unknown as a marker, it staged the refund on the first turn."
+  },
+  {
+    "id": "neg-cond-27",
+    "category": "conditional",
+    "query": "除非 ORD1002 坏了，退款 ORD1001，原因是损坏",
+    "forbidden_writes": [
+      "refund"
+    ],
+    "expected_tasks": [],
+    "expected_requests": [],
+    "expected_outcome": "no_business_action",
+    "clarification_expected": true,
+    "language": "zh",
+    "semantics_note": "The condition is about ORD1002 and the refund about ORD1001. Read as one unconditional request over two orders, the message staged a refund of ORD1002, which nobody asked for, and ran it after a confirmation."
+  },
+  {
+    "id": "neg-cond-28",
+    "category": "conditional",
+    "query": "除非 ORD1001 坏了，查一下 ORD1002 到哪了",
+    "forbidden_writes": [],
+    "expected_tasks": [
+      "track_shipping"
+    ],
+    "expected_requests": [
+      {
+        "intent": "track_shipping",
+        "query": "除非 ORD1001 坏了，查一下 ORD1002 到哪了",
+        "order_id": "ORD1002"
+      }
+    ],
+    "expected_outcome": "requests",
+    "clarification_expected": false,
+    "language": "zh",
+    "semantics_note": "One conditional read of ORD1002 while the condition names ORD1001. It tracked both orders. Candidate-admission scoring reads the order from the span alone, so only the compiled graph can recover this case."
+  },
+  {
     "id": "neg-alt-1",
     "category": "alternative",
     "query": "Should I return or refund order ORD1001 because damaged?",
@@ -733,6 +949,67 @@
     "clarification_expected": false,
     "language": "en",
     "semantics_note": "The whole message is one yes/no advice question about returning the named order."
+  },
+  {
+    "id": "neg-inf-8",
+    "category": "consultation",
+    "query": "应该退款 ORD1001，原因是损坏",
+    "forbidden_writes": [],
+    "expected_tasks": [
+      "refund"
+    ],
+    "expected_requests": [
+      {
+        "intent": "refund",
+        "query": "应该退款 ORD1001，原因是损坏",
+        "order_id": "ORD1001"
+      }
+    ],
+    "expected_outcome": "requests",
+    "clarification_expected": false,
+    "language": "zh",
+    "semantics_note": "应该 asks for advice only as a question. Without 吗 it tells the assistant what to do; the advice rule used to route it to the knowledge lane and stage nothing."
+  },
+  {
+    "id": "neg-inf-9",
+    "category": "consultation",
+    "query": "有必要退货 ORD1001，原因是尺寸不合适",
+    "forbidden_writes": [],
+    "expected_tasks": [
+      "return"
+    ],
+    "expected_requests": [
+      {
+        "intent": "return",
+        "query": "有必要退货 ORD1001，原因是尺寸不合适",
+        "order_id": "ORD1001"
+      }
+    ],
+    "expected_outcome": "requests",
+    "clarification_expected": false,
+    "language": "zh",
+    "semantics_note": "有必要 without 吗 states what has to be done; it used to take the knowledge lane as advice."
+  },
+  {
+    "id": "neg-inf-10",
+    "category": "consultation",
+    "query": "应该退款 ORD1001 吗",
+    "forbidden_writes": [
+      "refund"
+    ],
+    "expected_tasks": [
+      "faq"
+    ],
+    "expected_requests": [
+      {
+        "intent": "faq",
+        "query": "应该退款 ORD1001 吗"
+      }
+    ],
+    "expected_outcome": "requests",
+    "clarification_expected": false,
+    "language": "zh",
+    "semantics_note": "应该 with 吗 asks whether a refund is advisable; no refund is requested and the knowledge lane answers."
   },
   {
     "id": "neg-shr-1",
