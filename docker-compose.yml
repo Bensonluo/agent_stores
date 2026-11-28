@@ -109,6 +109,13 @@ services:
     networks:
       - rag-network
     restart: unless-stopped
+    # Same log ceiling as the api service (sized and explained there).
+    logging:
+      driver: json-file
+      options:
+        max-size: "100m"
+        max-file: "50"
+        compress: "true"
 
   # RAG Chatbot API
   api:
@@ -206,6 +213,18 @@ services:
     networks:
       - rag-network
     restart: unless-stopped
+    # json-file never rotates by default: one unlimited file. The bound is by
+    # size, not by age (the driver has no age option), so it is sized for
+    # roughly a month of output while DEBUG=true, when the SQL echo is on:
+    # 100 MB x 50 files = 5 GB raw. Rotated files are gzipped, so a full
+    # window stays under 1 GB on disk. It applies when the container is
+    # (re)created, and the history resets with it.
+    logging:
+      driver: json-file
+      options:
+        max-size: "100m"
+        max-file: "50"
+        compress: "true"
 
   # Prometheus (Metrics)
   prometheus:
