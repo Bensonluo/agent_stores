@@ -98,6 +98,47 @@ async def ensure_demo_session_row(session_maker: Callable[[], Any], session_id: 
         )
 
 
+# Recall-side grouping (C3): a category contributes at most this many
+# facts, newest first. Contradictions inside a category ("换了地址") are
+# resolved by recency *visibly* — both rows are dated, the prompt says the
+# newest wins — instead of silently keeping both undated.
+_FACTS_PER_CATEGORY = 2
+
+
+def recall_facts(rows: list[Any], *, limit: int = 8) -> list[str]:
+    """Group newest-first fact rows by category and format them for the prompt.
+
+    Rows must arrive newest-first (the repository's contract). Each
+    category keeps its newest ``_FACTS_PER_CATEGORY`` entries; every kept
+    fact is prefixed with its record date so two conflicting statements
+    ("地址是X" / "地址改成Y") are distinguishable at a glance. Ties or
+    naive datetimes degrade to an empty date tag — the annotation is
+    best-effort, the fact itself always survives.
+    """
+    per_category: dict[str, int] = {}
+    out: list[str] = []
+    seen: set[str] = set()
+    for row in rows:
+        fact = (row.fact or "").strip()
+        if not fact or fact in seen:
+            continue
+        seen.add(fact)
+        category = (row.category or "general").strip().lower() or "general"
+        if per_category.get(category, 0) >= _FACTS_PER_CATEGORY:
+            continue
+        per_category[category] = per_category.get(category, 0) + 1
+        created = getattr(row, "created_at", None)
+        date_tag = ""
+        try:
+            date_tag = f"({created.strftime('%m-%d')}) " if created is not None else ""
+        except (AttributeError, ValueError):
+            date_tag = ""
+        out.append(f"{date_tag}{fact}")
+        if len(out) >= limit:
+            break
+    return out
+
+
 class ChatMessagePersister:
     """Persists chat turns with request-scoped database sessions."""
 
@@ -306,7 +347,16 @@ class ChatMessagePersister:
             return []
 
     async def get_user_facts(self, *, user_id: int, limit: int = 8) -> list[str]:
-        """Newest durable facts for a user (Phase B2 recall side).
+        """Newest durable facts for a user (Phase B2 recall side), grouped
+        by category with a visible record date.
+
+        Two changes over the raw newest-first list, both about
+        contradictions: a fact carries its record date ("(MM-DD) …") so
+        the model can prefer the newer of two conflicting statements, and
+        each category contributes at most ``_FACTS_PER_CATEGORY`` entries
+        so a stale preference cannot crowd out a fresh one. Exact
+        duplicates cannot occur (write-side dedup) and are filtered again
+        here as belt-and-braces.
 
         Best-effort like every persister read: a memory outage degrades
         to no personalization, never a failed chat.
@@ -314,8 +364,8 @@ class ChatMessagePersister:
         try:
             async with self._session_maker() as session:
                 repo = UserFactRepository(session)
-                rows = await repo.recent_for_user(user_id=user_id, limit=limit)
-                return [row.fact for row in rows]
+                rows = await repo.recent_for_user(user_id=user_id, limit=24)
+                return recall_facts(rows, limit=limit)
         except Exception as exc:  # noqa: BLE001 - degrade to no personalization
             logger.warning("Failed to read user facts (user=%s): %s", user_id, exc)
             return []

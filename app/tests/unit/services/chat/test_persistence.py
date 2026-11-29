@@ -450,7 +450,39 @@ class TestUserFactsRead:
         persister = ChatMessagePersister(session_maker=session_maker)
         facts = await persister.get_user_facts(user_id=7, limit=8)
 
-        assert facts == ["偏好上午配送", "用户是 PLUS 会员"]
+        # Newest first, each annotated with its record date so conflicting
+        # statements (a changed address) are distinguishable in the prompt.
+        assert len(facts) == 2
+        assert facts[0].startswith("(") and facts[0].endswith("偏好上午配送")
+        assert facts[1].startswith("(") and facts[1].endswith("用户是 PLUS 会员")
+
+    async def test_same_category_conflicts_are_dated_and_capped(self, session_maker):
+        """C3: two same-category facts both survive (ADD-only doctrine) but
+        each carries its date, and a category contributes at most two — a
+        stale preference cannot crowd the window."""
+        from datetime import datetime, timedelta
+
+        from app.repositories.user_fact_repository import UserFactRepository
+
+        async with session_maker() as session:
+            repo = UserFactRepository(session)
+            old = await repo.add(user_id=8, fact="地址是北京市朝阳区", category="constraint")
+            # Backdate the first row so the dates are distinguishable.
+            old.created_at = datetime.now() - timedelta(days=30)
+            await session.commit()
+            await repo.add(user_id=8, fact="地址改成上海市徐汇区", category="constraint")
+            for index in range(4):
+                await repo.add(user_id=8, fact=f"偏好{index}号配送时段", category="preference")
+
+        persister = ChatMessagePersister(session_maker=session_maker)
+        facts = await persister.get_user_facts(user_id=8, limit=8)
+
+        joined = " | ".join(facts)
+        assert "地址改成上海市徐汇区" in joined  # newest address present
+        assert len(facts) <= 8
+        # The preference category contributed at most two entries.
+        preference_count = sum(1 for f in facts if f.startswith("(") and "偏好" in f)
+        assert preference_count <= 2
 
     async def test_failure_degrades_to_empty(self):
         def broken_maker():
