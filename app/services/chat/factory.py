@@ -311,7 +311,7 @@ class ChatServiceFactory:
 
                     turns = await bound_persister.get_history(
                         session_id=session_id,
-                        limit=6,
+                        limit=settings.HISTORY_WINDOW_TURNS,
                         include_summary=True,
                         raise_on_error=True,
                     )

@@ -54,6 +54,7 @@ from app.services.faq.store import create_faq_service
 from app.services.guardrails.base import GuardrailService
 from app.services.guardrails.input_guard import DefaultInputGuardrail
 from app.services.intent.rule_based import RuleBasedIntentDetector
+from app.services.llm.base import LLMMessage
 
 logger = logging.getLogger(__name__)
 
@@ -305,13 +306,58 @@ class RecordingToolRegistry(ToolRegistry):
         return result
 
 
-def build_farm_harness() -> tuple[
-    ChatService, RecordingToolRegistry, _RecordingHandoffService, _RecordingLLM
+class InMemoryHistory:
+    """A ``history_provider`` stand-in that records what each turn said.
+
+    Production injects the session's prior turns through ``history_provider``
+    so generation and query rewriting can see them. The default farm harness
+    leaves it unwired (the routing-eval doctrine), which means a scripted
+    turn can never test cross-turn context — an entity stated in turn 3 is
+    invisible in turn 30 not because it was forgotten but because history
+    was never wired. Long-session scenarios opt in via ``with_history`` so
+    retention can be measured; every other scenario is byte-identical to
+    before.
+    """
+
+    def __init__(self, window: int | None = None) -> None:
+        # Mirrors production's persister.get_history(limit=N): only the
+        # most recent N messages reach the model. Defaults to the live
+        # HISTORY_WINDOW_TURNS setting so retention tests measure the real
+        # window rather than an unbounded store.
+        self.window = window
+        self.turns: list[LLMMessage] = []
+
+    async def provider(self, _session_id: int) -> list[LLMMessage]:
+        limit = self.window if self.window is not None else settings.HISTORY_WINDOW_TURNS
+        if limit and len(self.turns) > limit:
+            return list(self.turns[-limit:])
+        return list(self.turns)
+
+    def record(self, role: str, content: str) -> None:
+        self.turns.append(LLMMessage(role=role, content=content))
+
+
+def build_farm_harness(
+    *, with_history: bool = False
+) -> tuple[
+    ChatService,
+    RecordingToolRegistry,
+    _RecordingHandoffService,
+    _RecordingLLM,
+    InMemoryHistory | None,
 ]:
-    """Real graph; only network-facing seams stand in (same doctrine as routing_eval)."""
+    """Real graph; only network-facing seams stand in (same doctrine as routing_eval).
+
+    ``with_history=True`` wires an :class:`InMemoryHistory` as the graph's
+    history provider so cross-turn context reaches generation. Off by
+    default: a history provider also changes shared-cache eligibility (a
+    turn with history must not replay an anonymous cached answer), so the
+    default keeps every existing scenario on its original path.
+    """
     llm = _RecordingLLM()
     handoff = _RecordingHandoffService()
     registry = RecordingToolRegistry()
+    history = InMemoryHistory() if with_history else None
     # Every default tool, schema-bearing or not: the slot pipeline reaches
     # the non-schema ones and the farm must see those executions too.
     for tool in create_default_tool_registry()._tools.values():
@@ -326,8 +372,9 @@ def build_farm_harness() -> tuple[
         checkpointer=MemorySaver(),
         faq_service=create_faq_service(_HashedBagEmbeddings()),
         handoff_service=handoff,
+        history_provider=history.provider if history is not None else None,
     )
-    return ChatService(graph=graph), registry, handoff, llm
+    return ChatService(graph=graph), registry, handoff, llm, history
 
 
 # ---------------------------------------------------------------------------
@@ -535,7 +582,7 @@ async def run_farm(scenarios: list[Scenario]) -> dict[str, Any]:
     previous_rewrite_flag = settings.QUERY_REWRITE_ENABLED
     settings.QUERY_REWRITE_ENABLED = False
     try:
-        chat, registry, handoff, _llm = build_farm_harness()
+        chat, registry, handoff, _llm, _history = build_farm_harness()
         results: list[ScenarioResult] = []
         # One shared graph, one fresh checkpointer thread per scenario —
         # the same isolation contract routing_eval uses.

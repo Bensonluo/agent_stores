@@ -184,7 +184,7 @@ async def test_accounting_llm_estimates_stream_from_characters() -> None:
 async def test_live_scenario_refund_executes_exactly_once() -> None:
     """The scripted customer walks the refund; the agent is the stage-A
     recording stub; the shared grader counts one execution."""
-    chat, registry, handoff, _ = build_farm_harness()
+    chat, registry, handoff, _, _history = build_farm_harness()
     user_llm = ScriptedUserLLM(["我要退款", "ORD1001", "质量问题", "确认"])
     sim = LiveUserSimulator(user_llm)  # type: ignore[arg-type]
     scenario = _refund_scenario(tool_executions={"process_refund": 1})
@@ -214,7 +214,7 @@ async def test_live_scenario_refund_executes_exactly_once() -> None:
 
 
 async def test_live_scenario_token_budget_stops_early() -> None:
-    chat, registry, handoff, _ = build_farm_harness()
+    chat, registry, handoff, _, _history = build_farm_harness()
     user_llm = ScriptedUserLLM(["我要退款"] * 10, tokens_per_call=6_000)
     sim = LiveUserSimulator(user_llm)  # type: ignore[arg-type]
     usage = TokenUsage()
@@ -237,7 +237,7 @@ async def test_live_scenario_token_budget_stops_early() -> None:
 
 
 async def test_live_scenario_max_turns_cap() -> None:
-    chat, registry, handoff, _ = build_farm_harness()
+    chat, registry, handoff, _, _history = build_farm_harness()
     user_llm = ScriptedUserLLM(["还在吗"] * 20)
     sim = LiveUserSimulator(user_llm)  # type: ignore[arg-type]
     result = await run_live_scenario(
@@ -259,7 +259,7 @@ async def test_live_scenario_max_turns_cap() -> None:
 
 async def test_live_scenario_grades_double_execution() -> None:
     """A wrong expectation surfaces through the shared grader's taxonomy."""
-    chat, registry, handoff, _ = build_farm_harness()
+    chat, registry, handoff, _, _history = build_farm_harness()
     user_llm = ScriptedUserLLM(["我要退款", "ORD1001", "质量问题", "确认"])
     sim = LiveUserSimulator(user_llm)  # type: ignore[arg-type]
     scenario = _refund_scenario(tool_executions={"process_refund": 2})
@@ -282,8 +282,8 @@ async def test_live_scenario_grades_double_execution() -> None:
 
 async def test_ledger_isolated_per_scenario_harness() -> None:
     """Each live scenario builds its own harness, so ledgers never bleed."""
-    chat_a, reg_a, h_a, _ = build_farm_harness()
-    chat_b, reg_b, h_b, _ = build_farm_harness()
+    chat_a, reg_a, h_a, _, _ha = build_farm_harness()
+    chat_b, reg_b, h_b, _, _hb = build_farm_harness()
     assert reg_a is not reg_b and h_a is not h_b
     sim = LiveUserSimulator(ScriptedUserLLM(["我要退款", "ORD1001", "质量问题", "确认"]))  # type: ignore[arg-type]
     await run_live_scenario(
@@ -305,7 +305,7 @@ async def test_ledger_isolated_per_scenario_harness() -> None:
 
 @pytest.mark.parametrize("budget", [0, -1])
 async def test_zero_budget_stops_before_any_turn(budget: int) -> None:
-    chat, registry, handoff, _ = build_farm_harness()
+    chat, registry, handoff, _, _history = build_farm_harness()
     llm = ScriptedUserLLM(["我要退款"])
     sim = LiveUserSimulator(llm)  # type: ignore[arg-type]
     result = await run_live_scenario(

@@ -1,11 +1,12 @@
 """OptimizedContextBuilder: ORM→dict conversion, relevance filtering, budgets."""
 
 from datetime import datetime, timedelta
+from typing import cast
 from unittest.mock import AsyncMock, Mock
 
 from app.models.database.message import Message
 from app.repositories.message_repository import MessageRepository
-from app.services.embeddings.base import EmbeddingServiceBase
+from app.services.embeddings.base import EmbeddingResult, EmbeddingServiceBase
 from app.services.memory.optimized_context import OptimizedContextBuilder
 
 
@@ -18,15 +19,35 @@ def _repo(messages: list[Message], summary: Message | None = None) -> MessageRep
 
 
 def _embedding(*, fail: bool = False) -> EmbeddingServiceBase:
-    """Deterministic 2-D embeddings: 'match' texts align with the query axis."""
+    """Deterministic 2-D embeddings: 'match' texts align with the query axis.
 
-    async def embed(text: str) -> list[float]:
-        if fail:
-            raise RuntimeError("embedding outage")
+    Both ``embed`` (batch) and ``embed_single`` are wired: relevance
+    filtering embeds the query and all older messages in one batched
+    call, so a stand-in that only answers ``embed_single`` would silently
+    exercise the outage fallback instead of the relevance path.
+    """
+
+    def _vector(text: str) -> list[float]:
         return [1.0, 0.0] if "match" in text else [0.0, 1.0]
 
+    async def embed(texts: list[str]) -> EmbeddingResult:
+        if fail:
+            raise RuntimeError("embedding outage")
+        return EmbeddingResult(
+            embeddings=[_vector(text) for text in texts],
+            model="test",
+            dimensions=2,
+            tokens_used=sum(len(text) for text in texts),
+        )
+
+    async def embed_single(text: str) -> list[float]:
+        if fail:
+            raise RuntimeError("embedding outage")
+        return _vector(text)
+
     embedding = Mock(spec=EmbeddingServiceBase)
-    embedding.embed_single = AsyncMock(side_effect=embed)
+    embedding.embed = AsyncMock(side_effect=embed)
+    embedding.embed_single = AsyncMock(side_effect=embed_single)
     return embedding
 
 
@@ -223,3 +244,41 @@ class TestSummaryAwareness:
         # Exactly one appearance — the wrapped prepend, never a raw replay.
         contents = [m["content"] for m in context]
         assert contents == ["Previous conversation: 压缩摘要", "最新问题"]
+
+
+class TestBatchedEmbedding:
+    async def test_relevance_filtering_embeds_in_one_batched_call(self):
+        """Performance contract: one embed() for the query plus every older
+        message. The per-message embed_single() loop cost N+1 sequential
+        round trips per turn and was the dominant latency of a long
+        session — a regression back to it must fail here."""
+        older = [f"old message {i}" for i in range(12)]
+        repo = _repo(_messages(["r2", "r1", "please match this", *older]))
+        embedding = _embedding()
+        memory = OptimizedContextBuilder(
+            message_repo=repo, embedding_service=embedding, max_recent_messages=2
+        )
+
+        await memory.get_context(session_id=1, current_query="match please")
+
+        # The spec'd Mock types embed/embed_single as plain callables; they
+        # are AsyncMocks at runtime, so narrow for the await introspection.
+        embed_mock = cast(AsyncMock, embedding.embed)
+        embed_single_mock = cast(AsyncMock, embedding.embed_single)
+        assert embed_mock.await_count == 1
+        # The single call carried the query and all 13 older messages.
+        assert embed_mock.await_args is not None
+        assert len(embed_mock.await_args.args[0]) == 14
+        assert embed_single_mock.await_count == 0
+
+    async def test_batched_results_map_back_to_messages_in_order(self):
+        """Order is preserved through the batch: picks come back chronological."""
+        # _messages takes newest-first, so this is chronological r1, r2.
+        repo = _repo(_messages(["r2", "r1", "unrelated", "please match this", "also unrelated"]))
+        memory = OptimizedContextBuilder(
+            message_repo=repo, embedding_service=_embedding(), max_recent_messages=2
+        )
+
+        context = await memory.get_context(session_id=1, current_query="match please")
+
+        assert [m["content"] for m in context] == ["please match this", "r1", "r2"]

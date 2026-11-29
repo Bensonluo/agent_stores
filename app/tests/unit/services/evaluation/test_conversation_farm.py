@@ -163,7 +163,7 @@ async def test_foreign_order_is_refused_not_executed() -> None:
 
 async def test_tool_with_same_intent_and_name_counts_once() -> None:
     """Regression: track_shipping / track_shipping was double-counted."""
-    chat, registry, handoff, _llm = build_farm_harness()
+    chat, registry, handoff, _llm, _history = build_farm_harness()
     scenario = Scenario(
         id="t-track",
         category="normal",

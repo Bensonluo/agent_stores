@@ -599,6 +599,18 @@ class Settings(BaseSettings):
         default=0.5, description="Minimum similarity for relevance filtering"
     )
     MEMORY_TOKEN_BUDGET: int = Field(default=4096, description="Max tokens for chat history")
+    # The session-history window the dialogue graph reads per turn (LLM
+    # context). This was a hardcoded 6 in the history provider, invisible
+    # to configuration: an entity a customer states (an order number) leaves
+    # the model's view after ~3 turns. Measured: with 6, a number given in
+    # turn 1 is gone from the prompt by turn 4 regardless of session length.
+    # Raise it to keep context longer at a linear token cost per turn.
+    HISTORY_WINDOW_TURNS: int = Field(
+        default=6,
+        ge=1,
+        le=100,
+        description="Recent messages the graph reads as per-turn dialogue history",
+    )
 
     # Knowledge-gap telemetry
     KNOWLEDGE_GAP_SAMPLE_RATE: float = Field(

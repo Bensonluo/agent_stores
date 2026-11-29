@@ -10,7 +10,7 @@ from typing import Any
 from app.repositories.message_repository import MessageRepository
 from app.services.embeddings import EmbeddingFactory
 from app.services.embeddings.base import EmbeddingServiceBase
-from app.services.memory.base import MemoryStrategy, MessageContent
+from app.services.memory.base import MemoryStrategy, MessageContent, estimate_text_tokens
 
 
 class OptimizedContextBuilder(MemoryStrategy):
@@ -160,17 +160,23 @@ class OptimizedContextBuilder(MemoryStrategy):
             return []
 
         try:
-            # 1. Embed query once
-            query_embedding = await self.embedding_service.embed_single(query)
+            # One batched call embeds the query and every older message.
+            # This used to be a per-message embed_single() loop — N+1
+            # sequential round trips on every turn of a long session,
+            # the dominant latency of relevance filtering.
+            embeddings = await self.embedding_service.embed(
+                [query] + [msg["content"] for msg in messages]
+            )
+            vectors = embeddings.embeddings
+            query_embedding = vectors[0]
+            message_embeddings = vectors[1:]
 
-            # 2. Score each message (position kept so picking by score
-            #    can still present the picks chronologically)
+            # Score each message (position kept so picking by score
+            # can still present the picks chronologically)
             scored_messages = []
-            for position, msg in enumerate(messages):
-                # Embed message
-                msg_embedding = await self.embedding_service.embed_single(msg["content"])
-
-                # Calculate cosine similarity
+            for position, (msg, msg_embedding) in enumerate(
+                zip(messages, message_embeddings, strict=True)
+            ):
                 similarity = self._cosine_similarity(query_embedding, msg_embedding)
 
                 # Only include if above threshold
@@ -235,14 +241,15 @@ class OptimizedContextBuilder(MemoryStrategy):
         if not all_messages:
             return {"savings_percent": 0, "tokens_saved": 0}
 
-        # Count tokens in all messages
-        all_tokens = sum(len(msg.content) // 4 for msg in all_messages)
+        # Count tokens with the same CJK-aware estimator truncation uses,
+        # so "savings" and the actual budget are measured with one ruler.
+        all_tokens = sum(estimate_text_tokens(msg.content) for msg in all_messages)
 
         # Get optimized context
         optimized = await self.get_context(session_id=session_id, current_query=current_query)
 
         # Count tokens in optimized messages (get_context returns dicts)
-        optimized_tokens = sum(len(msg["content"]) // 4 for msg in optimized)
+        optimized_tokens = sum(estimate_text_tokens(msg["content"]) for msg in optimized)
 
         # Calculate savings
         tokens_saved = all_tokens - optimized_tokens

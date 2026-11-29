@@ -78,15 +78,36 @@ class TestMemoryStrategy:
         # Arrange
         strategy = _StubStrategy(message_repo=Mock())
         messages = [
-            MessageContent(role="user", content="Hello!"),  # 6 chars -> 1 token
-            MessageContent(role="assistant", content="Hi"),  # 2 chars -> 0 tokens
+            MessageContent(role="user", content="Hello!"),  # 6 chars -> ceil(1.5) = 2
+            MessageContent(role="assistant", content="Hi"),  # 2 chars -> ceil(0.5) = 1
         ]
 
         # Act
         count = await strategy.estimate_tokens(messages)
 
-        # Assert
-        assert count == 1
+        # Assert — per-message estimates round UP (conservative for a budget)
+        assert count == 3
+
+    async def test_estimate_tokens_is_cjk_aware(self):
+        """chars/4 undercounted Chinese ~3x (measured ~0.8 tok/char).
+
+        A 33-character Chinese message is ~26 real tokens; chars/4 said 8,
+        so a 4096-token history budget silently held ~12k tokens of Chinese.
+        """
+        from app.services.memory.base import estimate_text_tokens
+
+        zh = "我想退款，订单号是ORD1001，原因是质量问题，请帮我处理一下谢谢"
+        tokens = estimate_text_tokens(zh)
+        assert 20 <= tokens <= 32, tokens  # brackets the measured ~26
+        assert tokens > len(zh) // 4 * 2  # at least double the old chars/4
+
+    async def test_estimate_tokens_keeps_latin_at_chars_per_4(self):
+        from app.services.memory.base import estimate_text_tokens
+
+        en = "I want a refund for order ORD1001 because of quality issues, please help"
+        # 72 chars -> 18.0 -> 18; identical to the old chars/4 for Latin text.
+        assert estimate_text_tokens(en) == 18
+        assert estimate_text_tokens("") == 0
 
     async def test_estimate_tokens_empty_list(self):
         """estimate_tokens returns 0 for an empty list"""
