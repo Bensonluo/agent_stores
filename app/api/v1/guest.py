@@ -8,7 +8,8 @@ checks. A numeric conversation ID or a model-provided identity grants no access.
 import asyncio
 import json
 import logging
-from collections.abc import AsyncGenerator, AsyncIterator, Iterator
+import re
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import aclosing, contextmanager
 from datetime import timedelta
 from time import perf_counter
@@ -45,6 +46,7 @@ from app.services.commerce.conversation import CommerceConversation, CommerceRep
 from app.services.commerce.port import ProviderRejected, ProviderUnknown
 from app.services.commerce.service import PurchaseService
 from app.services.commerce.tools import current_purchase
+from app.services.dialogue.tools import valid_order_id_token
 from app.services.guest_identity import (
     GuestAuthenticationError,
     GuestIdentityService,
@@ -272,6 +274,129 @@ async def require_guest_conversation(
         raise HTTPException(409, "Conversation changed; explicitly reopen it") from exc
 
 
+# Words that resolve a staged irreversible action. Only these claim the
+# turn while a confirmation waits; anything else routes freely.
+_CONFIRM_WORDS = frozenset(
+    {"确认", "是", "是的", "好的", "确定", "继续", "yes", "y", "ok", "confirm", "continue"}
+)
+_CANCEL_WORDS = frozenset({"取消", "不退了", "不用了", "no", "n", "cancel"})
+_SHOPPING_CUES = (
+    "买",
+    "购物",
+    "下单",
+    "想看",
+    "有没有",
+    "推荐",
+    "找一款",
+    "多少钱",
+    "价格",
+    "来一个",
+    "看一下",
+    "搜",
+    "看看",
+    "browse",
+    "buy",
+    "shop",
+    "search",
+    "looking for",
+)
+# A reason slot is a phrase, not a question and not smalltalk. These
+# markers read as something other than "here is the reason you asked for".
+_NOT_A_REASON = re.compile(
+    r"(吗[?？]?$|[?？]$|什么|怎么|如何|为什么|哪个|哪些|几|多少|讲个|笑话|你好|您好|"
+    r"再见|谢谢|为什么|可不可以|能不能|可不可以|有没有)"
+)
+_REASON_MAX_CHARS = 30
+
+
+def text_is_confirmation_word(message: str) -> bool:
+    text = (message or "").strip().lower()
+    return text in _CONFIRM_WORDS or text in _CANCEL_WORDS
+
+
+def _answers_slot(slot: str, message: str) -> bool:
+    """True when the message has the shape of the slot being asked for.
+
+    Slot-shape is the only reliable signal that a turn is answering the
+    assistant's question: length is not (Chinese smalltalk and questions
+    are short too), and shopping cues alone are not (a reason may name a
+    product). Per slot: an order id is a token; a reason is a short
+    declarative phrase with no question, smalltalk or shopping marker.
+    """
+    text = (message or "").strip()
+    if not text:
+        return False
+    if slot in {"order_id", "order_number", "tracking_number", "shipment_id"}:
+        return valid_order_id_token(text)
+    if slot in {"reason", "category", "description"}:
+        if len(text) > _REASON_MAX_CHARS:
+            return False
+        if _NOT_A_REASON.search(text):
+            return False
+        return not any(cue in text.lower() for cue in _SHOPPING_CUES)
+    # Unknown slot: require the strictest shape, an id-like token.
+    return valid_order_id_token(text)
+
+
+def support_task_pending(
+    chat_service: ChatService,
+    coordinator: SessionCoordinator,
+    session_id: int,
+    message: str,
+) -> Callable[[], Awaitable[bool]]:
+    """Reader telling the commerce router whether this turn answers a
+    pending support task.
+
+    Two conditions, both required: the dialogue graph holds a task (slots
+    being collected, an irreversible action staged for confirmation, a
+    read-only status check proposed, or a task suspended on the switch
+    stack), AND the message reads as an answer to the assistant's own
+    question (``looks_like_support_answer``). A suspended frame alone does
+    not pin the visitor to support: a shopping intent routes to shopping.
+    Best-effort: a graph-less service or a checkpoint read failure reports
+    False, leaving routing exactly as before.
+    """
+
+    async def _pending() -> bool:
+        if chat_service.graph is None:
+            return False
+        state = await coordinator.state(session_id)
+        snapshot = await chat_service.graph.aget_state(
+            {"configurable": {"thread_id": state.thread_id(session_id)}}
+        )
+        values = snapshot.values if isinstance(snapshot.values, dict) else {}
+        staged = (
+            values.get("pending_confirmation") is not None
+            or values.get("pending_admission_request") is not None
+        )
+        collecting = bool(values.get("pending_slots"))
+        # A suspended frame on the switch stack deliberately does NOT
+        # count: the assistant already told the visitor the task can be
+        # resumed any time, so the next turn routes freely.
+        if staged:
+            # A staged irreversible action claims ONLY the words that
+            # resolve it (confirm / cancel). Anything else routes freely:
+            # "白色2个" may be the shopping agent's own question being
+            # answered while the refund waits, and must not be pulled
+            # into support.
+            return text_is_confirmation_word(message)
+        if collecting:
+            # Slots are being asked for right now: the turn stays with
+            # support only if it has the SHAPE of a slot being asked for
+            # ("ORD1001" for order_id, "质量问题" for reason). Anything
+            # else — smalltalk, a question, a shopping intent — routes.
+            pending = list(values.get("pending_slots") or [])
+            # Slots are asked for in order: only the first missing slot is
+            # the open question. "物流到哪了" does not answer an order-id
+            # prompt even though it has the shape of a reason.
+            return bool(pending) and _answers_slot(pending[0], message)
+        # Only a suspended frame: the assistant already said the task can
+        # be resumed "any time"; the visitor is free to shop. Never pin.
+        return False
+
+    return _pending
+
+
 @router.post(
     "/bootstrap",
     summary="Start an anonymous visitor session",
@@ -319,12 +444,19 @@ async def chat(
     chat_service: Annotated[ChatService, Depends(get_guest_chat_service)],
     session_service: Annotated[SessionService, Depends(chat_api.get_session_service)],
     commerce: Annotated[CommerceConversation, Depends(get_guest_commerce_conversation)],
+    coordinator: Annotated[SessionCoordinator, Depends(get_session_coordinator)],
 ) -> chat_api.ChatResponse:
     await require_guest_conversation(
         principal, session_service, body.session_id, body.expected_session_key
     )
     with commerce_errors():
-        routing_decision = await commerce.route(principal.user.id, body.message)
+        routing_decision = await commerce.route(
+            principal.user.id,
+            body.message,
+            support_task_pending=support_task_pending(
+                chat_service, coordinator, body.session_id, body.message
+            ),
+        )
         if routing_decision.route == "shopping":
             await chat_api._enforce_chat_rate_limit(request)
             reply = await commerce.respond(
@@ -361,10 +493,12 @@ async def chat_stream(
     chat_service: Annotated[ChatService, Depends(get_guest_chat_service)],
     session_service: Annotated[SessionService, Depends(chat_api.get_session_service)],
     commerce: Annotated[CommerceConversation, Depends(get_guest_commerce_conversation)],
+    coordinator: Annotated[SessionCoordinator, Depends(get_session_coordinator)],
 ) -> StreamingResponse:
     await require_guest_conversation(
         principal, session_service, body.session_id, body.expected_session_key
     )
+    pending_reader = support_task_pending(chat_service, coordinator, body.session_id, body.message)
 
     async def generate() -> AsyncIterator[str]:
         pipeline_started = perf_counter()
@@ -379,7 +513,9 @@ async def chat_stream(
         )
         try:
             with commerce_errors():
-                decision = await commerce.route(principal.user.id, body.message)
+                decision = await commerce.route(
+                    principal.user.id, body.message, support_task_pending=pending_reader
+                )
         except HTTPException as exc:
             yield chat_api._sse_trace_frame(
                 TraceEvent(

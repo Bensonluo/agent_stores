@@ -7,6 +7,7 @@ mock provider own transaction facts; there is deliberately no regex planner.
 import json
 import logging
 import math
+from collections.abc import Awaitable, Callable
 from contextlib import nullcontext
 from dataclasses import dataclass
 from time import perf_counter
@@ -415,7 +416,13 @@ class CommerceConversation:
         # claiming directly — the pre-dispatcher behaviour, byte for byte.
         self._notifications = notifications
 
-    async def route(self, owner: int, message: str) -> CommerceRouteDecision:
+    async def route(
+        self,
+        owner: int,
+        message: str,
+        *,
+        support_task_pending: Callable[[], Awaitable[bool]] | None = None,
+    ) -> CommerceRouteDecision:
         """Let the provider LLM make the semantic shopping/support decision.
 
         A router LLM that raises or returns invalid structured output no
@@ -423,7 +430,25 @@ class CommerceConversation:
         SELECTION ONLY. The verdict still passes through the same
         shopping/support lanes with every confirmation and transaction gate
         intact; purchase state is never created or advanced by routing.
+
+        An in-progress support task takes precedence over the router. The
+        router judges one message out of context, so a slot answer like
+        "ORD1001" or "质量问题" mid-refund reads as a standalone shopping
+        query and the shopping lane hijacks the collection. When the
+        dialogue graph holds a task (slots being collected, a staged
+        confirmation, a suspended frame), the turn goes to support without
+        consulting the router at all — the user is answering the assistant's
+        own question. The pending check is best-effort: an unavailable
+        reader leaves routing exactly as before.
         """
+        if support_task_pending is not None:
+            try:
+                if await support_task_pending():
+                    return CommerceRouteDecision(
+                        route="support", confidence=1.0, reason="support task in progress"
+                    )
+            except Exception:  # noqa: BLE001 - routing falls through unchanged
+                logger.debug("Support-task pending check failed; routing as usual")
         if self.provider is None or not hasattr(self.provider, "generate"):
             # Commerce is disabled, not mechanically routed. Ordinary support
             # remains available; no regex shopping parser is substituted.

@@ -154,3 +154,83 @@ async def test_fallback_event_is_logged(purchases, caplog):
         decision = await _route(provider, purchases, "来一副耳机")
     assert decision.route == "shopping"
     assert any("rule routing" in record.message for record in caplog.records)
+
+
+# ---------------------------------------------------------------------------
+# Support-task precedence: an in-progress support task outranks the router
+# ---------------------------------------------------------------------------
+
+
+class _CountingRouter(RouterStub):
+    """Router stub that counts calls so a test can prove it was NOT consulted."""
+
+    def __init__(self) -> None:
+        super().__init__(content='{"route": "shopping", "confidence": 0.99, "reason": "x"}')
+        self.calls = 0
+
+    async def generate(self, messages: list[LLMMessage], **kwargs: Any) -> LLMResponse:
+        self.calls += 1
+        return await super().generate(messages, **kwargs)
+
+
+@pytest.mark.asyncio
+async def test_support_task_in_progress_skips_the_router(purchases) -> None:
+    """Mid-refund, 'ORD1001' is a slot answer, not a shopping query. With a
+    support task pending the turn goes to support without the router LLM
+    being consulted at all — the hijack observed live cannot recur."""
+    router = _CountingRouter()
+    talk = CommerceConversation(
+        purchases=purchases, coordinator=Mock(), persister=Mock(), provider=router
+    )
+
+    async def pending() -> bool:
+        return True
+
+    decision = await talk.route(1, "ORD1001", support_task_pending=pending)
+    assert decision.route == "support"
+    assert decision.confidence == 1.0
+    assert decision.reason == "support task in progress"
+    assert router.calls == 0  # the router never saw the message
+
+
+@pytest.mark.asyncio
+async def test_no_support_task_keeps_router_verdict(purchases) -> None:
+    router = _CountingRouter()
+    talk = CommerceConversation(
+        purchases=purchases, coordinator=Mock(), persister=Mock(), provider=router
+    )
+
+    async def not_pending() -> bool:
+        return False
+
+    decision = await talk.route(1, "我想买耳机", support_task_pending=not_pending)
+    assert decision.route == "shopping"
+    assert router.calls == 1
+
+
+@pytest.mark.asyncio
+async def test_failing_pending_reader_leaves_routing_unchanged(purchases) -> None:
+    """Best-effort: a reader that raises must not break routing — the router
+    decides exactly as before the precedence existed."""
+    router = _CountingRouter()
+    talk = CommerceConversation(
+        purchases=purchases, coordinator=Mock(), persister=Mock(), provider=router
+    )
+
+    async def broken() -> bool:
+        raise RuntimeError("checkpoint read failed")
+
+    decision = await talk.route(1, "我想买耳机", support_task_pending=broken)
+    assert decision.route == "shopping"
+    assert router.calls == 1
+
+
+@pytest.mark.asyncio
+async def test_no_reader_keeps_legacy_routing(purchases) -> None:
+    router = _CountingRouter()
+    talk = CommerceConversation(
+        purchases=purchases, coordinator=Mock(), persister=Mock(), provider=router
+    )
+    decision = await talk.route(1, "ORD1001")
+    assert decision.route == "shopping"  # legacy behaviour preserved for callers without a reader
+    assert router.calls == 1
