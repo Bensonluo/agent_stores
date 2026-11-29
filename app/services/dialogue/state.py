@@ -6,8 +6,73 @@ representing the complete dialogue context including intent, slots,
 routing decisions, tool results, and intent switch stack.
 """
 
+import time
 from typing import Any, TypedDict
 from uuid import uuid4
+
+from app.config.settings import settings
+from app.models.enums.intent import INTENT_DISPLAY_NAMES
+
+# Cross-day resume (C2): slot keys a customer actually understands. The
+# pending list carries schema keys; the recap speaks the customer's words.
+_SLOT_DISPLAY: dict[str, str] = {
+    "order_id": "订单号",
+    "reason": "原因",
+    "category": "投诉分类",
+    "description": "问题描述",
+}
+
+
+def _cross_day_resume(state: "DialogueState") -> dict[str, Any] | None:
+    """Recap an unfinished task when a turn arrives after a long gap.
+
+    Fires only when: the gap since the previous turn crosses the setting,
+    and a task is genuinely unfinished — slots still being collected, or a
+    suspended frame on the switch stack. A completed or expired-staged
+    turn is not "in progress" and gets no recap. Returns ``None`` for the
+    common case (same-session continuation, no unfinished task) so the
+    field stays out of the way.
+    """
+    previous = state.get("last_activity_at") or 0.0
+    now = time.time()
+    if previous <= 0:
+        return None  # first turn of the session: nothing to resume
+    threshold = settings.CROSS_DAY_GAP_HOURS
+    if threshold <= 0:
+        return None  # the documented off switch
+    gap_hours = (now - previous) / 3600.0
+    if gap_hours < threshold:
+        return None
+
+    pending_slots = list(state.get("pending_slots") or [])
+    stack = [
+        item for item in state.get("state_stack") or [] if item.get("queued_from") != "multi_intent"
+    ]
+    if not pending_slots and not stack:
+        return None
+
+    lang = "zh"
+    if pending_slots:
+        intent_key = state.get("intent", "")
+        filled = state.get("filled_slots") or {}
+    elif stack:
+        frame = stack[-1]
+        intent_key = frame.get("intent", "")
+        filled = frame.get("filled_slots") or {}
+        pending_slots = list(frame.get("pending_slots") or [])
+    else:  # pragma: no cover - guarded above
+        return None
+
+    display = INTENT_DISPLAY_NAMES.get(intent_key, intent_key)
+    filled_text = "、".join(str(value) for value in filled.values()) if filled else "（暂无）"
+    pending_text = "、".join(_SLOT_DISPLAY.get(key, key) for key in pending_slots) or "（无）"
+    return {
+        "display": display,
+        "filled": filled_text,
+        "pending": pending_text,
+        "gap_hours": round(gap_hours, 1),
+        "lang": lang,
+    }
 
 
 class ToolExecutionContext(TypedDict):
@@ -140,6 +205,13 @@ class DialogueState(TurnState, total=False):
     active_request_id: str
     active_request_query: str
 
+    # Cross-day resume (C2): when a turn arrives after a long gap and a
+    # task is unfinished, begin_turn computes a recap that the reply
+    # carries ("上次在办理退款，还差：退款原因"). computed fresh per turn;
+    # never cached.
+    last_activity_at: float
+    cross_day_resume: dict[str, Any] | None
+
 
 def begin_turn(state: DialogueState) -> DialogueState:
     """Reset per-turn outputs before guardrails, caches or routing run.
@@ -188,6 +260,8 @@ def begin_turn(state: DialogueState) -> DialogueState:
         "admission_clarify": False,
         "admission_read_grant": None,
         "entity_index": 0,
+        "cross_day_resume": _cross_day_resume(state),
+        "last_activity_at": time.time(),
     }
     if state.get("tool_result") or state.get("executed_tools"):
         updates["last_tool_execution"] = {

@@ -620,6 +620,14 @@ class Settings(BaseSettings):
         le=100,
         description="Recent messages the graph reads as per-turn dialogue history",
     )
+    # Cross-day resume (C2): when a turn arrives after this many hours and
+    # a task is unfinished, the reply carries a recap ("上次在办理退款，
+    # 还差：退款原因"). 0 disables.
+    CROSS_DAY_GAP_HOURS: float = Field(
+        default=24.0,
+        ge=0.0,
+        description="Idle gap that triggers a cross-day task recap on the next turn; 0 disables",
+    )
 
     # Knowledge-gap telemetry
     KNOWLEDGE_GAP_SAMPLE_RATE: float = Field(

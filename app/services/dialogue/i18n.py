@@ -267,6 +267,23 @@ RESUME_HINT: dict[str, str] = {
     LANG_EN: '(Note: your {display} task is still in progress. Reply "confirm" to continue it.)',
 }
 
+# Cross-day resume (C2): a longer recap for a turn that arrives after a
+# long idle gap — it names the task, what was already provided, what is
+# still missing, and the word that resumes it. The lang key is decided by
+# the turn's language inside begin_turn.
+CROSS_DAY_RESUME: dict[str, str] = {
+    LANG_ZH: (
+        "距离上次对话已有一段时间。您之前在办理{display}，"
+        "已提供：{filled}；还差：{pending}。"
+        "回复「继续」可接着办理，或直接告诉我新问题。"
+    ),
+    LANG_EN: (
+        "It's been a while since your last message. You were working on: {display}. "
+        "Provided: {filled}. Still needed: {pending}. "
+        'Reply "continue" to pick it up, or just ask something new.'
+    ),
+}
+
 DENY_STAGED_ACTION: dict[str, str] = {
     LANG_ZH: "好的，已取消本次操作，未执行任何更改。请问还有什么可以帮您的？",
     LANG_EN: (

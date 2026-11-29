@@ -91,6 +91,7 @@ from app.services.dialogue.i18n import (
     CONFIRMATION_DETAIL_EMPTY,
     CONFIRMATION_DETAIL_JOIN,
     CONFIRMATION_EXPIRED,
+    CROSS_DAY_RESUME,
     DENY_PLAIN,
     DENY_STAGED_ACTION,
     GENERAL_KNOWLEDGE_DISCLAIMER,
@@ -3972,11 +3973,27 @@ def _safe_json(obj: Any) -> str:
 
 
 def _maybe_append_resume_hint(response: str, state: DialogueState) -> str:
-    """Append a hint about a suspended task if one exists on the stack.
+    """Append the resume/recap hint when a task is unfinished.
 
-    The hint follows the language of the turn and names the task as the
-    confirmation gate names it ("退款", "Refund").
+    Two forms. Same-session: a suspended task on the stack gets the short
+    existing hint. Cross-day (C2): a turn arriving after a long idle gap
+    with an unfinished task — slots mid-collection or a suspended frame —
+    gets a recap that names the task, what was already provided, and what
+    is still missing. begin_turn computes the recap from the idle gap;
+    this function only formats and appends it. The hint follows the
+    language of the turn and names the task as the confirmation gate
+    names it ("退款", "Refund").
     """
+    recap = state.get("cross_day_resume") or None
+    if recap:
+        lang = _turn_lang(state)
+        response += "\n\n" + CROSS_DAY_RESUME[lang].format(
+            display=recap.get("display", ""),
+            filled=recap.get("filled", ""),
+            pending=recap.get("pending", ""),
+        )
+        return response
+
     state_stack = [
         item for item in state.get("state_stack") or [] if item.get("queued_from") != "multi_intent"
     ]
