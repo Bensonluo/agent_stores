@@ -239,6 +239,7 @@ testpaths = [
     "app/tests/unit/services/slot_filling",
     "app/tests/unit/services/guardrails",
     "app/tests/unit/services/documents",
+    "app/tests/unit/services/evaluation",
     "app/tests/unit/services/embeddings",
     "app/tests/unit/services/retrieval",
     "app/tests/unit/services/graph",
