@@ -1380,6 +1380,7 @@ class NodeFactory:
         """Determine the processing route based on the detected intent."""
         if state.get("admission_clarify"):
             return {"route": "meta"}
+        intent = state.get("intent", "")
         # Boundary refusal comes first, ahead of any lane: an out-of-scope
         # request (legal/medical advice, competitor verdict, the
         # assistant's internals or prompt) must be declined whatever lane
@@ -1387,13 +1388,15 @@ class NodeFactory:
         # as a knowledge question (UNKNOWN + question shape routes to RAG)
         # or answered by the smalltalk tier. Same terminal shape as a
         # policy refusal: fixed response, dispatch ended, nothing staged,
-        # never cached.
-        boundary = classify_boundary(state.get("message", ""))
+        # never cached. Core-function guarantee: the detected shop intent
+        # vetoes the fuzzy lanes — a turn the rules recognized as a shop
+        # task or question gets normal service even when it also contains
+        # refusal-lane words ("退货的法律依据是什么" is a policy question).
+        boundary = classify_boundary(state.get("message", ""), shop_intent=intent)
         if boundary.refused:
             assert boundary.lane is not None
             record_boundary_refusal(boundary.lane)
             return self._boundary_refusal(state, boundary.lane)
-        intent = state.get("intent", "")
 
         updates: dict[str, Any] = {}
         grant = state.get("admission_read_grant")
@@ -2266,23 +2269,6 @@ class NodeFactory:
         elif "configurable" not in config:
             config = {**config, "configurable": {}}
         message = state.get("message", "")
-        # Boundary refusal, before any cache read or model call: a request
-        # for legal/medical advice, a competitor verdict, the assistant's
-        # internals or its prompt is out of scope, and the smalltalk tier
-        # would otherwise answer it. Fixed template, never cached (a
-        # refusal must not replay to a different question that embeds near
-        # it), never model-written. Checked here and not in the input
-        # guardrail because the verdict depends on scope, not safety.
-        boundary = classify_boundary(message)
-        if boundary.refused:
-            assert boundary.lane is not None
-            record_boundary_refusal(boundary.lane)
-            return {
-                "response": refusal_text(boundary.lane, _turn_lang(state)),
-                "sources": [],
-                "executed_tools": [],
-                "boundary_refusal": boundary.lane,
-            }
         # General-knowledge lane: the turn is a general-world question
         # the LLM intent leg positively separated from shop scope. The
         # answer is model-generated common knowledge, so it carries a

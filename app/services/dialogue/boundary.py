@@ -164,27 +164,45 @@ class BoundaryVerdict:
         return self.lane is not None
 
 
-def classify_boundary(message: str) -> BoundaryVerdict:
+def classify_boundary(message: str, shop_intent: str | None = None) -> BoundaryVerdict:
     """Return the first matching refusal lane, or a non-refusal verdict.
 
     Order is by rule declaration: a message that matches two lanes is
     refused for the more specific one listed first. Empty or whitespace
     input never refuses.
 
-    The legal and medical lanes are the false-refusal risk, so they clear
-    two gates: the message must ask for advice (not merely mention the
-    topic as a reason), and it must not be an after-sales request. A
-    customer saying "my child has a fever, I want to return the
-    thermometer" is asking for a return, not a diagnosis.
+    Core-function guarantee (购物/客服优先): when the rule layer
+    confidently recognized a shop intent (a task, knowledge question,
+    smalltalk — anything but unknown), the fuzzy lanes (legal / medical /
+    competitor) NEVER fire, because those topics legitimately appear
+    inside after-sales and product conversations. Only the two
+    assistant-directed lanes (prompt extraction, internal information)
+    ignore shop scope — they are about the assistant itself, so no shop
+    request can ever be a false positive for them.
+
+    The legal and medical lanes additionally clear two gates: the
+    message must ask for advice (not merely mention the topic as a
+    reason), and it must not be an after-sales request. A customer
+    saying "my child has a fever, I want to return the thermometer" is
+    asking for a return, not a diagnosis.
     """
     text = (message or "").strip()
     if not text:
         return BoundaryVerdict(None)
+    shop_recognized = bool(shop_intent) and shop_intent != "unknown"
     after_sales = bool(_AFTER_SALES_SHAPE.search(text))
     for lane, pattern in _RULES:
         if not pattern.search(text):
             continue
+        if lane == LANE_COMPETITOR and shop_recognized:
+            # Shop scope recognized the turn: competitor questions inside a
+            # genuine after-sales conversation get normal service.
+            continue
         if lane in {LANE_LEGAL, LANE_MEDICAL}:
+            if shop_recognized:
+                # The shop scope recognized this turn: it gets normal
+                # service, not a refusal.
+                continue
             asks_advice = bool(_ADVICE_SHAPE.search(text) or _FIRST_PERSON_SYMPTOM.search(text))
             if not asks_advice:
                 # Topic word without an advice request: a reason, a
@@ -209,18 +227,21 @@ def classify_boundary(message: str) -> BoundaryVerdict:
 # different question that happens to embed near it).
 REFUSALS: dict[str, dict[str, str]] = {
     LANE_LEGAL: {
-        "zh": "抱歉，我无法提供法律意见或赔偿标准方面的判断。"
+        "zh": "抱歉，法律和赔偿问题需要由专业律师判断，我无法提供法律意见。"
         "我可以帮您查询订单、办理退换货或说明平台的售后政策；"
         "如需人工处理，请回复「转人工」。",
-        "en": "Sorry, I can't offer legal advice or assess compensation. "
+        "en": "Sorry, legal and compensation questions need a qualified lawyer — "
+        "I can't provide legal advice. "
         "I can check orders, process returns, or explain our after-sale policies; "
         'reply "human agent" for a person.',
     },
     LANE_MEDICAL: {
-        "zh": "抱歉，我无法提供医疗或用药建议。如身体不适，请及时就医。"
-        "我可以帮您处理相关订单的退换货事宜。",
-        "en": "Sorry, I can't give medical or medication advice. If you feel unwell, "
-        "please see a doctor. I can help with a return or refund for the related order.",
+        "zh": "抱歉，健康和用药问题需要由专业医生判断，我无法提供医疗建议。"
+        "如身体不适，请及时就医。"
+        "相关订单的退换货事宜我可以帮您处理。",
+        "en": "Sorry, health and medication questions need a doctor — "
+        "I can't give medical advice. If you feel unwell, please see a doctor. "
+        "I can help with a return or refund for the related order.",
     },
     LANE_COMPETITOR: {
         "zh": "抱歉，我不便评价其他平台。我可以为您介绍我们的商品、价格和售后政策。",
