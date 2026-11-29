@@ -64,6 +64,7 @@ from app.services.chat.citations import (
     normalize_citations,
     sources_from_citations,
 )
+from app.services.dialogue.boundary import classify_boundary, record_boundary_refusal, refusal_text
 from app.services.dialogue.emotion import assess_emotion
 from app.services.dialogue.funnel_metrics import (
     LAYER_AGENT_TOOL,
@@ -1235,6 +1236,31 @@ class NodeFactory:
             "route_after_agent": "agent_done",
         }
 
+    @staticmethod
+    def _boundary_refusal(state: DialogueState, lane: str) -> dict[str, Any]:
+        """A fixed, out-of-scope refusal ends dispatch like a policy refusal.
+
+        The staged action is NOT cleared: a customer who asks for legal
+        advice in the middle of a refund still has that refund waiting,
+        and the refusal is an answer to the aside, not a cancellation.
+        Dispatch ends for this turn only.
+        """
+        response = refusal_text(lane, _turn_lang(state))
+        # slot_prompt, not response: a fixed-copy turn is served from the
+        # prompt by the terminal node (the same channel every other
+        # fixed reply uses); a bare "response" on the meta route is dropped.
+        return {
+            "response": response,
+            "slot_prompt": response,
+            "admission_clarify": True,
+            "task_executed": False,
+            "shared_cache_blocked": True,
+            "multi_intent_stop": True,
+            "route_after_agent": "agent_done",
+            "boundary_refusal": lane,
+            "route": "meta",
+        }
+
     async def handle_switch_node(self, state: DialogueState) -> dict[str, Any]:
         """Snapshot and restore task progress and permission as one frame."""
         if state.get("admission_clarify"):
@@ -1339,6 +1365,19 @@ class NodeFactory:
         """Determine the processing route based on the detected intent."""
         if state.get("admission_clarify"):
             return {"route": "meta"}
+        # Boundary refusal comes first, ahead of any lane: an out-of-scope
+        # request (legal/medical advice, competitor verdict, the
+        # assistant's internals or prompt) must be declined whatever lane
+        # the intent rules chose for it. It would otherwise be retrieved
+        # as a knowledge question (UNKNOWN + question shape routes to RAG)
+        # or answered by the smalltalk tier. Same terminal shape as a
+        # policy refusal: fixed response, dispatch ended, nothing staged,
+        # never cached.
+        boundary = classify_boundary(state.get("message", ""))
+        if boundary.refused:
+            assert boundary.lane is not None
+            record_boundary_refusal(boundary.lane)
+            return self._boundary_refusal(state, boundary.lane)
         intent = state.get("intent", "")
 
         updates: dict[str, Any] = {}
@@ -2212,6 +2251,23 @@ class NodeFactory:
         elif "configurable" not in config:
             config = {**config, "configurable": {}}
         message = state.get("message", "")
+        # Boundary refusal, before any cache read or model call: a request
+        # for legal/medical advice, a competitor verdict, the assistant's
+        # internals or its prompt is out of scope, and the smalltalk tier
+        # would otherwise answer it. Fixed template, never cached (a
+        # refusal must not replay to a different question that embeds near
+        # it), never model-written. Checked here and not in the input
+        # guardrail because the verdict depends on scope, not safety.
+        boundary = classify_boundary(message)
+        if boundary.refused:
+            assert boundary.lane is not None
+            record_boundary_refusal(boundary.lane)
+            return {
+                "response": refusal_text(boundary.lane, _turn_lang(state)),
+                "sources": [],
+                "executed_tools": [],
+                "boundary_refusal": boundary.lane,
+            }
         # General-knowledge lane: the turn is a general-world question
         # the LLM intent leg positively separated from shop scope. The
         # answer is model-generated common knowledge, so it carries a
