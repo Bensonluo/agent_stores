@@ -39,6 +39,38 @@ from app.services.dialogue.tools import ToolDefinition, ToolRegistry
 from app.services.observability.trace_events import emit_trace
 
 _SORTS = ("relevance", "price_asc", "price_desc", "newest")
+
+
+def in_stock_alternatives_block(primary: list[CatalogItem], alt_page: Any) -> CatalogBlock | None:
+    """Serve in-stock alternatives when a search turn came back all out of stock.
+
+    S3, server-side rule — zero LLM calls: when every item on the first
+    page is unavailable, the same query is re-searched with an in-stock
+    filter and up to three in-stock matches become a second, clearly
+    titled catalog block. Provider facts only (the LLM never authors
+    alternatives), SKUs already shown are excluded, and any other outcome
+    — empty primary, a mix of in-stock and out, no in-stock matches —
+    yields None, i.e. no card rather than an empty one.
+    """
+    if not primary or not all(item.available_quantity <= 0 for item in primary):
+        return None
+    shown = {item.sku_id for item in primary}
+    alternatives = [
+        item
+        for block in alt_page.blocks
+        if isinstance(block, CatalogBlock)
+        for item in block.items
+        if item.available_quantity > 0 and item.sku_id not in shown
+    ][:3]
+    if not alternatives:
+        return None
+    return CatalogBlock(
+        title="有货的同类替代",
+        items=alternatives,
+        total_estimate=len(alternatives),
+    )
+
+
 logger = logging.getLogger(__name__)
 
 # Indirect prompt-injection hardening (OWASP LLM01, spotlighting/delimiting
@@ -331,6 +363,23 @@ def create_commerce_tools(
         # Exact query identity groups provider pages back into one ordered
         # category batch. Distinct queries still round-robin below.
         catalog_batches.setdefault(query, []).extend(batch)
+        # S3: a first page that is entirely out of stock earns one server
+        # -rendered alternatives block (same query, in stock, ≤3 items).
+        # First page only — pagination or merged round-robins are not the
+        # moment to re-search.
+        if page_token is None and batch and all(item.available_quantity <= 0 for item in batch):
+            alt_page = await service.search(
+                owner,
+                view.purchase_id,
+                query,
+                filters=CatalogFilters(in_stock=True),
+                sort="relevance",
+                page_size=3,
+                page_token=None,
+            )
+            alt_block = in_stock_alternatives_block(batch, alt_page)
+            if alt_block is not None:
+                result.blocks.append(alt_block)
         visible_candidates = balanced_catalog_candidates()
         if search_batches == 1:
             return result

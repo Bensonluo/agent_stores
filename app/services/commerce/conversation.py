@@ -38,6 +38,7 @@ from app.services.chat.coordination import (
 )
 from app.services.chat.persistence import ChatMessagePersister
 from app.services.chat.session_identity import require_session_key
+from app.services.commerce.notification import NotificationDispatcher
 from app.services.commerce.preferences import PreferenceMemoryService
 from app.services.commerce.service import PurchaseService
 from app.services.commerce.tools import (
@@ -395,6 +396,7 @@ class CommerceConversation:
         coverage_recorder: Any = None,
         price_watches: PriceWatchService | None = None,
         preferences: PreferenceMemoryService | None = None,
+        notifications: NotificationDispatcher | None = None,
     ) -> None:
         self.purchases, self.coordinator = purchases, coordinator
         self.persister, self.provider = persister, provider
@@ -409,6 +411,9 @@ class CommerceConversation:
         self.preferences = (
             preferences if preferences is not None else PreferenceMemoryService(sessions)
         )
+        # Optional general notification channel. None keeps the price watch
+        # claiming directly — the pre-dispatcher behaviour, byte for byte.
+        self._notifications = notifications
 
     async def route(self, owner: int, message: str) -> CommerceRouteDecision:
         """Let the provider LLM make the semantic shopping/support decision.
@@ -1117,17 +1122,23 @@ class CommerceConversation:
                         ms=(perf_counter() - persist_started) * 1000,
                     )
                 )
-            # Proactive ask delivery: a fired watch rule claims its one ask
+            # Proactive ask delivery: a pending trigger claims its one ask
             # and rides this completion as a structured card. Asking only —
             # the visitor's answer still goes through quote → order →
             # payment confirmation. Claimed AFTER persistence succeeded so
             # a failed turn never burns the exactly-once ask. Fail-open.
+            # The dispatcher is the general channel (one card per turn,
+            # sources asked in order); without one the price watch claims
+            # directly, which is exactly the pre-dispatcher behaviour.
             card: WatchCard | None = None
             if visitor_id is not None:
                 try:
-                    card = await self.price_watches.claim_ask(visitor_id)
+                    if self._notifications is not None:
+                        card = await self._notifications.claim_next(visitor_id)
+                    else:
+                        card = await self.price_watches.claim_ask(visitor_id)
                 except Exception as exc:
-                    logger.warning("Watch ask claim failed: %s", exc)
+                    logger.warning("Proactive ask claim failed: %s", exc)
             if card is not None and view is not None:
                 view = view.model_copy(update={"watch": card})
             return CommerceReply(content, view, receipt)
