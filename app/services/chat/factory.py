@@ -268,10 +268,26 @@ class ChatServiceFactory:
                 )
             agent_service = None
             if settings.AGENT_TOOLS_ENABLED and llm_service is not None:
+                # Two-stage tool selection: recall candidate schemas before
+                # injection. Same availability seam as the FAQ fast path —
+                # without an embedding service the layer stays unwired and
+                # the agent gets full schemas as before.
+                tool_selector = None
+                if settings.TOOL_SELECTION_ENABLED and embedding_service is not None:
+                    from app.services.agent.tool_index import ToolSelectionIndex
+
+                    tool_selector = ToolSelectionIndex(
+                        embedding_service,
+                        tool_registry,
+                        top_k=settings.TOOL_SELECTION_TOP_K,
+                        retry_backoff_seconds=settings.TOOL_SELECTION_RETRY_BACKOFF_SECONDS,
+                    )
                 agent_service = AgentService(
                     llm_service=llm_service,
                     tool_registry=tool_registry,
                     max_steps=settings.AGENT_MAX_STEPS,
+                    tool_selector=tool_selector,
+                    full_injection_threshold=settings.TOOL_SELECTION_FULL_INJECTION_THRESHOLD,
                 )
             # FAQ fast path needs an embedding service for semantic
             # matching; without one (non-optimized memory setups) it

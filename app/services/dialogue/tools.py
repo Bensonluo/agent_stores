@@ -86,12 +86,19 @@ class ToolRegistry:
                 return tool
         return None
 
-    def to_function_schemas(self) -> list[dict[str, Any]]:
+    def exportable_tools(self) -> list[ToolDefinition]:
+        """Tools carrying a ``parameters_schema`` (agent-reachable)."""
+        return [tool for tool in self._tools.values() if tool.parameters_schema is not None]
+
+    def to_function_schemas(self, names: set[str] | None = None) -> list[dict[str, Any]]:
         """Export agent-reachable tools as OpenAI function schemas.
 
         Only tools carrying a ``parameters_schema`` are exported — a
         tool without one stays reachable via the slot-filling pipeline
-        only, keeping agent scope explicit.
+        only, keeping agent scope explicit. ``names`` (when given)
+        restricts the export to those tool names — the two-stage
+        selection layer's narrowed candidate list; ``None`` exports all
+        as before, which is also the recall-miss fallback.
         """
         return [
             {
@@ -103,7 +110,7 @@ class ToolRegistry:
                 },
             }
             for tool in self._tools.values()
-            if tool.parameters_schema is not None
+            if tool.parameters_schema is not None and (names is None or tool.name in names)
         ]
 
     async def execute(

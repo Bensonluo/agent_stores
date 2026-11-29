@@ -501,6 +501,33 @@ class Settings(BaseSettings):
         ),
     )
 
+    # Two-stage tool selection (recall candidates before schema injection
+    # into the agent loop). Default off: enable after the tool-selection
+    # golden set passes at target registry sizes.
+    TOOL_SELECTION_ENABLED: bool = Field(
+        default=False,
+        description="Recall top-k candidate tool schemas before agent injection",
+    )
+    TOOL_SELECTION_TOP_K: int = Field(
+        default=8,
+        ge=1,
+        le=50,
+        description="Candidate tool schemas injected per agent turn after recall",
+    )
+    TOOL_SELECTION_FULL_INJECTION_THRESHOLD: int = Field(
+        default=30,
+        ge=1,
+        description=(
+            "Registries at or below this size always get full-schema "
+            "injection; recall only engages past it"
+        ),
+    )
+    TOOL_SELECTION_RETRY_BACKOFF_SECONDS: float = Field(
+        default=30.0,
+        gt=0.0,
+        description="Initial backoff window after a failed tool-index bulk embed",
+    )
+
     # Claim gate (Phase A2): verify generated policy claims (SLA days,
     # return windows, money caps/amounts, action assertions) against the
     # curated fact table

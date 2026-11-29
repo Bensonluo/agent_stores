@@ -39,6 +39,7 @@ from app.services.agent.metrics import (
     OUTCOME_STAGED,
     OUTCOME_STEPS_EXHAUSTED,
     record_agent_outcome,
+    record_tool_selection,
 )
 from app.services.chat.citations import normalize_citations
 from app.services.dialogue.i18n import (
@@ -159,6 +160,8 @@ class AgentService:
         tool_registry: Any,
         max_steps: int = 3,
         system_prompt: str | None = None,
+        tool_selector: Any | None = None,
+        full_injection_threshold: int = 30,
     ) -> None:
         """
         Args:
@@ -168,11 +171,22 @@ class AgentService:
             tool_registry: Registry exporting function schemas and
                 enforcing per-user authorization on execute.
             max_steps: Maximum model rounds per run.
+            tool_selector: Optional recall layer (two-stage selection).
+                When set and the registry exceeds
+                ``full_injection_threshold`` exportable tools, only the
+                recalled candidate schemas enter the prompt; a recall
+                miss or selector failure falls back to full injection —
+                the layer is an optimization, never a dependency.
+            full_injection_threshold: Registry sizes at or below this
+                always get full-schema injection (small registries lose
+                nothing and must not regress).
         """
         self._llm = llm_service
         self._tools = tool_registry
         self._max_steps = max(1, max_steps)
         self._system_prompt = SYSTEM_PROMPT if system_prompt is None else system_prompt
+        self._tool_selector = tool_selector
+        self._full_injection_threshold = max(1, full_injection_threshold)
 
     async def run(
         self,
@@ -227,6 +241,30 @@ class AgentService:
         record_agent_outcome(result.outcome, len(result.tool_trace))
         return result
 
+    async def _select_tools(self, query: str, *, total_exportable: int) -> list[str] | None:
+        """Recall candidate tool names; None means "inject everything".
+
+        Any selector exception degrades to full injection with a debug
+        log — a broken index must never fail a dialogue turn.
+        """
+        if self._tool_selector is None:
+            return None
+        try:
+            # isinstance narrows the selector protocol (kept Any for DI) and
+            # rejects a misbehaving selector's non-list payload.
+            recalled = await self._tool_selector.select(query)
+            names = [str(name) for name in recalled] if isinstance(recalled, list) else None
+        except Exception:  # noqa: BLE001 - optimization layer must not fail turns
+            logger.debug("Tool selection failed; injecting full schema set", exc_info=True)
+            record_tool_selection("degraded")
+            return None
+        if not names:
+            record_tool_selection("miss")
+            return None
+        record_tool_selection("selected")
+        logger.debug("Tool selection recalled %d/%d candidates", len(names), total_exportable)
+        return names
+
     async def _run(
         self,
         user_message: str,
@@ -254,6 +292,13 @@ class AgentService:
             AgentResult: Final response plus any staged action.
         """
         tools = self._tools.to_function_schemas()
+        # Two-stage selection: past the threshold, only the recalled
+        # candidate schemas enter the prompt; a miss or selector failure
+        # keeps full injection (optimization, never a dependency).
+        if self._tool_selector is not None and len(tools) > self._full_injection_threshold:
+            selected = await self._select_tools(user_message, total_exportable=len(tools))
+            if selected is not None:
+                tools = self._tools.to_function_schemas(names=set(selected))
         # Reply-language pin rides the system prompt (not the user turn)
         # so it is re-read on every step of the tool loop — after tool
         # rounds stack Chinese JSON results, the last-message position

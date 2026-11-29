@@ -32,6 +32,22 @@ AGENT_LOOP_TOOL_CALLS = Histogram(
     registry=REGISTRY,
 )
 
+# Two-stage tool selection (recall before schema injection): a "selected"
+# share pinned at zero with the layer enabled means the index never
+# builds or every query misses; "degraded" means the embedder is down.
+TOOL_SELECTION_EVENTS = Counter(
+    "tool_selection_events_total",
+    "Two-stage tool-selection outcomes per agent turn",
+    labelnames=["result"],
+    registry=REGISTRY,
+)
+
+
+def record_tool_selection(result: str) -> None:
+    """Record one two-stage selection outcome for the turn."""
+    TOOL_SELECTION_EVENTS.labels(result=result).inc()
+
+
 # Terminal outcome labels — renaming breaks dashboards and queries.
 OUTCOME_ANSWERED = "answered"
 OUTCOME_STAGED = "staged"
