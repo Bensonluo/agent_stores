@@ -59,6 +59,7 @@ logger = logging.getLogger(__name__)
 # Why the handoff was created.
 REASON_EXPLICIT = "explicit"  # user asked for a human
 REASON_EMOTION = "emotion"  # negative-emotion escalation
+REASON_EMOTION_TRAJECTORY = "emotion_trajectory"  # rising tone across turns (B3)
 REASON_REFUND_THRESHOLD = "refund_threshold"  # amount over auto-process bar
 REASON_AGENT = "agent"  # agent loop judged the task unresolvable
 

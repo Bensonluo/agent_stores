@@ -65,7 +65,7 @@ from app.services.chat.citations import (
     sources_from_citations,
 )
 from app.services.dialogue.boundary import classify_boundary, record_boundary_refusal, refusal_text
-from app.services.dialogue.emotion import assess_emotion
+from app.services.dialogue.emotion import assess_emotion, trajectory_escalation
 from app.services.dialogue.funnel_metrics import (
     LAYER_AGENT_TOOL,
     LAYER_DIRECT,
@@ -169,6 +169,7 @@ from app.services.guardrails.base import GuardrailService
 from app.services.guardrails.stream_redactor import PIIStreamRedactor
 from app.services.handoff.service import (
     REASON_EMOTION,
+    REASON_EMOTION_TRAJECTORY,
     REASON_EXPLICIT,
     REASON_REFUND_THRESHOLD,
 )
@@ -998,12 +999,25 @@ class NodeFactory:
                 return base
 
         emotion = assess_emotion(message)
-        if emotion.should_escalate:
+        reason = REASON_EMOTION if emotion.should_escalate else None
+        if reason is None and self._history_provider is not None:
+            # Trajectory (B3): a strong word escalates on its own (above);
+            # a RISING tone across recent turns escalates here. Best-effort
+            # like every history read: an unavailable window degrades to
+            # the single-message check.
+            try:
+                history = await self._turn_history(state)
+                prior_user_turns = [m.content for m in history if getattr(m, "role", "") == "user"]
+                if trajectory_escalation(prior_user_turns, message):
+                    reason = REASON_EMOTION_TRAJECTORY
+            except Exception:  # noqa: BLE001 - availability over escalation
+                logger.debug("Emotion trajectory read failed; single-message check only")
+        if reason is not None:
             return {
                 **base,
                 **discard_queue(state),
                 "intent": "handoff",
-                "handoff_reason": REASON_EMOTION,
+                "handoff_reason": reason,
                 "multi_intent_stop": True,
             }
 
@@ -2467,7 +2481,11 @@ class NodeFactory:
         }
 
         pending_review = state.get("pending_refund_review")
-        if pending_review and reason in {REASON_EXPLICIT, REASON_EMOTION}:
+        if pending_review and reason in {
+            REASON_EXPLICIT,
+            REASON_EMOTION,
+            REASON_EMOTION_TRAJECTORY,
+        }:
             # A failed ticket write must not turn the review into an
             # ordinary-priority request or lose its order after another
             # tool ran. Retrying the handoff never re-executes the refund.
