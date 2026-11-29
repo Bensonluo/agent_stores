@@ -204,6 +204,7 @@ class ChatServiceFactory:
         intent_detector = IntentFactory.create(
             detector_type=intent_type,
             llm_service=intent_llm_service if intent_type in ["llm_based", "hybrid"] else None,
+            embedding_service=embedding_service,
         )
 
         # Create tool registry and build LangGraph dialogue graph

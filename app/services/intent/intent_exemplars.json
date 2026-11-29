@@ -1,0 +1,132 @@
+[
+  {
+    "label": "refund",
+    "texts": [
+      "退钱", "给我退款", "我要退款", "我要退钱", "把钱退给我", "退了我这笔钱",
+      "这东西不行我要退钱", "下单错了想退钱", "帮我把这笔订单退款", "申请退钱",
+      "我要办理退款", "把钱要回来", "这钱我不想花了退给我", "能不能退钱",
+      "钱能退吗", "怎么把钱拿回来", "退一笔钱", "退掉这笔订单的钱",
+      "我不想买了退钱", "买错了想退钱", "退款怎么办", "这笔钱退掉",
+      "refund", "refund my order", "I want my money back", "can I get a refund",
+      "give me a refund", "I'd like my money refunded", "how do I get refunded",
+      "money back please", "refund this purchase", "I changed my mind, refund it",
+      "refund the payment", "我要把这笔款退了", "把钱退回来", "退费"
+    ]
+  },
+  {
+    "label": "return",
+    "texts": [
+      "退货", "我想退货", "帮我退货", "退换货", "退换", "换货", "我想换货",
+      "这个不合适想换一件", "尺码不合适想退货", "收货后想退换", "质量有问题想退货",
+      "东西有瑕疵想退换", "怎么退货", "退货流程", "办理退货", "退一件",
+      "把货退了", "这个不要了退货", "想退掉商品", "货不对板想退货",
+      "return", "I want to return it", "return this item", "how do I return",
+      "exchange it for another one", "I'd like to exchange", "return the product",
+      "send it back for a refund of goods", "wrong size, want to return",
+      "return process", "我想退掉这件东西", "退换这件商品", "这件我要退"
+    ]
+  },
+  {
+    "label": "query_order",
+    "texts": [
+      "查订单", "查一下订单", "我的订单", "我的订单怎么样了", "订单什么状态",
+      "订单到哪一步了", "帮我查下订单", "看看我的订单", "查询订单信息",
+      "订单状态查询", "我买的订单查一下", "上次买的订单", "购买记录",
+      "我的购买记录有哪些", "查一下我下的单", "订单处理了吗", "订单详情",
+      "这笔订单什么情况", "帮我看看订单进度", "下单成功了吗",
+      "order status", "check my order", "where is my order confirmation",
+      "how is my order going", "my order details", "did my order go through",
+      "look up my purchase", "order information", "check order progress",
+      "查下我那笔订单", "订单有没有成功", "看看订单到哪一步", "查我的订单信息"
+    ]
+  },
+  {
+    "label": "track_shipping",
+    "texts": [
+      "包裹到哪了", "我的包裹到哪了", "快递到哪了", "查物流", "查一下物流",
+      "物流信息", "物流到哪一步了", "追踪快递", "快递多久到", "什么时候能送到",
+      "货到了吗", "派送了吗", "我的快递呢", "快递单号查询", "配送进度",
+      "运到哪了", "发货了吗", "什么时候发货", "快递到哪儿了帮我看看",
+      "tracking", "track my package", "where is my package", "delivery status",
+      "when will it arrive", "has it shipped yet", "shipping update",
+      "track the shipment", "物流怎么样了", "帮我查下快递到哪了",
+      "包裹什么时候到", "件到哪了", "货运到哪了", "配送到了吗"
+    ]
+  },
+  {
+    "label": "complaint",
+    "texts": [
+      "我要投诉", "投诉你们", "太气人了", "服务太差", "给我个说法", "必须给我说法",
+      "你们怎么回事", "客服态度太差", "一直不解决问题", "太失望了",
+      "我要反馈强烈不满", "这个必须投诉", "处理太慢了我要投诉", "糊弄谁呢",
+      "我要举报你们", "this is unacceptable", "make a complaint", "terrible service",
+      "I want to complain", "this is outrageous", "your service is awful",
+      "I'm very dissatisfied", "who is your manager", "I demand an explanation",
+      "这体验太糟糕了", "太让人恼火了", "你们太敷衍了", "必须给个交代",
+      "我要投诉这个服务", "问题拖了这么久", "服务态度恶劣", "气死我了"
+    ]
+  },
+  {
+    "label": "faq",
+    "texts": [
+      "怎么开发票", "发票怎么开", "可以开发票吗", "电子发票怎么弄",
+      "支持货到付款吗", "包邮吗", "运费多少", "邮费怎么算", "优惠券怎么用",
+      "优惠券怎么领", "有优惠活动吗", "怎么改收货地址", "怎么改手机号",
+      "怎么修改个人信息", "会员有什么权益", "积分怎么用", "怎么联系客服",
+      "你们几点上班", "客服工作时间", "怎么催发货", "能开发票吗",
+      "how do I get an invoice", "is shipping free", "how much is shipping",
+      "how do I use a coupon", "how to change my address", "what are the member perks",
+      "how do I use points", "customer service hours", "怎么开发票报销",
+      "改地址怎么操作", "优惠券在哪里领", "发货以后怎么催"
+    ]
+  },
+  {
+    "label": "policy",
+    "texts": [
+      "退货政策是什么", "退款政策", "退换货政策", "保修多久", "质保政策",
+      "保修政策是什么", "隐私政策是什么", "你们的政策", "保修条款",
+      "数据怎么保护", "个人信息怎么保护", "隐私条款", "售后政策",
+      "政策条款", "保修期多长", "质保多久", "换货政策", "价格保护政策",
+      "return policy", "refund policy", "warranty policy", "how long is the warranty",
+      "privacy policy", "what is your exchange policy", "after-sale policy",
+      "price protection policy", "terms and conditions",
+      "退款的政策", "保修是怎么规定的", "售后政策是什么", "退货有些什么规定"
+    ]
+  },
+  {
+    "label": "chitchat",
+    "texts": [
+      "你是谁", "你叫什么", "你能做什么", "你会什么", "陪我聊聊天", "讲个笑话",
+      "好无聊", "哈哈", "呵呵", "嘻嘻", "谢谢啦", "好的谢谢", "ok", "嗯嗯",
+      "今天天气不错", "你觉得我穿搭好看吗", "你觉得AI会取代人类吗",
+      "讲个故事吧", "你喜欢吃什么", "你多大了", "你是机器人吗",
+      "who are you", "what can you do", "tell me a joke", "thanks",
+      "thank you", "nice to meet you", "you're cute", "just chatting",
+      "在吗", "在不在", "hello there bot", "随便聊聊", "你能听懂我说话吗"
+    ]
+  },
+  {
+    "label": "greeting",
+    "texts": [
+      "你好", "您好", "你好呀", "哈喽", "嗨", "hi", "hello", "hey",
+      "早上好", "上午好", "中午好", "下午好", "晚上好", "晚安",
+      "good morning", "good afternoon", "good evening", "hi there",
+      "hello, is anyone there", "有人吗", "很高兴见到你", "初次见面",
+      "你好呀小助手", "小助手你好",
+      "您好呀", "hi,你好", "早上好啊"
+    ]
+  },
+  {
+    "label": "handoff",
+    "texts": [
+      "转人工", "转人工客服", "人工客服", "人工服务", "找人工", "我要人工",
+      "给我人工", "叫人工", "找真人", "换个真人来", "真人客服", "找你们主管",
+      "叫经理来", "让你们负责人来", "这个我搞不定找人", "机器人解决不了叫人来",
+      "human agent", "let me talk to a person", "real person please",
+      "connect me to a representative", "transfer me to a human",
+      "speak to customer service", "I want a human", "get me a real agent",
+      "找人工处理", "叫个人来", "换个人跟我谈", "客服人员呢",
+      "转接人工", "请人工介入", "帮我转人工", "我要和真人对话"
+    ]
+  }
+]

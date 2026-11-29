@@ -466,6 +466,41 @@ class Settings(BaseSettings):
         description="FAQ JSON file path; empty = bundled app/services/faq/faqs.json",
     )
 
+    # Intent exemplar recall (funnel layer 2: vector recall between rules
+    # and the LLM leg). Default off: enable after the intent golden set passes.
+    INTENT_EXEMPLAR_ENABLED: bool = Field(
+        default=False,
+        description="Recall intent labels from the shipped exemplar library before the LLM leg",
+    )
+    INTENT_EXEMPLAR_SIMILARITY_THRESHOLD: float = Field(
+        default=0.82,
+        ge=0.0,
+        le=1.0,
+        description="Cosine similarity required for an exemplar-recall intent verdict",
+    )
+    INTENT_EXEMPLAR_MARGIN: float = Field(
+        default=0.06,
+        ge=0.0,
+        le=1.0,
+        description="Required gap between top-1 and top-2 exemplar scores (confusable guard)",
+    )
+    INTENT_EXEMPLAR_DATA_FILE: str = Field(
+        default="",
+        description="Intent exemplar JSON path; empty = bundled app/services/intent/intent_exemplars.json",
+    )
+    INTENT_EXEMPLAR_RETRY_BACKOFF_SECONDS: float = Field(
+        default=30.0,
+        gt=0.0,
+        description="Initial backoff window after a failed exemplar-table bulk embed",
+    )
+    INTENT_SAMPLE_LOG_FILE: str = Field(
+        default="",
+        description=(
+            "Optional JSONL sink of terminal intent verdicts (query, layer, label) "
+            "for later small-model distillation; empty = off"
+        ),
+    )
+
     # Claim gate (Phase A2): verify generated policy claims (SLA days,
     # return windows, money caps/amounts, action assertions) against the
     # curated fact table
