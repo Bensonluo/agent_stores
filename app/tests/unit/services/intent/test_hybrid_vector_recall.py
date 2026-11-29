@@ -298,3 +298,45 @@ async def test_multi_recall_miss_falls_to_llm() -> None:
     assert detection.primary.intent is Intent.CHITCHAT
     assert (detection.primary.metadata or {})["method"] == "llm_fallback"
     assert store.calls == ["随便聊聊"]
+
+
+class TestNegationVetoOnRecall:
+    """A negated query must never get a vector-recall verdict: embeddings
+    cannot see negation ('不退款' ≈ '退款' in vector space), so the store
+    refuses negated requests and the turn falls to the LLM leg, whose
+    verdict the admission layer's negation rules then police."""
+
+    async def test_negated_message_does_not_get_vector_recall_verdict(self):
+        from app.services.dialogue.variants import (
+            Variant,  # noqa: F401  (unused; keeps import block stable)
+        )
+        from app.services.intent.exemplar_store import IntentExemplarStore
+        from app.services.intent.hybrid import HybridIntentDetector
+
+        class _ConstantEmbedder:
+            api_key = "test"
+            model = "constant"
+
+            async def embed(self, texts):
+                from app.services.embeddings.base import EmbeddingResult
+
+                return EmbeddingResult(
+                    embeddings=[[1.0, 0.0, 0.0]] * len(texts),
+                    model="constant",
+                    dimensions=3,
+                    tokens_used=0,
+                )
+
+        from app.services.intent.exemplar_store import IntentExemplar
+
+        entries = [
+            IntentExemplar(label="refund", texts=["退款", "我要退款"]),
+            IntentExemplar(label="query_order", texts=["查订单"]),
+        ]
+        store = IntentExemplarStore(_ConstantEmbedder(), entries)
+        rule = FakeRuleDetector(IntentResult(Intent.UNKNOWN, 0.0))
+        llm = FakeLLMDetector(IntentResult(Intent.CHITCHAT, 0.9))
+        detector = HybridIntentDetector(rule_based=rule, llm_based=llm, exemplar_store=store)
+        result = await detector.detect_with_confidence("我不打算退款了")
+        # The vector layer must not have produced a verdict for a negated query.
+        assert (result.metadata or {}).get("method") != "vector_recall"

@@ -132,8 +132,19 @@ class IntentExemplarStore:
 
         ``None`` means "no verdict from this layer" — the caller falls
         through to the LLM leg exactly as before this layer existed.
+
+        Polarity gate: embeddings cannot see negation — "不退款" and
+        "退款" are near-identical in vector space, so a negated request
+        scores HIGH against affirmative exemplars and no threshold or
+        margin can catch it. A negation-shaped query therefore skips this
+        layer entirely (zero embedder cost) and falls to the LLM leg,
+        whose verdict the admission layer's negation rules then police.
         """
         if self._disabled or not query.strip():
+            return None
+        from app.services.intent.multi_intent import is_blocked_request
+
+        if is_blocked_request(query):
             return None
 
         await self._ensure_table()

@@ -186,6 +186,8 @@ services:
       LOG_LEVEL: INFO
     volumes:
       - ./app:/home/appuser/app/app
+      # I2 训练数据:意图判定样本跨容器重建持久化(named volume)。
+      - intent_samples:/home/appuser/app/data
     ports:
       # Host port RANGE: Docker allocates one host port per replica, so
       # `docker compose up --scale api=N` (N<=4) boots without port
@@ -270,6 +272,8 @@ services:
       - monitoring
 
 volumes:
+  intent_samples:
+    driver: local
   postgres_data:
     driver: local
   redis_data:

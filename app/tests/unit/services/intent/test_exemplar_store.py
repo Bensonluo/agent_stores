@@ -9,6 +9,7 @@ bulk embed backs off and retries, it never disables the layer.
 
 import asyncio
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -260,3 +261,55 @@ async def test_all_exemplar_texts_embedded_for_matching(query: str) -> None:
     result = await store.match(query)
     expected = Intent.REFUND if query in {"退款", "把钱退给我"} else Intent.RETURN
     assert result is not None and result.intent is expected
+
+
+class TestNegationGate:
+    """Embeddings cannot see negation: '不退款' and '退款' are near-identical
+    in vector space, so a negated query scores HIGH against affirmative
+    refund exemplars. The recall layer must refuse to classify negated
+    requests and let the LLM (and admission's negation rules) handle them.
+    """
+
+    class _ConstantEmbedder:
+        """Every text maps to the same unit vector: cosine 1.0 with everything."""
+
+        api_key = "test"
+        model = "constant"
+        calls = 0
+
+        async def embed(self, texts: list[str]) -> Any:
+            self.calls += len(texts)
+
+            class Result:
+                def __init__(self, n: int) -> None:
+                    self.embeddings = [[1.0, 0.0, 0.0]] * n
+                    self.model = "constant"
+                    self.dimensions = 3
+                    self.tokens_used = 0
+
+            return Result(len(texts))
+
+        def estimate_tokens(self, text: str) -> int:
+            return len(text)
+
+        async def count_tokens(self, messages: Any) -> int:
+            return 0
+
+    def _store(self) -> IntentExemplarStore:
+        entries = [
+            IntentExemplar(label="refund", texts=["退款", "我要退款"]),
+            IntentExemplar(label="query_order", texts=["查订单"]),
+        ]
+        return IntentExemplarStore(embedding_service=self._ConstantEmbedder(), entries=entries)
+
+    async def test_negated_query_is_never_classified(self) -> None:
+        store = self._store()
+        for query in ("我不打算退款了", "不要退款", "别给我退了", "不退钱"):
+            assert await store.match(query) is None, query
+
+    async def test_negation_gate_runs_before_embedding(self) -> None:
+        """A negated query costs zero embedder calls: the gate fires first."""
+        store = self._store()
+        embedder = store._embeddings
+        await store.match("我不打算退款了")
+        assert embedder.calls == 0  # gate before any embed call
