@@ -28,6 +28,20 @@ logger = logging.getLogger(__name__)
 # Refunds above this amount skip auto-processing and escalate to a human.
 REFUND_AUTO_THRESHOLD = 1000.00
 
+# Risk tiers. A tool's tier is a declaration of what it can do, used to
+# decide which tools a session may even be OFFERED at a given moment; the
+# confirmation gate decides whether a call may RUN. Two layers, because a
+# prompt-level filter is an experience optimisation while the boundary
+# check is the security edge — a model that hallucinates a financial
+# tool call must still be stopped by the second.
+TIER_READ = "read"  # looks something up; changes nothing
+TIER_WRITE = "write"  # changes state; reversible or low-stakes
+TIER_FINANCIAL = "financial"  # moves money; irreversible, confirmation-gated
+RISK_TIERS = (TIER_READ, TIER_WRITE, TIER_FINANCIAL)
+
+# Ordered by severity; a session allowed a tier is allowed every lower one.
+_TIER_RANK = {TIER_READ: 0, TIER_WRITE: 1, TIER_FINANCIAL: 2}
+
 
 @dataclass
 class ToolDefinition:
@@ -48,6 +62,27 @@ class ToolDefinition:
     parameters_schema: dict[str, Any] | None = None
     # Read-only authorization, repeated before a durable receipt is read.
     authorize: Callable[[dict[str, Any]], Any] | None = None
+    # Declared risk (read | write | financial). Defaults to the tier the
+    # other fields imply, so an undeclared tool is classified from its
+    # confirmation flag rather than silently treated as safe: a tool that
+    # requires confirmation is at least a write. Declared explicitly when
+    # the tool moves money.
+    risk_tier: str = ""
+    # When False the tool is never offered to the agent loop (slot
+    # pipeline only). Declared, not inferred: a future tool that is both
+    # schema-bearing and dangerous can be kept out of the prompt without
+    # removing its schema.
+    agent_visible: bool = True
+
+    def __post_init__(self) -> None:
+        if not self.risk_tier:
+            self.risk_tier = TIER_WRITE if self.requires_confirmation else TIER_READ
+        if self.risk_tier not in RISK_TIERS:
+            raise ValueError(f"{self.name}: unknown risk tier {self.risk_tier!r}")
+        if self.risk_tier == TIER_FINANCIAL and not self.requires_confirmation:
+            raise ValueError(f"{self.name}: a financial tool must require confirmation")
+        if self.risk_tier == TIER_READ and self.requires_confirmation:
+            raise ValueError(f"{self.name}: a read-only tool cannot require confirmation")
 
 
 @dataclass
@@ -90,6 +125,27 @@ class ToolRegistry:
         """Tools carrying a ``parameters_schema`` (agent-reachable)."""
         return [tool for tool in self._tools.values() if tool.parameters_schema is not None]
 
+    def visible_tools(self, max_tier: str = TIER_FINANCIAL) -> list[ToolDefinition]:
+        """Agent-reachable tools whose risk tier is at or below ``max_tier``.
+
+        The prompt-level half of risk tiering: which tools a session may
+        even be OFFERED right now. A session in a degraded or read-only
+        moment passes ``TIER_READ`` and the model never sees a write it
+        should not be tempted by. This is an experience optimisation, not
+        the security edge — ``execute`` re-checks the tier regardless of
+        what the model was shown.
+        """
+        if max_tier not in _TIER_RANK:
+            raise ValueError(f"unknown risk tier {max_tier!r}")
+        ceiling = _TIER_RANK[max_tier]
+        return [
+            tool
+            for tool in self._tools.values()
+            if tool.parameters_schema is not None
+            and tool.agent_visible
+            and _TIER_RANK[tool.risk_tier] <= ceiling
+        ]
+
     def to_function_schemas(self, names: set[str] | None = None) -> list[dict[str, Any]]:
         """Export agent-reachable tools as OpenAI function schemas.
 
@@ -125,8 +181,13 @@ class ToolRegistry:
         execution_scope: str | None = None,
         allow_new: bool = True,
         _lookup_only: bool = False,
+        confirmed: bool = False,
     ) -> ToolResult:
         """Run the handler for ``intent`` with per-user authorization.
+
+        ``confirmed`` is the caller's explicit statement that the user
+        has already said yes to this exact action this turn. A financial
+        tool refuses to run without it — see the risk-tier boundary below.
 
         The caller's ``user_id`` (from the authenticated session, not the
         request body) is injected into the handler args so order-scoped
@@ -243,6 +304,28 @@ class ToolRegistry:
             return ToolResult(
                 False, {}, execution_status="confirmation_required", action_id=action_id
             )
+        # Risk-tier boundary: the security edge behind the prompt-level
+        # filter. A financial tool runs only when the caller states the
+        # user has confirmed this exact action this turn. The confirmation
+        # node passes confirmed=True after resolving a staged action; any
+        # other caller — a hallucinated agent tool call, a direct handler
+        # invocation — is refused here even if the model was shown the
+        # schema. Checked regardless of ledger wiring: the ledger makes
+        # execution durable, this makes it gated. (The action id is NOT
+        # the signal: it is a ledger concept, and a deployment without a
+        # ledger still confirms refunds legitimately.) The tier is read
+        # the way ToolDefinition infers it, so a stand-in tool that
+        # predates the field is classified, not trusted by default.
+        tier = getattr(tool, "risk_tier", "") or (
+            TIER_WRITE if getattr(tool, "requires_confirmation", False) else TIER_READ
+        )
+        if tier == TIER_FINANCIAL and not confirmed:
+            return ToolResult(
+                success=False,
+                data={},
+                message=f"{tool.name} moves money and requires an explicit confirmation first",
+                execution_status="confirmation_required",
+            )
         try:
             result = tool.handler(call_args)
             if inspect.isawaitable(result):
@@ -263,7 +346,11 @@ class ToolRegistry:
         language: str | None,
         action_id: str | None,
         execution_scope: str | None,
+        confirmed: bool = False,  # noqa: ARG002 - accepted so callers can pass one options dict
     ) -> ToolResult:
+        """Read a durable receipt without dispatching. Never executes, so a
+        ``confirmed`` flag is accepted and ignored: a lookup cannot run
+        anything, confirmed or not."""
         return await self.execute(
             intent,
             args,
@@ -704,6 +791,7 @@ DEFAULT_TOOLS: list[ToolDefinition] = [
         required_slots=["order_id", "reason"],
         handler=mock_refund,
         requires_confirmation=True,
+        risk_tier=TIER_FINANCIAL,
         authorize=_owned_order,
         parameters_schema={
             "type": "object",
@@ -727,6 +815,7 @@ DEFAULT_TOOLS: list[ToolDefinition] = [
         required_slots=["order_id", "reason"],
         handler=mock_return,
         requires_confirmation=True,
+        risk_tier=TIER_FINANCIAL,
         authorize=_owned_order,
         parameters_schema={
             "type": "object",
@@ -783,6 +872,8 @@ DEFAULT_TOOLS: list[ToolDefinition] = [
         description="提交投诉工单。",
         required_slots=["category", "description"],
         handler=mock_complaint,
+        # Creates a durable ticket: a write, though it moves no money.
+        risk_tier=TIER_WRITE,
         parameters_schema={
             "type": "object",
             "properties": {

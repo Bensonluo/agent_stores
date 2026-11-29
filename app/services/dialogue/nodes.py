@@ -3282,13 +3282,17 @@ class NodeFactory:
                         **terminate_queue(state),
                     }
                 # Execute the staged irreversible action with the
-                # caller's identity so ownership checks apply.
+                # caller's identity so ownership checks apply. confirmed=True
+                # is this node's explicit statement that the user resolved
+                # the staged action this turn; the registry refuses a
+                # financial tool without it.
                 pending_args = dict(pending.get("args") or {})
                 result = await self._tool_registry.execute(
                     pending.get("intent", ""),
                     pending_args,
                     user_id=state.get("user_id"),
                     language=_turn_lang(state),
+                    confirmed=True,
                 )
                 tool_result = result.data if result.success else {"error": result.message}
                 # Same audit-trail shape the agent path records
@@ -3424,11 +3428,16 @@ class NodeFactory:
             result = ToolResult(False, {}, execution_status="confirmation_required")
         else:
             scope = (config or {}).get("configurable", {}).get("thread_id")
+            # confirmed=True is this node's explicit statement that the user
+            # resolved the staged action this turn. It rides in options and
+            # only the execute branch below reads it (lookup_action ignores
+            # it), so a cancel/deny lookup never claims a confirmation.
             options: dict[str, Any] = {
                 "user_id": state.get("user_id"),
                 "session_id": state.get("session_id"),
                 "language": _turn_lang(state),
                 "action_id": action_id,
+                "confirmed": intent == "confirm" and not expired,
                 "execution_scope": scope
                 if isinstance(scope, str) and scope
                 else str(state.get("session_id")),

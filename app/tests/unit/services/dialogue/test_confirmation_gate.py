@@ -276,8 +276,11 @@ class TestOrderOwnership:
         assert result.success is True
 
     async def test_refund_over_threshold_escalates(self):
+        # confirmed=True: the registry refuses a financial tool without it.
+        # This test exercises the handler's escalation branch, i.e. a
+        # refund the user HAS confirmed, so it states that explicitly.
         result = await self.registry.execute(
-            "refund", {"order_id": "ORD3001", "reason": "质量问题"}, user_id=3
+            "refund", {"order_id": "ORD3001", "reason": "质量问题"}, user_id=3, confirmed=True
         )
         assert result.success is True  # tool ran, but escalated instead of paying
         assert result.data["status"] == "escalated"
