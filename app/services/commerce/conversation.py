@@ -7,6 +7,7 @@ mock provider own transaction facts; there is deliberately no regex planner.
 import json
 import logging
 import math
+import re
 from collections.abc import Awaitable, Callable
 from contextlib import nullcontext
 from dataclasses import dataclass
@@ -217,27 +218,41 @@ def rule_route_decision(message: str) -> tuple[str, str]:
     return "support", "support or ambiguous defaults to support"
 
 
-# ── Server-side staged-transaction confirmation ────────────────────────────
-# The purchase flow asks for two explicit confirmations: creating the order
-# at "quoted" and settling it at "awaiting_payment". Both used to depend on
-# the planner LLM picking the right zero-arg tool from its description;
-# live testing showed a bare "确认" sometimes read as a status query
-# ("结果未确认") or dropped the visitor back to the cart. These tables move
-# the UNAMBIGUOUS words server-side. The acknowledgement vocabulary is the
-# support lane's own (dialogue.multi_intent.acknowledgement_only — the same
-# words that execute a staged refund), so both lanes run a waiting action on
-# exactly the same words; the stage phrases are the ones describe() teaches
-# ("确认下单", "确认模拟付款"), matched through glued-text politeness padding
-# ("好的，确认下单吧") that a separator tokenizer cannot see. Anything else —
-# questions, negations, cancels, status queries, longer sentences — is NOT a
-# confirmation here and reaches the planner exactly as before: this replaces
-# LLM guesswork on the headwords, it never widens what counts as a
-# confirmation.
-_STAGED_CONFIRM_STAGES = ("quoted", "awaiting_payment")
-_CONFIRM_EDGES = " \t\r\n,，、;；.。!！？?~～'’\"“”()"
-_CONFIRM_TAIL_PARTICLES = "吧呀啊呢哦噢哈啦呗嘞哒诶哎嘛哟"
+# ── Server-side transaction tail ───────────────────────────────────────────
+# The purchase state machine ends in three deterministic steps, each requested
+# by an explicit user act and each a ZERO-argument tool: quoting the cart
+# ("结算" at "cart"), creating the quoted order ("确认" at "quoted") and
+# settling it ("确认" at "awaiting_payment"). They used to depend on the
+# planner LLM picking the right tool from its description. Live testing showed
+# both failure modes that dependence allows: a bare "确认" read as a status
+# query ("结果未确认") or dropped the visitor back to the cart, and a "结算"
+# answered with no tool call at all — the planner wrote a quote of its own
+# inside a fake data channel, the frontend stripped the channel, and the
+# visitor got a blank reply with the cart unchanged. The LLM owns the semantic
+# steps (which SKU, how many); these tables move the unambiguous transaction
+# acts server-side.
+#
+# The acknowledgement vocabulary is the support lane's own
+# (dialogue.multi_intent.acknowledgement_only — the same words that execute a
+# staged refund), so both lanes run a waiting action on the same words; the
+# stage phrases are the ones describe() teaches ("确认下单", "确认模拟付款"),
+# matched through glued-text politeness padding ("好的，确认下单吧") that a
+# separator tokenizer cannot see. Anything else — questions, negations,
+# cancels, status queries, longer sentences — is NOT a transaction act here
+# and reaches the planner exactly as before: this replaces LLM guesswork on
+# the headwords, it never widens what counts as a confirmation.
+_CHECKOUT_STAGE = "cart"
+# A question mark states a question, however rhetorical: it is never an edge
+# to strip. "确认？" and "结算?" reach the planner.
+_STEP_EDGES = " \t\r\n,，、;；.。!！~～'’\"“”()"
+# No "一下" here on purpose: stripping it turned "确认一下" ("let me double
+# check") into the confirmation "确认". The checkout phrases spell it out.
+_STEP_TAIL_PARTICLES = "吧呀啊呢哦噢哈啦呗嘞哒诶哎嘛哟"
 # Longest first: "我要付款" must strip "我要", not leave "要付款" behind "我".
-_CONFIRM_GLUED_PAD = sorted(
+# Intensifiers ("马上", "直接", "现在", "就", "去") do not change the act;
+# negations ("不", "别", "先不") are deliberately absent, so "先不确认" and
+# "不要下单" keep their first character and match no phrase.
+_STEP_GLUED_PAD = sorted(
     (
         "麻烦你了",
         "麻烦了",
@@ -251,10 +266,15 @@ _CONFIRM_GLUED_PAD = sorted(
         "i'd like to",
         "请",
         "麻烦",
+        "马上",
+        "直接",
+        "现在",
         "嗯",
         "好",
         "行",
         "我",
+        "就",
+        "去",
         "那个",
         "i",
         "we",
@@ -269,9 +289,30 @@ _CONFIRM_GLUED_PAD = sorted(
     key=len,
     reverse=True,
 )
-# The generic heads ride both stages: glued forms ("我确认") are invisible to
-# the separator tokenizer inside acknowledgement_only.
+# The generic heads ride both confirmation stages: glued forms ("我确认") are
+# invisible to the separator tokenizer inside acknowledgement_only.
 _CONFIRM_HEADS = frozenset({"确认", "确定", "confirm", "confirmed"})
+# At "cart" the quote does not exist yet, so an ordering act — even one worded
+# as a confirmation ("确认下单") — can only produce the quote to confirm.
+_CHECKOUT_PHRASES = frozenset(
+    {
+        "结算",
+        "结算一下",
+        "结账",
+        "结账一下",
+        "下单",
+        "下单一下",
+        "提交订单",
+        "确认下单",
+        "确认订单",
+        "确定下单",
+        "checkout",
+        "check out",
+        "place order",
+        "place the order",
+        "confirm order",
+    }
+)
 _QUOTED_CONFIRM_PHRASES = frozenset(
     {
         *_CONFIRM_HEADS,
@@ -304,46 +345,95 @@ _STAGE_CONFIRM_PHRASES = {
     "quoted": _QUOTED_CONFIRM_PHRASES,
     "awaiting_payment": _PAYMENT_CONFIRM_PHRASES,
 }
+_STAGE_CONFIRM_STEP = {"quoted": "order", "awaiting_payment": "payment"}
 
 
-def staged_transaction_confirmation(message: str, stage: str) -> bool:
-    """Whether the turn confirms the transaction staged at ``stage`` and
-    nothing else.
-
-    The support lane's acknowledgement words count as they do beside a
-    staged refund; the stage's own phrases survive politeness padding and
-    tail particles. A quoted-stage "确认付款" is NOT matched (the staged
-    step there is the order, and payment wording is left to the planner),
-    nor is "下单" at ``awaiting_payment`` — stage-mismatched vocabulary
-    stays with the LLM lane.
-    """
-    phrases = _STAGE_CONFIRM_PHRASES.get(stage)
-    if phrases is None:
-        return False
+def _step_text(message: str) -> str:
+    """Visible, lowercased text; "" for an empty or question-marked turn."""
     text = visible_text(message).strip().lower()
-    if not text:
-        return False
-    if acknowledgement_only(text):
-        return True
-    text = text.strip(_CONFIRM_EDGES)
+    if not text or "?" in text or "？" in text:
+        return ""
+    return text
+
+
+def _strip_padding(text: str) -> str:
+    """Edges, glued politeness padding and tail particles off a head phrase
+    ("好的，我要结算一下" → "结算")."""
+    text = text.strip(_STEP_EDGES)
     changed = True
     while changed and text:
         changed = False
-        for pad in _CONFIRM_GLUED_PAD:
+        for pad in _STEP_GLUED_PAD:
             if text.startswith(pad):
-                text = text[len(pad) :].strip(_CONFIRM_EDGES)
+                text = text[len(pad) :].strip(_STEP_EDGES)
                 changed = True
                 break
-        stripped = text.rstrip(_CONFIRM_TAIL_PARTICLES + _CONFIRM_EDGES)
+        stripped = text.rstrip(_STEP_TAIL_PARTICLES + _STEP_EDGES)
         if stripped != text:
             text = stripped
             changed = True
-    return text in phrases
+    return text
+
+
+def staged_transaction_step(message: str, stage: str) -> str | None:
+    """The transaction step the turn unambiguously requests at ``stage``.
+
+    One of "checkout" (quote the cart), "order" (create the quoted order) or
+    "payment" (settle it); None when the stage has no pending act or the
+    words do not ask for it. Stage-mismatched vocabulary is None too — a
+    quoted-stage "确认付款" or a cart-stage "确认" stays with the planner.
+    """
+    text = _step_text(message)
+    if not text:
+        return None
+    bare = _strip_padding(text)
+    if stage == _CHECKOUT_STAGE:
+        return "checkout" if bare in _CHECKOUT_PHRASES else None
+    step = _STAGE_CONFIRM_STEP.get(stage)
+    if step is None:
+        return None
+    if acknowledgement_only(text) or bare in _STAGE_CONFIRM_PHRASES[stage]:
+        return step
+    return None
+
+
+def staged_transaction_confirmation(message: str, stage: str) -> bool:
+    """Whether the turn confirms the transaction staged at ``stage``."""
+    return staged_transaction_step(message, stage) in {"order", "payment"}
 
 
 def is_english(message: str) -> bool:
     # Script selection for server-authored facts only; it is not semantic NLU.
     return not any("\u4e00" <= character <= "\u9fff" for character in message)
+
+
+# The machine data channels (the same five the frontend strips in
+# chat-display.ts). COMMERCE_PROMPT forbids echoing them, and the frontend is
+# the visitor's defense; this is the record's. A planner that wrote a quote
+# of its own inside a fake <catalog_data> block produced a blank bubble AND
+# a persisted assistant message that the next turn read back as provider
+# facts — the fabricated quote was then restated as current state. Server
+# projections (describe) never pass through here: only model prose does.
+_DATA_CHANNEL_NAMES = "catalog_data|graph_data|session_memory|order_timeline|recent_orders"
+_DATA_CHANNEL_BLOCK = re.compile(
+    rf"[ \t]*<(?:{_DATA_CHANNEL_NAMES})>[\s\S]*?</(?:{_DATA_CHANNEL_NAMES})>"
+    rf"[ \t]*(?:\n|$)?"
+)
+_DATA_CHANNEL_UNCLOSED = re.compile(rf"[ \t]*<(?:{_DATA_CHANNEL_NAMES})>[\s\S]*$")
+
+
+def without_data_channels(prose: str) -> str:
+    """Model prose with the machine data channels removed.
+
+    Paired blocks go first, then a trailing unclosed one; the blank runs the
+    removals leave behind collapse. Mirrors the frontend's stripDataChannels
+    so what the record holds is what the visitor was shown.
+    """
+    if not prose:
+        return prose
+    out = _DATA_CHANNEL_BLOCK.sub("", prose)
+    out = _DATA_CHANNEL_UNCLOSED.sub("", out)
+    return re.sub(r"\n{3,}", "\n\n", out).strip()
 
 
 def _has_empty_catalog(view: CommerceView | None) -> bool:
@@ -567,11 +657,11 @@ class CommerceConversation:
         own question. The pending check is best-effort: an unavailable
         reader leaves routing exactly as before.
 
-        A staged transaction confirmation is the mirror precedence on the
-        shopping side: with a quote (or unpaid order) waiting, the words
-        that explicitly confirm it are shopping by definition — the router
-        LLM is not consulted, so a bare "确认" can never wobble to the
-        support lane.
+        A staged transaction act is the mirror precedence on the shopping
+        side: with a cart, a quote or an unpaid order waiting, the words
+        that explicitly ask for the next step ("结算", "确认") are shopping
+        by definition — the router LLM is not consulted, so a bare "确认"
+        can never wobble to the support lane.
         """
         if support_task_pending is not None:
             try:
@@ -588,16 +678,15 @@ class CommerceConversation:
                 route="support", confidence=1.0, reason="commerce disabled"
             )
         purchase = await current_purchase(self.purchases, owner)
-        if (
-            purchase is not None
-            and purchase.stage in _STAGED_CONFIRM_STAGES
-            and staged_transaction_confirmation(message, purchase.stage)
-        ):
-            return CommerceRouteDecision(
-                route="shopping",
-                confidence=1.0,
-                reason="staged transaction confirmation",
-            )
+        if purchase is not None:
+            step = staged_transaction_step(message, purchase.stage)
+            if step is not None:
+                return CommerceRouteDecision(
+                    route="shopping",
+                    confidence=1.0,
+                    reason="staged transaction "
+                    + ("checkout" if step == "checkout" else "confirmation"),
+                )
         context = {
             "message": message,
             "current_purchase": None
@@ -1099,34 +1188,44 @@ class CommerceConversation:
             )
             await db.commit()
 
-    async def _staged_confirmation_step(
+    async def _staged_transaction_step(
         self,
         owner: int,
         message: str,
         current: CommerceView | None,
         on_trace: TraceObserver | None,
     ) -> tuple[CommerceView, str] | None:
-        """Execute the staged order/payment confirmation without the planner.
+        """Execute the transaction step the turn asks for, without the planner.
 
-        The quoted/unpaid stages wait on exactly one explicit yes; when the
-        visitor's turn IS that yes (``staged_transaction_confirmation``), the
-        service call fires directly — the reply is the provider facts
-        projection with its next-step guidance, and a hallucinated tool
-        choice cannot un-confirm the result. Any service refusal (an expired
-        quote, a content change, a version conflict) returns None so the
-        turn takes the planner path unchanged, which surfaces the provider's
-        own state.
+        The cart, quoted and unpaid stages each wait on one explicit act
+        (``staged_transaction_step``); when the visitor's turn IS that act,
+        the service call fires directly — the reply is the provider facts
+        projection with its next-step guidance, and the planner can neither
+        skip the call (the fabricated quote) nor pick a wrong one (the
+        status read). The version handed over is the live one. Any service
+        refusal (an empty cart, an expired quote, a content change, a
+        version conflict) returns None so the turn takes the planner path
+        unchanged, which surfaces the provider's own state.
         """
-        if current is None or current.stage not in _STAGED_CONFIRM_STAGES:
+        if current is None:
             return None
-        if not staged_transaction_confirmation(message, current.stage):
+        step = staged_transaction_step(message, current.stage)
+        if step is None:
             return None
+        trace_stage = "cs.checkout" if step == "checkout" else "cs.confirm"
         if on_trace is not None:
             on_trace(
-                TraceEvent(stage="cs.confirm", status="start", detail={"stage": current.stage})
+                TraceEvent(
+                    stage=trace_stage, status="start", detail={"step": step, "stage": current.stage}
+                )
             )
         try:
-            if current.stage == "quoted":
+            if step == "checkout":
+                view = await self.purchases.prepare_checkout(
+                    owner, current.purchase_id, current.version
+                )
+                tool = "commerce_prepare_checkout"
+            elif step == "order":
                 view = await self.purchases.commit_checkout(
                     owner, current.purchase_id, current.version
                 )
@@ -1138,13 +1237,14 @@ class CommerceConversation:
             if on_trace is not None:
                 on_trace(
                     TraceEvent(
-                        stage="cs.confirm",
+                        stage=trace_stage,
                         status="error",
                         detail={"error_type": type(exc).__name__},
                     )
                 )
             logger.warning(
-                "Staged confirmation fell back to the planner after %s: %s",
+                "Staged transaction step %s fell back to the planner after %s: %s",
+                step,
                 type(exc).__name__,
                 exc,
             )
@@ -1152,7 +1252,7 @@ class CommerceConversation:
         if on_trace is not None:
             on_trace(
                 TraceEvent(
-                    stage="cs.confirm",
+                    stage=trace_stage,
                     status="end",
                     detail={"tool": tool, "stage": view.stage},
                 )
@@ -1176,11 +1276,12 @@ class CommerceConversation:
             current = await self.contextual_view(
                 session_id, await current_purchase(self.purchases, owner)
             )
-            # A staged order/payment confirmation runs server-side: the
-            # words were matched against the same tables in route(), and the
-            # step executes with zero planner calls. Anything ambiguous
-            # returns None here and takes the planner path unchanged.
-            intercepted = await self._staged_confirmation_step(owner, message, current, on_trace)
+            # A staged transaction act (quote / order / payment) runs
+            # server-side: the words were matched by the same tables in
+            # route(), and the step executes with zero planner calls.
+            # Anything ambiguous returns None here and takes the planner
+            # path unchanged.
+            intercepted = await self._staged_transaction_step(owner, message, current, on_trace)
             # Trusted guest identity: watch/preference features resolve the
             # visitor from the authenticated owner, never from model input.
             visitor_id = await self.price_watches.visitor_id_for(owner)
@@ -1269,7 +1370,9 @@ class CommerceConversation:
                 transactional = view is not None and view.stage != "shopping"
                 if result.tool_trace and not empty_catalog and (refreshed_catalog or transactional):
                     facts = describe(view, english=is_english(message)) if view else ""
-                    advice = strip_reasoning(result.response).strip()
+                    # Model prose only: a planner that echoes (or invents) a
+                    # data channel must not have it on record as provider data.
+                    advice = without_data_channels(strip_reasoning(result.response).strip())
                     # Catalog browsing is recommendation prose over typed facts:
                     # keep the model's semantic bundle advice, then publish the
                     # authoritative provider projection it must stay accountable to.
@@ -1284,7 +1387,9 @@ class CommerceConversation:
                         content = f"{label}{advice}\n\n{facts}"
                     else:
                         # Tool results are authoritative; model prose cannot replace them.
-                        content = facts or strip_reasoning(result.response).strip()
+                        content = facts or without_data_channels(
+                            strip_reasoning(result.response).strip()
+                        )
                 else:
                     # A no-result search is an empty fact, not a useful answer: keep
                     # the model's follow-up clarification while never adding catalog facts.
@@ -1296,7 +1401,7 @@ class CommerceConversation:
                         else ""
                     )
                     content = prefix + (
-                        strip_reasoning(result.response).strip()
+                        without_data_channels(strip_reasoning(result.response).strip())
                         or (
                             "This demo reads a separate virtual storefront API. "
                             "Tell me the product, preferences and quantity."
@@ -1322,13 +1427,14 @@ class CommerceConversation:
                 outcome = result.outcome
                 planner_mode = planner.mode
             else:
-                view, confirm_tool = intercepted
-                # The provider projection IS the reply: order id, amount and
-                # the next-step guidance come from describe(), never model prose.
+                view, server_tool = intercepted
+                # The provider projection IS the reply: quote, order id,
+                # amount and the next-step guidance come from describe(),
+                # never model prose.
                 content = describe(view, english=is_english(message))
-                tool_trace = [{"tool": confirm_tool, "ok": True, "server_side": True}]
-                outcome = "server_confirmation"
-                planner_mode = "server_confirmation"
+                tool_trace = [{"tool": server_tool, "ok": True, "server_side": True}]
+                outcome = "server_step"
+                planner_mode = "server_step"
             persist_started = perf_counter()
             if on_trace is not None:
                 on_trace(TraceEvent(stage="cs.persistence", status="start"))
