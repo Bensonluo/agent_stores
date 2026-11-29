@@ -44,7 +44,16 @@ def _threshold(value: str) -> float:
 
 
 async def main() -> int:
-    parser = argparse.ArgumentParser(description="Run the conversation farm (scripted replay)")
+    parser = argparse.ArgumentParser(description="Run the conversation farm")
+    parser.add_argument(
+        "--mode",
+        choices=("scripted", "live"),
+        default="scripted",
+        help=(
+            "scripted (default): fixed user lines, keyless, zero LLM calls; "
+            "live: LLM user simulator against a live agent — costs tokens"
+        ),
+    )
     parser.add_argument(
         "--limit",
         type=int,
@@ -61,6 +70,26 @@ async def main() -> int:
         help="minimum pass rate to pass; omit for report-only",
     )
     parser.add_argument("--json", type=str, default=None, help="dump the report as JSON")
+    # Live-mode cost ceilings. Defaults are deliberately small: live mode
+    # is a sampling instrument, not a regression gate.
+    parser.add_argument(
+        "--max-turns",
+        type=int,
+        default=8,
+        help="live: maximum user turns per scenario (default 8)",
+    )
+    parser.add_argument(
+        "--token-budget",
+        type=int,
+        default=20_000,
+        help="live: per-scenario token budget; the scenario stops when exceeded (default 20000)",
+    )
+    parser.add_argument(
+        "--total-token-budget",
+        type=int,
+        default=100_000,
+        help="live: whole-run token budget; the run stops when exceeded (default 100000)",
+    )
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.WARNING)
@@ -80,13 +109,37 @@ async def main() -> int:
         return 2
 
     try:
-        report = await run_farm(scenarios)
+        if args.mode == "live":
+            from app.services.evaluation.conversation_farm_live import (
+                LiveUserSimulator,
+                format_live_report,
+                run_live_farm,
+            )
+            from app.services.llm.factory import LLMFactory
+
+            # Both sides are real in live mode: the agent under test and
+            # the customer it talks to. A live user against a scripted
+            # stub yields nothing worth reading.
+            agent_llm = LLMFactory.create_from_settings()
+            light_llm = LLMFactory.create_light_from_settings(agent_llm)
+            report = await run_live_farm(
+                scenarios,
+                LiveUserSimulator(light_llm),
+                agent_llm,
+                max_turns=args.max_turns,
+                token_budget_per_scenario=args.token_budget,
+                total_token_budget=args.total_token_budget,
+            )
+            renderer = format_live_report
+        else:
+            report = await run_farm(scenarios)
+            renderer = format_farm_report
         if args.json:
             Path(args.json).write_text(
                 json.dumps(report, indent=2, ensure_ascii=False, allow_nan=False),
                 encoding="utf-8",
             )
-        print(format_farm_report(report))
+        print(renderer(report))
     except Exception:
         # Never echo exception strings: downstream failures may carry credentials.
         logger.exception("Conversation farm run failed")

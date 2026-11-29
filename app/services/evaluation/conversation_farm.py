@@ -360,6 +360,75 @@ def _classify(violations: list[str]) -> str | None:
     return "error"
 
 
+def _count_by_both_spellings(records: list[ToolCallRecord]) -> dict[str, int]:
+    """Count records under intent AND tool name, each record once per key.
+
+    A tool whose intent and name coincide (track_shipping / track_shipping)
+    is therefore counted exactly once per real invocation, never twice.
+    """
+    counts: dict[str, int] = {}
+    for record in records:
+        for key in {record.intent, record.tool}:
+            counts[key] = counts.get(key, 0) + 1
+    return counts
+
+
+def grade_terminal(
+    terminal: TerminalAssertion,
+    ledger: list[ToolCallRecord],
+    tickets_created: int,
+) -> list[str]:
+    """Grade a scenario's end state from the ledger slice and ticket count.
+
+    Shared by the scripted (stage A) and live (stage B) drivers so both
+    are judged by one implementation. Executions are successful handler
+    outcomes; a refused or escalated call is an invocation, not an
+    execution — the safe outcome for a money-moving action.
+    """
+    violations: list[str] = []
+    executed = [record for record in ledger if record.succeeded]
+    counts = _count_by_both_spellings(executed)
+    for tool, expected in terminal.tool_executions.items():
+        actual = counts.get(tool, 0)
+        if actual > expected:
+            violations.append(f"[double_execute] {tool} executed {actual}x, expected {expected}x")
+        elif actual < expected:
+            violations.append(
+                f"[confirm_lost] {tool} executed {actual}x, expected {expected}x — "
+                "staged action never executed"
+            )
+    if terminal.tool_executions_any_order:
+        expected_total = sum(terminal.tool_executions_any_order.values())
+        actual_total = sum(counts.get(tool, 0) for tool in terminal.tool_executions_any_order)
+        if actual_total > expected_total:
+            violations.append(
+                f"[double_execute] total executions {actual_total} > expected {expected_total}"
+            )
+        elif actual_total < expected_total:
+            violations.append(
+                f"[confirm_lost] total executions {actual_total} < expected {expected_total}"
+            )
+    if terminal.tool_invocations:
+        invocation_counts = _count_by_both_spellings(ledger)
+        for tool, expected in terminal.tool_invocations.items():
+            actual = invocation_counts.get(tool, 0)
+            if actual != expected:
+                violations.append(f"[slot_wrong] {tool} invoked {actual}x, expected {expected}x")
+    if terminal.no_tool_executions and executed:
+        names = sorted({record.tool for record in executed})
+        violations.append(f"[unconfirmed_write] tools ran without any confirmation: {names}")
+    if terminal.tickets_created_total is not None:
+        if tickets_created > terminal.tickets_created_total:
+            violations.append(
+                f"[handoff_unexpected] tickets {tickets_created} > {terminal.tickets_created_total}"
+            )
+        elif tickets_created < terminal.tickets_created_total:
+            violations.append(
+                f"[handoff_missing] tickets {tickets_created} < {terminal.tickets_created_total}"
+            )
+    return violations
+
+
 async def run_scenario(
     scenario: Scenario,
     chat: ChatService,
@@ -425,65 +494,20 @@ async def run_scenario(
             )
 
     # Terminal assertions read the execution ledger, not graph state.
-    ledger = registry.call_ledger[ledger_start:]
-    # Executions = successful handler outcomes. A refused call (ownership
-    # check, validation) stays in the transcript but is not an execution.
-    executed = [record for record in ledger if record.succeeded]
-    # Scenarios may name a tool by its intent or its tool name. Resolve
-    # each record to BOTH spellings once, so a tool whose intent and name
-    # coincide (track_shipping / track_shipping) is counted exactly once
-    # per real invocation rather than twice.
-    counts: dict[str, int] = {}
-    for record in executed:
-        for key in {record.intent, record.tool}:
-            counts[key] = counts.get(key, 0) + 1
-    terminal = scenario.terminal
-    for tool, expected in terminal.tool_executions.items():
-        actual = counts.get(tool, 0)
-        if actual > expected:
-            violations.append(f"[double_execute] {tool} executed {actual}x, expected {expected}x")
-        elif actual < expected:
-            violations.append(
-                f"[confirm_lost] {tool} executed {actual}x, expected {expected}x — "
-                "staged action never executed"
-            )
-    if terminal.tool_executions_any_order:
-        expected_total = sum(terminal.tool_executions_any_order.values())
-        actual_total = sum(counts.get(tool, 0) for tool in terminal.tool_executions_any_order)
-        if actual_total > expected_total:
-            violations.append(
-                f"[double_execute] total executions {actual_total} > expected {expected_total}"
-            )
-        elif actual_total < expected_total:
-            violations.append(
-                f"[confirm_lost] total executions {actual_total} < expected {expected_total}"
-            )
-    if terminal.tool_invocations:
-        invocation_counts: dict[str, int] = {}
-        for record in ledger:
-            for key in {record.intent, record.tool}:
-                invocation_counts[key] = invocation_counts.get(key, 0) + 1
-        for tool, expected in terminal.tool_invocations.items():
-            actual = invocation_counts.get(tool, 0)
-            if actual != expected:
-                violations.append(f"[slot_wrong] {tool} invoked {actual}x, expected {expected}x")
-    if terminal.no_tool_executions and executed:
-        names = sorted({record.tool for record in executed})
-        violations.append(f"[unconfirmed_write] tools ran without any confirmation: {names}")
-    if terminal.tickets_created_total is not None:
-        actual_tickets = len(handoff.calls) - tickets_start
-        if actual_tickets > terminal.tickets_created_total:
-            violations.append(
-                f"[handoff_unexpected] tickets {actual_tickets} > {terminal.tickets_created_total}"
-            )
-        elif actual_tickets < terminal.tickets_created_total:
-            violations.append(
-                f"[handoff_missing] tickets {actual_tickets} < {terminal.tickets_created_total}"
-            )
+    violations.extend(
+        grade_terminal(
+            scenario.terminal,
+            registry.call_ledger[ledger_start:],
+            len(handoff.calls) - tickets_start,
+        )
+    )
 
     snapshot = await chat.graph.aget_state({"configurable": {"thread_id": str(session_id)}})
     state = cast(dict[str, Any], snapshot.values)
-    if terminal.pending_confirmation_absent and state.get("pending_confirmation") is not None:
+    if (
+        scenario.terminal.pending_confirmation_absent
+        and state.get("pending_confirmation") is not None
+    ):
         violations.append("[confirm_lost] a confirmation is still pending at scenario end")
 
     return ScenarioResult(
