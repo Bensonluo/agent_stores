@@ -17,6 +17,7 @@ from app.repositories.message_repository import MessageRepository
 from app.repositories.session_repository import SessionRepository
 from app.services.chat.chat_service import ChatService
 from app.services.chat.user_facts_cache import cached_user_facts_provider
+from app.services.dialogue.variants import Variant, VariantRegistry
 from app.services.intent import IntentFactory
 from app.services.intent.base import IntentDetector
 from app.services.llm.base import LLMServiceBase
@@ -409,10 +410,27 @@ class ChatServiceFactory:
                     epoch_provider=get_kb_epoch,
                     settings=settings,
                 )
+            # Prompt-variant A/B registry. The default variant is the
+            # persona this deployment already uses (the CHAT_SYSTEM_PROMPT
+            # override, else the built-in one), so an empty or broken
+            # registry file leaves generation exactly as before.
+            variant_registry: VariantRegistry | None = None
+            if settings.PROMPT_VARIANTS_FILE:
+                from app.services.llm.prompt_templates import PromptTemplates
+
+                variant_registry = VariantRegistry.from_file(
+                    settings.PROMPT_VARIANTS_FILE,
+                    Variant(
+                        id="base",
+                        system_prompt=settings.CHAT_SYSTEM_PROMPT
+                        or PromptTemplates.get_cs_system_prompt("zh"),
+                    ),
+                )
             graph = build_dialogue_graph(
                 intent_detector=intent_detector,
                 history_provider=history_provider,
                 system_prompt=settings.CHAT_SYSTEM_PROMPT or None,
+                variant_registry=variant_registry,
                 user_facts_provider=user_facts_provider,
                 slot_filler=slot_filler,
                 tool_registry=tool_registry,

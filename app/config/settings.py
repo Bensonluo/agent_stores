@@ -82,6 +82,15 @@ class Settings(BaseSettings):
         default="",
         description="Override persona system prompt for chat generators (empty = built-in CS persona)",
     )
+    # Prompt-variant A/B + shadow. Empty path = single built-in persona,
+    # today's behaviour. With a file, the persona for a turn is chosen by
+    # a stable hash of the session (same session, same variant, every
+    # turn); shadow variants run as a side call that is counted, never
+    # served. See docs for the JSON shape.
+    PROMPT_VARIANTS_FILE: str = Field(
+        default="",
+        description="Path to the prompt-variant registry JSON; empty = no experiments",
+    )
     CHAT_LLM_CALL_BUDGET: int = Field(
         default=30,
         description="Hard cap on LLM calls per chat request (0 disables). "

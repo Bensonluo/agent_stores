@@ -154,6 +154,14 @@ from app.services.dialogue.multi_intent import (
 from app.services.dialogue.query_rewriter import condense_for_retrieval
 from app.services.dialogue.state import DialogueState
 from app.services.dialogue.tools import valid_order_id_token
+from app.services.dialogue.variants import (
+    ShadowLog,
+    ShadowRecord,
+    Variant,
+    VariantRegistry,
+    record_shadow_run,
+    record_variant_turn,
+)
 from app.services.facts.metrics import CLAIM_CHECKS, CLAIM_VIOLATIONS
 from app.services.guardrails.base import GuardrailService
 from app.services.guardrails.stream_redactor import PIIStreamRedactor
@@ -405,6 +413,12 @@ class NodeFactory:
         # repeated identical (query, filters) pairs replay their doc
         # set without re-running the Qdrant+BM25 legs.
         retrieval_cache: RetrievalCacheService | None = None,
+        # Prompt-variant A/B registry: when provided, the persona for a
+        # turn is chosen by a stable hash of the session (same session,
+        # same variant, every turn) and shadow variants run as a side
+        # call that is only counted, never served. None keeps the single
+        # built-in persona.
+        variant_registry: VariantRegistry | None = None,
     ) -> None:
         self._intent_detector = intent_detector
         self._history_provider = history_provider
@@ -413,6 +427,8 @@ class NodeFactory:
         # memo; interleaved turns just refetch on a key miss).
         self._turn_history_memo: tuple[tuple[int, str], list[Any]] | None = None
         self._system_prompt = system_prompt
+        self._variant_registry = variant_registry
+        self._shadow_log = ShadowLog()
         self._user_facts_provider = user_facts_provider
         self._slot_filler = slot_filler
         self._tool_registry = tool_registry
@@ -3515,6 +3531,22 @@ class NodeFactory:
         persona = (
             persona_override or self._system_prompt or PromptTemplates.get_cs_system_prompt(lang)
         )
+        # Variant assignment (A/B): a lane-specific persona_override is not
+        # an experiment surface, so only the default persona is split.
+        shadow_variant: Variant | None = None
+        if self._variant_registry is not None and persona_override is None:
+            assignment = self._variant_registry.resolve(int((state or {}).get("session_id", 0)))
+            persona = assignment.serving.system_prompt
+            shadow_variant = assignment.shadow
+            record_variant_turn(assignment.serving_id)
+            if assignment.serving_id != self._variant_registry.default.id and config is not None:
+                # An experiment's answer is personal to its arm: it must
+                # never be stored in a cross-session cache, or arm B would
+                # be served arm A's cached reply.
+                configurable = config.get("configurable")
+                if isinstance(configurable, dict):
+                    configurable["shared_cache_blocked"] = True
+                    configurable["prompt_variant"] = assignment.serving_id
         facts = await self._recall_user_facts(state)
         if facts:
             persona = f"{persona}\n\n已知用户信息（跨会话，仅供个性化参考）：{'；'.join(facts)}"
@@ -3658,6 +3690,7 @@ class NodeFactory:
                 # for that replacement response.
                 if "".join(emitted) != "".join(chunks) + rf_tail:
                     configurable["generation_evidence_replaced"] = True
+            self._schedule_shadow(shadow_variant, messages, state)
             return "".join(emitted)
 
         try:
@@ -3665,6 +3698,7 @@ class NodeFactory:
             from app.services.llm.reasoning_filter import strip_reasoning
 
             text = strip_reasoning(response.content)
+            self._schedule_shadow(shadow_variant, messages, state)
             if tool_result_guard is not None:
                 # Non-stream twin of the ToolIdStreamGate: identifiers
                 # may only be quoted as the tool result states them.
@@ -3675,6 +3709,46 @@ class NodeFactory:
         except Exception:
             logger.exception("LLM generation failed")
             return GENERATION_FAILED[_turn_lang(state, user_content)]
+
+    def _schedule_shadow(
+        self, shadow: Variant | None, messages: list[LLMMessage], state: DialogueState | None
+    ) -> None:
+        """Run a shadow variant's generation as a side call, counts only.
+
+        Fire-and-forget on purpose: the user's reply is already settled,
+        so the shadow call can neither delay nor alter it. Its output is
+        never returned, cached or persisted — only its length lands in the
+        in-memory ring (sizes, not text: a shadow reply may hold customer
+        data). Any failure is swallowed; a shadow must never surface.
+        """
+        if shadow is None or self._llm_service is None:
+            return
+        # Runtime import: LLMMessage is only a TYPE_CHECKING name at module
+        # scope (the same local-import convention _call_llm uses).
+        from app.services.llm.base import LLMMessage
+
+        shadow_messages = [
+            LLMMessage(role="system", content=shadow.system_prompt),
+            *messages[1:],
+        ]
+        prompt_chars = sum(len(str(message.content)) for message in shadow_messages)
+        session_id = int((state or {}).get("session_id", 0))
+        llm = self._llm_service
+
+        async def _run() -> None:
+            try:
+                response = await llm.generate(shadow_messages)
+                self._shadow_log.add(
+                    ShadowRecord(shadow.id, session_id, prompt_chars, len(response.content))
+                )
+                record_shadow_run(shadow.id)
+            except Exception:  # noqa: BLE001 - shadow must never surface
+                logger.debug("Shadow variant %s generation failed", shadow.id, exc_info=True)
+
+        try:
+            asyncio.get_running_loop().create_task(_run())
+        except RuntimeError:  # no running loop (sync caller): skip, never raise
+            return
 
 
 # ── Module-level helpers ─────────────────────────────────────────────────────

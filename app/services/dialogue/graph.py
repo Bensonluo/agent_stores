@@ -25,6 +25,7 @@ if TYPE_CHECKING:
     from app.services.chat.answer_cache import AnswerCacheService
     from app.services.chat.semantic_cache import SemanticCacheService
     from app.services.dialogue.tools import ToolRegistry
+    from app.services.dialogue.variants import VariantRegistry
     from app.services.faq.store import FAQService
     from app.services.graph.retrieval.graph_retrieval_service import (
         GraphRetrievalService,
@@ -59,6 +60,7 @@ def build_dialogue_graph(
     answer_cache: AnswerCacheService | None = None,
     semantic_cache: SemanticCacheService | None = None,
     retrieval_cache: RetrievalCacheService | None = None,
+    variant_registry: VariantRegistry | None = None,
 ) -> CompiledStateGraph[Any]:
     """Build and compile the dialogue StateGraph.
 
@@ -114,6 +116,7 @@ def build_dialogue_graph(
         answer_cache=answer_cache,
         semantic_cache=semantic_cache,
         retrieval_cache=retrieval_cache,
+        variant_registry=variant_registry,
     )
 
     graph = StateGraph(DialogueState)
