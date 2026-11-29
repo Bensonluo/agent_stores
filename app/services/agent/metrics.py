@@ -48,6 +48,17 @@ def record_tool_selection(result: str) -> None:
     TOOL_SELECTION_EVENTS.labels(result=result).inc()
 
 
+# Tool result contract (T3): a mismatch rate pinned at zero with contracts
+# declared means nothing upstream drifted; a rising one means a handler
+# or its upstream system changed shape and is now serving refuse-copies.
+TOOL_RESULT_VALIDATION = Counter(
+    "tool_result_validation_total",
+    "Tool result contract checks by outcome",
+    labelnames=["outcome"],
+    registry=REGISTRY,
+)
+
+
 # Terminal outcome labels — renaming breaks dashboards and queries.
 OUTCOME_ANSWERED = "answered"
 OUTCOME_STAGED = "staged"

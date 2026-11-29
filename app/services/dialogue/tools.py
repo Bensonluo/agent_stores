@@ -18,6 +18,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from pydantic import BaseModel, ValidationError
+
 if TYPE_CHECKING:
     from app.services.dialogue.action_ledger import ActionLedger
 
@@ -73,6 +75,12 @@ class ToolDefinition:
     # schema-bearing and dangerous can be kept out of the prompt without
     # removing its schema.
     agent_visible: bool = True
+    # Result contract (T3): when set, every handler outcome is validated
+    # against this model before it can be served or persisted. A mismatch
+    # is refused as tool_schema_mismatch — an unvalidated half-response
+    # must never reach the model as fact. Optional: existing tools keep
+    # today's behaviour until they declare a contract.
+    result_model: type[BaseModel] | None = None
 
     def __post_init__(self) -> None:
         if not self.risk_tier:
@@ -95,6 +103,48 @@ class ToolResult:
     execution_status: str | None = None
     action_id: str | None = None
     replayed: bool = False
+
+
+SCHEMA_MISMATCH_STATUS = "tool_schema_mismatch"
+
+
+def _enforce_result_contract(tool: ToolDefinition, result: ToolResult) -> ToolResult:
+    """Validate a handler outcome against the tool's declared result model.
+
+    Three outcomes: no contract → pass-through unchanged; contract holds →
+    pass-through with an ``ok`` count; mismatch → the result is refused
+    (success=False, empty data, ``tool_schema_mismatch``) so an upstream
+    shape drift serves a fixed refusal instead of half-truths the model
+    would read as fact. Optional fields stay optional — only required
+    fields and types are strict.
+    """
+    from app.services.agent.metrics import TOOL_RESULT_VALIDATION
+
+    model = getattr(tool, "result_model", None)
+    if model is None:
+        return result
+    if not result.success:
+        # A failed call already carries its own honest refusal; the
+        # contract governs successful payloads.
+        TOOL_RESULT_VALIDATION.labels(outcome="skipped_failed").inc()
+        return result
+    try:
+        model.model_validate(result.data)
+    except ValidationError as exc:
+        TOOL_RESULT_VALIDATION.labels(outcome="mismatch").inc()
+        logger.warning(
+            "Tool result contract mismatch for %s: %s",
+            tool.name,
+            exc.errors()[0].get("type", "validation_error") if exc.errors() else "invalid",
+        )
+        return ToolResult(
+            success=False,
+            data={},
+            message=f"{tool.name} returned an unexpected response shape; please retry",
+            execution_status=SCHEMA_MISMATCH_STATUS,
+        )
+    TOOL_RESULT_VALIDATION.labels(outcome="ok").inc()
+    return result
 
 
 class ToolRegistry:
@@ -270,6 +320,11 @@ class ToolRegistry:
                     or not isinstance(result.message, str)
                 ):
                     raise ValueError("Invalid tool result")
+                # Contract check rides the ledger path too: a mismatch raises
+                # inside invoke(), which the ledger treats as an unsettled
+                # execution (blocked, never replayed) — the correct outcome
+                # for a result whose shape the contract refuses.
+                _enforce_result_contract(tool, result)
                 return {"success": result.success, "data": result.data, "message": result.message}
 
             outcome = (
@@ -330,9 +385,9 @@ class ToolRegistry:
             result = tool.handler(call_args)
             if inspect.isawaitable(result):
                 result = await result
-            if isinstance(result, ToolResult):
-                return result
-            return ToolResult(success=True, data=result, message="OK")
+            if not isinstance(result, ToolResult):
+                result = ToolResult(success=True, data=result, message="OK")
+            return _enforce_result_contract(tool, result)
         except Exception as e:
             return ToolResult(success=False, data={}, message=str(e))
 
