@@ -293,8 +293,26 @@ class PurchaseService:
             return operation
 
     async def _mark(
-        self, owner: int, operation: PurchaseOperation, *, failed: bool, error: str
+        self,
+        owner: int,
+        operation: PurchaseOperation,
+        *,
+        failed: bool,
+        error: str,
+        stage: str | None = None,
     ) -> None:
+        """Settle an operation that did not complete.
+
+        ``failed=False`` keeps it pending (stage "unknown", the operation
+        stays active). ``failed=True`` releases it. ``stage`` overrides
+        where a released operation lands; by default a released operation
+        lands on "failed" — it was building something (a cart, an order, a
+        payment) — EXCEPT a refund, which lands back on "paid": its order
+        and payment are real and only the refund attempt did not happen, so
+        the visitor may ask for the refund again.
+        """
+        if failed and stage is None:
+            stage = "paid" if operation.kind == "refund" else "failed"
         async with self.sessions() as db, db.begin():
             row = await db.get(PurchaseSession, operation.purchase_id)
             if row is None or row.owner_user_id != owner or row.active_operation_id != operation.id:
@@ -314,7 +332,7 @@ class PurchaseService:
                     PurchaseSession.active_operation_id == operation.id,
                 )
                 .values(
-                    stage="failed" if failed else "unknown",
+                    stage=(stage or "failed") if failed else "unknown",
                     active_operation_id=None if failed else operation.id,
                     version=PurchaseSession.version + 1,
                     error=error,
@@ -826,22 +844,29 @@ class PurchaseService:
     ) -> CommerceView:
         """Refund the paid order of one purchase; exactly-once like every op.
 
-        Mirrors ``mock_pay``: an existing refund operation replays the
-        durable state instead of dispatching again, a version mismatch is a
+        Mirrors ``mock_pay``: a live refund operation replays the durable
+        state instead of dispatching again, a version mismatch is a
         conflict, and only a ``paid`` purchase with no active operation may
-        reserve the refund. The provider replays the same receipt across
-        request keys, so a repeated confirmation cannot refund twice.
+        reserve the refund. The provider keys one refund per order, so a
+        repeated confirmation cannot refund twice.
+
+        A refund operation that was RELEASED as failed — the provider's
+        verdict that it never committed, or that it did not succeed — is
+        not "live": the order is still paid and the visitor may ask again.
+        Each attempt reserves its own operation row (the purchase's version
+        number, like every other kind), so a retry never collides with the
+        released one; exactly-once rests on the provider's per-order key.
         """
         row = await self._load(owner_user_id, purchase_id)
         async with self.sessions() as db:
-            existing = await db.scalar(
+            live = await db.scalar(
                 select(PurchaseOperation).where(
                     PurchaseOperation.purchase_id == row.id,
                     PurchaseOperation.kind == "refund",
-                    PurchaseOperation.generation == row.generation,
+                    PurchaseOperation.status != "failed",
                 )
             )
-        if existing is not None:
+        if live is not None:
             return await self.status(owner_user_id, purchase_id)
         self._version(row, expected_version)
         if row.active_operation_id is not None or row.stage != "paid":
@@ -849,12 +874,7 @@ class PurchaseService:
         if row.order_id is None or row.payment_id is None:
             raise ConflictError("当前订单缺少可退款的支付记录")
         operation = await self._reserve(
-            owner_user_id,
-            row.id,
-            row.version,
-            "refund",
-            {"order_id": row.order_id},
-            generation=row.generation,
+            owner_user_id, row.id, row.version, "refund", {"order_id": row.order_id}
         )
         await self._dispatch(owner_user_id, operation)
         return await self._view(await self._load(owner_user_id, row.id))
@@ -867,12 +887,36 @@ class PurchaseService:
             if operation is not None:
                 try:
                     receipt = await self.port.lookup_operation(owner, operation.id)
+                    # A lookup that raises, a port that answers None, or a
+                    # receipt that says "unknown" is NOT a verdict: the work
+                    # may still be in flight (pinned by
+                    # test_unknown_without_provider_receipt_…). Only the
+                    # provider's own word releases an operation.
                     data = receipt.get("data") if receipt is not None else None
-                    if receipt is not None and receipt.get("status") == "completed":
+                    verdict = receipt.get("status") if receipt is not None else None
+                    if verdict == "completed":
                         if not isinstance(data, dict):
                             logger.error("Invalid provider receipt for operation %s", operation.id)
                         else:
                             await self._finish(owner, operation, data)
+                    elif verdict in {"failed", "not_found"}:
+                        # "failed": it ran and did not succeed. "not_found":
+                        # the provider guarantees the key never committed
+                        # under it (its work and receipt commit together) —
+                        # the live case, a refund that queued past the client
+                        # timeout and left the order paid with the purchase
+                        # stuck on "unknown" for good. Released either way;
+                        # _mark lands a refund back onto its paid order.
+                        await self._mark(
+                            owner,
+                            operation,
+                            failed=True,
+                            error=(
+                                "原模拟操作未执行，可重新发起"
+                                if verdict == "not_found"
+                                else "原模拟操作未成功，可重新发起"
+                            ),
+                        )
                 except Exception:
                     # The original operation stays pending; never dispatch anew.
                     logger.warning(

@@ -220,3 +220,88 @@ async def test_external_unknown_order_reconciles_from_provider_receipt(
 
     counts = await _operation_counts(maker)
     assert counts == {"update_cart": 1, "quote": 1, "order": 1}
+
+
+async def test_external_timed_out_refund_that_never_committed_is_released(
+    tmp_path: Any,
+    maker: async_sessionmaker[AsyncSession],
+    domain: None,
+) -> None:
+    """The live case, end to end over HTTP: the refund request died before
+    the provider committed it, so the purchase sat on "unknown" with the
+    order still paid. The provider's lookup now answers "not_found" — a
+    verdict, not a bare null — and ONE status read releases the refund back
+    onto "paid"; asking again then refunds exactly once."""
+    provider = create_app(
+        CommerceProviderSettings(
+            host="unused",
+            port=1,
+            database_path=str(tmp_path / "provider-not-found.sqlite3"),
+            auth_token="recovery-token",
+            quote_ttl_seconds=300,
+            faults_enabled=False,
+        )
+    )
+
+    class RefundTimesOut(httpx.AsyncBaseTransport):
+        """The refund POST dies before reaching the provider — a client-side
+        timeout — while ``drop_refunds`` is set; everything else passes."""
+
+        def __init__(self, inner: httpx.ASGITransport) -> None:
+            self._inner = inner
+            self.drop_refunds = True
+
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            if (
+                self.drop_refunds
+                and request.method == "POST"
+                and request.url.path.endswith("/refund")
+            ):
+                raise httpx.ReadTimeout("refund request timed out", request=request)
+            return await self._inner.handle_async_request(request)
+
+    transport = RefundTimesOut(httpx.ASGITransport(app=provider))
+    async with (
+        provider.router.lifespan_context(provider),
+        httpx.AsyncClient(
+            transport=transport, base_url="http://commerce-provider.internal"
+        ) as client,
+    ):
+        port = ExternalCommercePort(
+            "http://commerce-provider.internal",
+            token="recovery-token",
+            timeout_seconds=5,
+            client=client,
+        )
+        service = PurchaseService(maker, port)
+        started = await service.start(41)
+        catalog = _catalog(await service.search(41, started.purchase_id, "显示器", page_size=1))
+        cart_view = await service.update_cart_lines(
+            41,
+            started.purchase_id,
+            [CartLineSelection(sku_id=catalog.items[0].sku_id, quantity=1)],
+            started.version,
+        )
+        quote_view = await service.prepare_checkout(41, started.purchase_id, cart_view.version)
+        ordered = await service.commit_checkout(41, started.purchase_id, quote_view.version)
+        paid = await service.mock_pay(41, started.purchase_id, ordered.version)
+        assert paid.stage == "paid"
+
+        stuck = await service.refund(41, paid.purchase_id, paid.version)
+        assert stuck.stage == "unknown"
+
+        released = await service.status(41, paid.purchase_id)
+        assert released.stage == "paid"
+        assert "未执行" in next(b for b in released.blocks if b.type == "status").message
+
+        # The timeout is gone; asking again dispatches a NEW refund attempt
+        # (the released one is not "live") and the order refunds exactly once.
+        # The retry's own reconciliation is covered at the service level.
+        transport.drop_refunds = False
+        refunded = await service.refund(41, released.purchase_id, released.version)
+        assert refunded.stage == "refunded"
+        again = await service.refund(41, released.purchase_id, refunded.version)
+        assert again.stage == "refunded"
+
+    rows = await _operation_counts(maker)
+    assert rows["refund"] == 2  # the released attempt and the one that ran

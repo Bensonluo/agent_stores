@@ -27,10 +27,23 @@ CommerceSort = Literal["relevance", "price_asc", "price_desc", "newest"]
 
 
 class ProviderOperationReceipt(TypedDict):
-    """Normalized provider operation receipt used for unknown reconciliation."""
+    """Normalized provider operation receipt used for unknown reconciliation.
+
+    ``status`` is the provider's own verdict on a request key:
+
+    - ``completed`` / ``failed``: it ran, and did / did not succeed.
+    - ``not_found``: it DEFINITELY never committed under that key — a
+      guarantee only a provider whose work and receipt commit together can
+      give, and the one verdict that lets the caller release the operation.
+    - ``unknown``: not known (still working, or a lagging copy). The caller
+      keeps the operation pending.
+
+    A lookup that raises (transport failure) is "not known" too, and so is a
+    port that answers ``None``: neither is a verdict.
+    """
 
     kind: str
-    status: Literal["completed", "failed", "unknown"]
+    status: Literal["completed", "failed", "unknown", "not_found"]
     data: dict[str, Any]
 
 

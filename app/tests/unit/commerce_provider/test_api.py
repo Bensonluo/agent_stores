@@ -243,7 +243,7 @@ def test_idempotency_and_conflict_over_http(client: TestClient) -> None:
     assert conflict.json()["error"]["code"] == "conflict"
 
 
-def test_operation_lookup_returns_receipt_or_null(client: TestClient) -> None:
+def test_operation_lookup_returns_receipt_or_not_found(client: TestClient) -> None:
     item = _search_one(client)
     client.post(
         "/commerce/cart/update",
@@ -263,17 +263,22 @@ def test_operation_lookup_returns_receipt_or_null(client: TestClient) -> None:
     assert receipt["status"] == "completed"
     assert receipt["result"]["cart_id"]
 
+    # A key with no receipt is a DEFINITE "never committed here" — work and
+    # receipt commit in one transaction — so the caller may release the
+    # operation. It is an explicit verdict, not a bare null.
     missing = client.get(
         "/commerce/operations/nope", headers=AUTH_HEADERS, params={"owner_user_id": 1}
     )
     assert missing.status_code == 200
-    assert missing.json() is None
+    assert missing.json() == {"kind": "unknown", "status": "not_found", "result": {}}
 
+    # Another owner's key answers exactly like a key that never existed:
+    # existence is not leaked.
     other_owner = client.get(
         "/commerce/operations/cart-1", headers=AUTH_HEADERS, params={"owner_user_id": 2}
     )
     assert other_owner.status_code == 200
-    assert other_owner.json() is None
+    assert other_owner.json() == {"kind": "unknown", "status": "not_found", "result": {}}
 
 
 def test_owner_isolation_over_http(client: TestClient) -> None:
@@ -359,11 +364,12 @@ def test_fault_reject_over_http(client: TestClient) -> None:
     )
     assert rejected.status_code == 422
     assert rejected.json()["error"]["code"] == "rejected"
+    # A rejected request never committed: the lookup says so explicitly.
     assert (
         client.get(
             "/commerce/operations/order-1", headers=AUTH_HEADERS, params={"owner_user_id": 1}
-        ).json()
-        is None
+        ).json()["status"]
+        == "not_found"
     )
 
     retried = client.post(

@@ -477,7 +477,7 @@ class ExternalCommercePort:
         if (
             not isinstance(kind, str)
             or not isinstance(status, str)
-            or status not in {"completed", "failed", "unknown"}
+            or status not in {"completed", "failed", "unknown", "not_found"}
             or not isinstance(result, dict)
         ):
             raise ProviderUnknown("外部商城操作回执缺少完整事实，结果未确认")
