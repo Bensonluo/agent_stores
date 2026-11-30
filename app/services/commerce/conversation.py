@@ -249,9 +249,12 @@ _STEP_EDGES = " \t\r\n,，、;；.。!！~～'’\"“”()"
 # check") into the confirmation "确认". The checkout phrases spell it out.
 _STEP_TAIL_PARTICLES = "吧呀啊呢哦噢哈啦呗嘞哒诶哎嘛哟"
 # Longest first: "我要付款" must strip "我要", not leave "要付款" behind "我".
-# Intensifiers ("马上", "直接", "现在", "就", "去") do not change the act;
-# negations ("不", "别", "先不") are deliberately absent, so "先不确认" and
-# "不要下单" keep their first character and match no phrase.
+# Intensifiers and continuations ("马上", "直接", "现在", "就", "去", "继续")
+# do not change the act; negations ("不", "别", "先不") are deliberately
+# absent, so "先不确认" and "不要下单" keep their first character and match no
+# phrase. "继续" is the word after a detour ("继续结算"). "重新" is not here:
+# at "quoted" it names the re-quote specifically (_REQUOTE_WORDS), and
+# stripped as padding it would turn "重新确认" into a plain confirmation.
 _STEP_GLUED_PAD = sorted(
     (
         "麻烦你了",
@@ -269,6 +272,7 @@ _STEP_GLUED_PAD = sorted(
         "马上",
         "直接",
         "现在",
+        "继续",
         "嗯",
         "好",
         "行",
@@ -289,6 +293,9 @@ _STEP_GLUED_PAD = sorted(
     key=len,
     reverse=True,
 )
+# The re-quote word at "quoted", before padding is stripped: "重新结算",
+# "再结算一次", "re-quote". Politeneness may stand before it.
+_REQUOTE_WORDS = re.compile(r"^(?:请|麻烦|帮我|那个|那)?(?:重新|再|re-?quote\b|quote again\b)")
 # The generic heads ride both confirmation stages: glued forms ("我确认") are
 # invisible to the separator tokenizer inside acknowledgement_only.
 _CONFIRM_HEADS = frozenset({"确认", "确定", "confirm", "confirmed"})
@@ -298,10 +305,14 @@ _CHECKOUT_PHRASES = frozenset(
     {
         "结算",
         "结算一下",
+        "重新结算",
+        "重新报价",
+        "再结算一次",
         "结账",
         "结账一下",
         "下单",
         "下单一下",
+        "购买下单",
         "提交订单",
         "确认下单",
         "确认订单",
@@ -321,6 +332,7 @@ _QUOTED_CONFIRM_PHRASES = frozenset(
         "确认结账",
         "确定下单",
         "下单",
+        "购买下单",
         "confirm order",
         "place order",
         "place the order",
@@ -346,6 +358,13 @@ _STAGE_CONFIRM_PHRASES = {
     "awaiting_payment": _PAYMENT_CONFIRM_PHRASES,
 }
 _STAGE_CONFIRM_STEP = {"quoted": "order", "awaiting_payment": "payment"}
+
+
+class _StepRefused:
+    """The turn stated the act; the service refused it. Not "no act"."""
+
+
+_STEP_REFUSED = _StepRefused()
 
 
 def _step_text(message: str) -> str:
@@ -382,6 +401,11 @@ def staged_transaction_step(message: str, stage: str) -> str | None:
     "payment" (settle it); None when the stage has no pending act or the
     words do not ask for it. Stage-mismatched vocabulary is None too — a
     quoted-stage "确认付款" or a cart-stage "确认" stays with the planner.
+
+    A checkout act is recognized at "quoted" as well as "cart": "重新结算"
+    after an expired quote re-quotes, and re-quoting advances nothing — the
+    visitor still has to confirm the fresh quote. It is NOT recognized at
+    "awaiting_payment", where the order already exists.
     """
     text = _step_text(message)
     if not text:
@@ -389,6 +413,13 @@ def staged_transaction_step(message: str, stage: str) -> str | None:
     bare = _strip_padding(text)
     if stage == _CHECKOUT_STAGE:
         return "checkout" if bare in _CHECKOUT_PHRASES else None
+    if stage == "quoted" and bare in _CHECKOUT_PHRASES and _REQUOTE_WORDS.match(text):
+        # "重新结算" / "再结算一次" at "quoted": re-quote — the recovery word
+        # after an expired quote, and re-quoting advances nothing. A bare
+        # "结算" is deliberately NOT a step here: a quote is already on
+        # display, and whether the visitor means "make it new" or "yes" is
+        # the planner's to answer.
+        return "checkout"
     step = _STAGE_CONFIRM_STEP.get(stage)
     if step is None:
         return None
@@ -1194,7 +1225,7 @@ class CommerceConversation:
         message: str,
         current: CommerceView | None,
         on_trace: TraceObserver | None,
-    ) -> tuple[CommerceView, str] | None:
+    ) -> tuple[CommerceView, str] | _StepRefused | None:
         """Execute the transaction step the turn asks for, without the planner.
 
         The cart, quoted and unpaid stages each wait on one explicit act
@@ -1202,10 +1233,14 @@ class CommerceConversation:
         the service call fires directly — the reply is the provider facts
         projection with its next-step guidance, and the planner can neither
         skip the call (the fabricated quote) nor pick a wrong one (the
-        status read). The version handed over is the live one. Any service
-        refusal (an empty cart, an expired quote, a content change, a
-        version conflict) returns None so the turn takes the planner path
-        unchanged, which surfaces the provider's own state.
+        status read). The version handed over is the live one.
+
+        Returns None when the turn states no act (the planner path, with
+        the tool-layer gate on), ``_STEP_REFUSED`` when it states the act
+        but the service refused it — an empty cart, an expired quote, a
+        changed cart — (the planner path, gate off: the planner must reach
+        the service for the real reason and may re-quote), else the view
+        the step produced and the tool that produced it.
         """
         if current is None:
             return None
@@ -1248,7 +1283,11 @@ class CommerceConversation:
                 type(exc).__name__,
                 exc,
             )
-            return None
+            # Not None: the turn DID state the act, the service refused it
+            # (an expired quote, a changed cart). The planner must reach the
+            # service for the real reason — and may re-quote — so the
+            # tool-layer gate stands down for this turn.
+            return _STEP_REFUSED
         if on_trace is not None:
             on_trace(
                 TraceEvent(
@@ -1280,12 +1319,13 @@ class CommerceConversation:
             # server-side: the words were matched by the same tables in
             # route(), and the step executes with zero planner calls.
             # Anything ambiguous returns None here and takes the planner
-            # path unchanged.
+            # path — with the tool-layer gate on, because on such a turn the
+            # planner must not advance the tail either.
             intercepted = await self._staged_transaction_step(owner, message, current, on_trace)
             # Trusted guest identity: watch/preference features resolve the
             # visitor from the authenticated owner, never from model input.
             visitor_id = await self.price_watches.visitor_id_for(owner)
-            if intercepted is None:
+            if not isinstance(intercepted, tuple):
                 views: list[CommerceView] = []
                 planner = CommercePlanner(self.provider)
                 history = await self._bounded_history(session_id)
@@ -1298,6 +1338,13 @@ class CommerceConversation:
                     commerce_graph=self.commerce_graph_service,
                     coverage_recorder=self.coverage_recorder,
                     price_watches=self.price_watches if visitor_id is not None else None,
+                    # The second gate on the transaction tail: the planner
+                    # may still pick quote / commit / pay on a turn the
+                    # server-side step did not take, and the tool then
+                    # answers instead of advancing. It stands down when the
+                    # service refused a stated act: the planner must reach
+                    # the service for the real reason and may re-quote.
+                    user_message=message if intercepted is None else None,
                 )
                 self._register_memory_tools(registry)
                 if visitor_id is not None:

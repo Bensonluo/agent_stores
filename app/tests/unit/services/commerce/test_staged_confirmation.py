@@ -447,10 +447,32 @@ class TestCheckoutDetector:
         assert staged_transaction_step(message, "cart") is None
 
     async def test_checkout_words_at_other_stages_are_no_step(self) -> None:
-        assert staged_transaction_step("结算", "quoted") is None
+        assert staged_transaction_step("结算", "awaiting_payment") is None
         assert staged_transaction_step("下单", "awaiting_payment") is None
         assert staged_transaction_step("结算", "paid") is None
         assert staged_transaction_step("结算", "shopping") is None
+
+    @pytest.mark.parametrize(
+        "message", ["重新结算", "重新报价", "再结算一次", "帮我重新结算", "请重新结算"]
+    )
+    async def test_the_requote_word_is_a_checkout_at_quoted(self, message: str) -> None:
+        """After an expired quote the only move is a new quote; re-quoting
+        advances nothing, the visitor still confirms the fresh one."""
+        assert staged_transaction_step(message, "quoted") == "checkout"
+
+    @pytest.mark.parametrize("message", ["结算", "结算吧", "结算?", "重新结算？"])
+    async def test_a_bare_checkout_at_quoted_is_no_step(self, message: str) -> None:
+        """A quote is already on display: a bare "结算" may mean "make it
+        new" or "yes", and that reading is the planner's. A question is never
+        a step, re-quote wording included."""
+        assert staged_transaction_step(message, "quoted") is None
+
+    async def test_reconfirm_is_not_a_confirmation(self) -> None:
+        """\"重新确认\" follows an expired quote: the visitor believes they
+        are confirming, but there is nothing fresh to confirm yet. Left to
+        the planner, which re-quotes and asks again."""
+        assert staged_transaction_step("重新确认", "quoted") is None
+        assert staged_transaction_step("重新确认", "awaiting_payment") is None
 
 
 async def _cart(service: PurchaseService) -> None:
@@ -680,3 +702,145 @@ class TestModelProseChannels:
         assert "模型编的库存" not in reply.content
         assert reply.content.count("<catalog_data>") == 1  # describe() only
         assert "购物事实来自独立内部虚拟商城API" in reply.content
+
+
+# ── The tool-layer gate: the planner cannot advance the tail on its own ───
+
+
+class ToolLayerGatePlanner:
+    """Planner stub: one scripted tool call, then a prose turn."""
+
+    def __init__(self, tool: str, arguments: dict[str, Any] | None = None) -> None:
+        self.tool, self.arguments, self.calls, self.tool_results = tool, arguments or {}, 0, []
+
+    async def generate_with_tools(
+        self, messages: list[LLMMessage], tools: list[dict[str, Any]]
+    ) -> LLMResponse:
+        self.calls += 1
+        self.tool_results = [m.content for m in messages if m.role == "tool"]
+        if self.calls > 1:
+            return LLMResponse(content="好的。", model="test")
+        return LLMResponse(
+            content="",
+            model="test",
+            tool_calls=[
+                {
+                    "id": "gate-1",
+                    "name": "commerce_" + self.tool,
+                    "arguments": json.dumps(self.arguments),
+                }
+            ],
+        )
+
+
+class TestToolLayerGate:
+    """Live: "结算?" reached the planner (the server step rightly stood
+    down — a question is no act) and the planner quoted anyway. The tool
+    itself now asks the same question the server step asked."""
+
+    @pytest.mark.asyncio
+    async def test_a_question_cannot_be_quoted_by_the_planner(self, shop) -> None:
+        service, maker = shop
+        await _cart(service)
+        key = await _session_key(maker, 31)
+        planner = ToolLayerGatePlanner("prepare_checkout", {"expected_version": 2})
+        talk = _conversation(service, maker, planner)
+
+        reply = await talk.respond(OWNER, 31, key, "结算?")
+
+        assert planner.calls == 2  # the tool refused, the planner answered in prose
+        assert any("does not ask for this step" in r for r in planner.tool_results)
+        active = await service.active(OWNER)
+        assert active is not None and active.stage == "cart"  # nothing advanced
+        assert "请核对报价" not in reply.content
+
+    @pytest.mark.asyncio
+    async def test_a_vague_turn_cannot_order_by_the_planner(self, shop) -> None:
+        service, maker = shop
+        await _quoted(service)
+        key = await _session_key(maker, 32)
+        planner = ToolLayerGatePlanner("commit_checkout")
+        talk = _conversation(service, maker, planner)
+
+        await talk.respond(OWNER, 32, key, "再想想")
+
+        assert any("does not ask for this step" in r for r in planner.tool_results)
+        active = await service.active(OWNER)
+        assert active is not None and active.stage == "quoted"
+
+    @pytest.mark.asyncio
+    async def test_a_vague_turn_cannot_pay_by_the_planner(self, shop) -> None:
+        service, maker = shop
+        await _quoted(service)
+        quoted = await service.active(OWNER)
+        assert quoted is not None
+        await service.commit_checkout(OWNER, quoted.purchase_id, quoted.version)
+        key = await _session_key(maker, 33)
+        planner = ToolLayerGatePlanner("mock_pay")
+        talk = _conversation(service, maker, planner)
+
+        await talk.respond(OWNER, 33, key, "能便宜点吗")
+
+        assert any("does not ask for this step" in r for r in planner.tool_results)
+        active = await service.active(OWNER)
+        assert active is not None and active.stage == "awaiting_payment"
+
+    @pytest.mark.asyncio
+    async def test_the_gate_stands_down_after_a_service_refusal(self, shop) -> None:
+        """An expired quote: the turn stated the act ("确认下单"), the service
+        refused, and the planner must reach the service for the real reason
+        — and be able to re-quote. On that turn the tail tools are open."""
+        service, maker = shop
+        await _quoted(service)
+        quoted = await service.active(OWNER)
+        assert quoted is not None
+        real = service.commit_checkout
+
+        async def refusing(*args: Any, **kwargs: Any) -> Any:
+            raise ConflictError("报价已过期，请重新试算并确认")
+
+        service.commit_checkout = refusing  # type: ignore[method-assign]
+        key = await _session_key(maker, 34)
+        planner = ToolLayerGatePlanner("commit_checkout")
+        talk = _conversation(service, maker, planner)
+
+        await talk.respond(OWNER, 34, key, "确认下单")
+
+        # The planner's commit got the SERVICE's reason, not the gate's.
+        assert any("报价已过期" in r for r in planner.tool_results)
+        assert not any("does not ask for this step" in r for r in planner.tool_results)
+        del real
+
+    @pytest.mark.asyncio
+    async def test_an_expired_quote_is_requoted_server_side(self, shop) -> None:
+        """\"重新结算\" after an expired quote is a checkout act at "quoted":
+        the server re-quotes with the live version and the planner never
+        runs. The visitor confirms the fresh quote next."""
+        service, maker = shop
+        await _quoted(service)
+        key = await _session_key(maker, 35)
+        planner = ToolLayerGatePlanner("prepare_checkout")
+        talk = _conversation(service, maker, planner)
+
+        reply = await talk.respond(OWNER, 35, key, "重新结算")
+
+        assert planner.calls == 0
+        assert reply.ui is not None and reply.ui.stage == "quoted"
+        assert "请核对报价" in reply.content
+
+    @pytest.mark.asyncio
+    async def test_tools_without_a_message_keep_their_old_behaviour(self, shop) -> None:
+        """Direct callers of create_commerce_tools pass no message: the tail
+        tools answer to the caller, exactly as before the gate existed."""
+        from app.services.commerce.tools import create_commerce_tools
+
+        service, _maker = shop
+        await _quoted(service)
+        current = await service.active(OWNER)
+        registry = create_commerce_tools(service, OWNER, [], current)
+        result = await registry.execute(
+            "commerce:commit_checkout", {}, user_id=OWNER, session_id=None, language=None
+        )
+        assert result.success is True
+        active = await service.active(OWNER)
+        assert active is not None and active.stage == "awaiting_payment"
