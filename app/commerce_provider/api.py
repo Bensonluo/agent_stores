@@ -372,7 +372,12 @@ def create_app(settings: CommerceProviderSettings | None = None) -> FastAPI:
     ) -> JSONResponse:
         operation = await core.lookup_operation(owner_user_id, request_key)
         if operation is None:
-            return JSONResponse(content=None)
+            # A DEFINITE "never happened", not "not known": every mutation
+            # commits its work and its receipt in one transaction, so a key
+            # with no receipt was never committed here. The caller may
+            # release the operation. (Transport failures raise before this
+            # and stay "not known" on the caller's side.)
+            return JSONResponse(content={"kind": "unknown", "status": "not_found", "result": {}})
         return JSONResponse(content=operation)
 
     # --- test-only fault injection (hidden unless enabled) -------------------

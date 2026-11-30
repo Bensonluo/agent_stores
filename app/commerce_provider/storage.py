@@ -18,7 +18,34 @@ from typing import TypeVar
 
 T = TypeVar("T")
 
-SCHEMA = """
+# Column lists for the two tables an in-place rebuild recreates (see
+# _admit_refunded_status). SCHEMA and the rebuild share this text, so the
+# rebuilt table can never drift from the one a fresh file gets.
+ORDERS_COLUMNS = """
+    order_id      TEXT PRIMARY KEY,
+    owner_user_id INTEGER NOT NULL,
+    quote_id      TEXT NOT NULL,
+    total_minor   INTEGER NOT NULL,
+    currency      TEXT NOT NULL,
+    status        TEXT NOT NULL CHECK (status IN ('awaiting_payment', 'processing', 'paid', 'failed', 'refunded')),
+    created_at    TEXT NOT NULL,
+    updated_at    TEXT NOT NULL
+"""
+
+PAYMENTS_COLUMNS = """
+    payment_id    TEXT PRIMARY KEY,
+    owner_user_id INTEGER NOT NULL,
+    order_id      TEXT NOT NULL,
+    total_minor   INTEGER NOT NULL,
+    currency      TEXT NOT NULL,
+    status        TEXT NOT NULL CHECK (status IN ('awaiting_payment', 'processing', 'paid', 'failed', 'refunded')),
+    created_at    TEXT NOT NULL,
+    updated_at    TEXT NOT NULL
+"""
+
+_REBUILD_COLUMNS = {"orders": ORDERS_COLUMNS, "payments": PAYMENTS_COLUMNS}
+
+SCHEMA = f"""
 CREATE TABLE IF NOT EXISTS carts (
     cart_id           TEXT PRIMARY KEY,
     owner_user_id     INTEGER NOT NULL,
@@ -56,27 +83,9 @@ CREATE TABLE IF NOT EXISTS quotes (
     created_at     TEXT NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS orders (
-    order_id      TEXT PRIMARY KEY,
-    owner_user_id INTEGER NOT NULL,
-    quote_id      TEXT NOT NULL,
-    total_minor   INTEGER NOT NULL,
-    currency      TEXT NOT NULL,
-    status        TEXT NOT NULL CHECK (status IN ('awaiting_payment', 'processing', 'paid', 'failed')),
-    created_at    TEXT NOT NULL,
-    updated_at    TEXT NOT NULL
-);
+CREATE TABLE IF NOT EXISTS orders ({ORDERS_COLUMNS});
 
-CREATE TABLE IF NOT EXISTS payments (
-    payment_id    TEXT PRIMARY KEY,
-    owner_user_id INTEGER NOT NULL,
-    order_id      TEXT NOT NULL,
-    total_minor   INTEGER NOT NULL,
-    currency      TEXT NOT NULL,
-    status        TEXT NOT NULL CHECK (status IN ('awaiting_payment', 'processing', 'paid', 'failed')),
-    created_at    TEXT NOT NULL,
-    updated_at    TEXT NOT NULL
-);
+CREATE TABLE IF NOT EXISTS payments ({PAYMENTS_COLUMNS});
 
 CREATE TABLE IF NOT EXISTS stock_deltas (
     sku_id     TEXT NOT NULL,
@@ -164,8 +173,50 @@ class Database:
                 connection.execute(
                     "ALTER TABLE dynamic_categories ADD COLUMN brand_styles_json TEXT"
                 )
+            self._admit_refunded_status(connection)
         finally:
             connection.close()
+
+    @staticmethod
+    def _admit_refunded_status(connection: sqlite3.Connection) -> None:
+        """Rebuild orders/payments whose CHECK predates the 'refunded' status.
+
+        The refund mutation sets both rows to 'refunded'; the first schema
+        allowed only awaiting_payment/processing/paid/failed, so EVERY refund
+        failed the CHECK and surfaced as a 504 — the purchase then sat on
+        "unknown" for good (live, 2026-11-30). SQLite cannot alter a CHECK in
+        place: the tables are rebuilt by the book (new table, copy rows,
+        drop old, rename) inside one transaction with foreign keys off and
+        verified afterwards. A file already admitting 'refunded' is left
+        untouched, so this is idempotent.
+        """
+        for table in ("orders", "payments"):
+            row = connection.execute(
+                "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)
+            ).fetchone()
+            if row is None or "'refunded'" in str(row["sql"]):
+                continue
+            connection.execute("PRAGMA foreign_keys = OFF")
+            try:
+                connection.execute("BEGIN IMMEDIATE")
+                try:
+                    columns = _REBUILD_COLUMNS[table]
+                    connection.execute(f"CREATE TABLE {table}__rebuild ({columns})")
+                    connection.execute(f"INSERT INTO {table}__rebuild SELECT * FROM {table}")
+                    connection.execute(f"DROP TABLE {table}")
+                    connection.execute(f"ALTER TABLE {table}__rebuild RENAME TO {table}")
+                    connection.execute("COMMIT")
+                except BaseException:
+                    with contextlib.suppress(sqlite3.Error):
+                        connection.execute("ROLLBACK")
+                    raise
+            finally:
+                connection.execute("PRAGMA foreign_keys = ON")
+            broken = connection.execute("PRAGMA foreign_key_check").fetchall()
+            if broken:
+                raise sqlite3.IntegrityError(
+                    f"{table}: foreign keys broken after rebuild: {broken[:3]}"
+                )
 
     def _run_read(self, work: Callable[[sqlite3.Connection], T]) -> T:
         connection = self._new_connection()

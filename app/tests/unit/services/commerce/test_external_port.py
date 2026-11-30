@@ -249,6 +249,8 @@ class TestTypedSuccess:
         assert isinstance(payment, PaymentSnapshot)
         assert isinstance(sandbox, PaymentSnapshot) and sandbox.status == "processing"
         assert receipt == {"kind": "order", "status": "completed", "data": ORDER_JSON}
+        # A provider that still answers a bare null keeps working: null is
+        # "no verdict", never "never happened".
         assert missing is None
         assert [request.url.path for request in seen] == [
             "/commerce/checkout",
