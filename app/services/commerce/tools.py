@@ -1,7 +1,13 @@
 """Request-local shopping tools executed by the bounded commerce LLM Agent.
 
 The model owns semantic planning. Handlers own principal binding and typed,
-non-semantic transaction checks; there is no phrase-matching authorization.
+non-semantic transaction checks; there is no phrase-matching authorization:
+who may act on a purchase is settled by the owner binding and the service's
+version gates, never by words. The one place words DO decide is whether the
+visitor asked for a transaction step at all — the transaction-tail tools
+(quote / order / payment) advance only on a turn that states that act
+(``staged_transaction_step``), so a planner reading "结算?" as a command
+still cannot advance the purchase behind a question.
 Tool schemas expose structured search filters/sort/paging and a full multi-line
 cart payload, so the provider stays the only source of prices, names and limits.
 """
@@ -186,8 +192,15 @@ def create_commerce_tools(
     commerce_graph: CommerceGraphService | None = None,
     coverage_recorder: CommerceCoverageRecorder | None = None,
     price_watches: PriceWatchService | None = None,
+    user_message: str | None = None,
 ) -> ToolRegistry:
-    """Bind one verified principal in a local closure, never a model argument."""
+    """Bind one verified principal in a local closure, never a model argument.
+
+    ``user_message`` is the visitor's turn the planner is serving. With it,
+    the transaction-tail tools advance only when that turn states the act
+    (``staged_transaction_step``); without it they behave exactly as before
+    and the caller owns the decision (tests, the server-side step).
+    """
 
     if type(owner) is not int or owner <= 0:
         raise ValidationError("A verified visitor identity is required")
@@ -232,6 +245,33 @@ def create_commerce_tools(
         if result is None:
             raise NotFoundError("Purchase")
         return result
+
+    def require_stated_step(step: str, stage: str | None) -> None:
+        """Refuse a transaction-tail tool unless the visitor's turn states the act.
+
+        The server-side step (CommerceConversation) already runs the act when
+        the words match; what reaches the planner is every other turn, and
+        there the planner may still pick quote / commit / pay — it read
+        "结算?" as a command live. This is the second gate: the purchase
+        advances only on the words the server recognizes, so the tool
+        answers with the guidance instead of executing. Without a
+        ``user_message`` there is no second gate: the caller owns the
+        decision. Authorization is not at stake here — owner binding and
+        the service's version gates decide who may act; this decides only
+        whether the visitor asked.
+        """
+        if user_message is None:
+            return
+        # Imported here: conversation imports this module.
+        from app.services.commerce.conversation import staged_transaction_step
+
+        stated = staged_transaction_step(user_message, stage) if stage else None
+        if stated != step:
+            raise ValidationError(
+                "The visitor's latest message does not ask for this step. Do not "
+                f"{step}; answer their message, and tell them which words move "
+                "this purchase forward if they want to."
+            )
 
     # ── Proactive price watch (event-driven evaluation) ────────────────────
     # Triggers are evaluated ONLY when price facts for a watched SKU are
@@ -510,6 +550,7 @@ def create_commerce_tools(
         version = args.get("expected_version")
         if type(version) is not int:
             raise ValidationError("A purchase version is required")
+        require_stated_step("checkout", view.stage)
         return await service.prepare_checkout(owner, view.purchase_id, version)
 
     async def status(args: dict[str, Any]) -> CommerceView:
@@ -519,12 +560,14 @@ def create_commerce_tools(
         del args
         if current is None or current.stage != "quoted":
             raise ValidationError("A current quoted purchase is required before ordering")
+        require_stated_step("order", current.stage)
         return await service.commit_checkout(owner, current.purchase_id, current.version)
 
     async def pay(args: dict[str, Any]) -> CommerceView:
         del args
         if current is None or current.stage != "awaiting_payment":
             raise ValidationError("An unpaid mock order is required before payment")
+        require_stated_step("payment", current.stage)
         return await service.mock_pay(owner, current.purchase_id, current.version)
 
     definitions: list[
