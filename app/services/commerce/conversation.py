@@ -515,6 +515,12 @@ def describe(view: CommerceView, *, english: bool = False) -> str:
         "paid": "Mock payment is confirmed. No real funds were charged."
         if english
         else "模拟付款已确认，没有真实扣款。",
+        # CommerceStage always listed "refunded"; this table did not, and
+        # the gap stayed invisible while no refund could ever succeed. The
+        # first live refund reached this line and raised KeyError.
+        "refunded": "This mock order was refunded in full. No real funds moved."
+        if english
+        else "本模拟订单已全额退款，款项已原路退回（模拟）；没有真实扣款。",
         "failed": "This mock operation was refused. Review the saved state."
         if english
         else "本次模拟操作被拒绝，请核对已保存状态。",
@@ -578,6 +584,7 @@ def describe(view: CommerceView, *, english: bool = False) -> str:
                 "awaiting_payment": "awaiting payment" if english else "待付款",
                 "processing": "processing" if english else "处理中",
                 "paid": "paid" if english else "已付款",
+                "refunded": "refunded" if english else "已退款",
                 "failed": "failed" if english else "失败",
             }.get(block.status, "unconfirmed" if english else "结果待核实")
             lines.append(f"{'Order' if english else '订单'}：{block.order_id}")
