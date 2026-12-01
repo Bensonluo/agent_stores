@@ -8,13 +8,13 @@ export const metadata: Metadata = {
   metadataBase: new URL(
     process.env.NEXT_PUBLIC_SITE_URL || "http://localhost:3000"
   ),
-  title: "Agent Store — 可托付的购物 Agent · 智能客服",
+  title: "Agent Store — 从选购到售后的 AI Agent",
   description:
-    "既是把事办完的购物 Agent，也是可溯源的智能客服。购物：搜索 → 推荐 → 报价 → 你确认 → 下单 → 付款再确认；客服：订单时间线、带引用政策问答、幂等退款、人工衔接工单。报价确认、幂等下单、断线不重复扣款、exactly-once 降价提醒。模拟商城，不产生真实交易。",
+    "从商品搜索、比较与推荐，到订单查询、政策解答、退款和人工协助。下单、付款与退款均需单独确认，异常时先核对原操作，避免重复执行。产品演示使用模拟商品与支付，不产生真实交易。",
   openGraph: {
-    title: "Agent Store · 购物 Agent × 智能客服",
+    title: "Agent Store · Shopping & support in one conversation",
     description:
-      "shop & support in one agent · quotes before orders · idempotent payments · cited policy answers · human handoff — 模拟商城演示，不产生真实交易",
+      "Search, compare, and get recommendations; confirm orders, payments, and refunds; handle order questions and after-sales support in the same conversation. Product demo with simulated catalog and payments.",
     images: ["/images/projects/rag-cover.png"],
     type: "website",
   },
@@ -31,7 +31,7 @@ const jsonLd = {
   operatingSystem: "Web",
   softwareVersion: pkg.version,
   description:
-    "An open-source agent you can trust with money: agentic commerce with quotes before orders, idempotent payments and exactly-once price alerts, on an engine that also delivers cited RAG customer service. Simulated commerce — no real charges.",
+    "An open-source shopping and customer-support agent. It searches and recommends products, requires explicit confirmation for orders, payments, and refunds, checks the original operation after an unclear outcome, and provides policy answers with sources and human support. Product demo with simulated catalog and payments; no real transactions.",
   url: `${process.env.NEXT_PUBLIC_SITE_URL || "http://localhost:3000"}${
     process.env.NEXT_PUBLIC_BASE_PATH ?? ""
   }/`,

@@ -353,8 +353,8 @@ export function StoreLanding() {
                 Agent <span>Store</span>
               </div>
               <div className={`${styles.footEn} ${styles.mono}`}>
-                quotes before orders · idempotent payments · cited policy
-                answers · cards win over narration
+                product search · confirmed transactions · policy answers
+                with sources · human support
               </div>
             </div>
             <div className={styles.footR}>

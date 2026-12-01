@@ -13,23 +13,23 @@ const html = renderToStaticMarkup(<StorePage />);
 test('renders the product hero with the open-source kicker', () => {
   expect(html).toContain('AGENT STORE · OPEN SOURCE');
   expect(html).toMatch(/Agent\s*<!-- -->?\s*<span>Store<\/span>|Agent <span>Store<\/span>/);
-  expect(html).toContain('购物 × 客服，一个可托付的 Agent');
-  expect(html).toContain('simulated commerce · mock payments only');
+  expect(html).toContain('从选购到售后，一个对话完成');
+  expect(html).toContain('Product demo · simulated catalog and payments');
 });
 
 test('keeps the trust, service and hard-bounds sections', () => {
-  expect(html).toContain('为什么敢让它碰钱');
-  expect(html).toContain('exactly-once');
-  expect(html).toContain('幂等交易，断线不重复扣款');
-  expect(html).toContain('回答有出处，退款过确认门，人工兜底');
-  expect(html).toContain('边界写在代码里，不写在文案里');
+  expect(html).toContain('关键操作，由你确认');
+  expect(html).toContain('Price alerts, not automatic orders');
+  expect(html).toContain('异常时先核对，不重复执行');
+  expect(html).toContain('从订单查询到人工协助');
+  expect(html).toContain('实现约束与验证结果');
 });
 
 test('hard bounds carry the current measured baseline, not stale counts', () => {
-  expect(html).toContain('4,170');
-  expect(html).toContain('93.71%');
-  expect(html).not.toContain('4,148');
-  expect(html).not.toContain('4,146');
+  expect(html).toContain('8,347');
+  expect(html).toContain('94.61%');
+  expect(html).not.toContain('4,170');
+  expect(html).not.toContain('93.71%');
 });
 
 test('every engineering link points at the repository, never the portfolio', () => {
@@ -45,7 +45,7 @@ test('footer states the demo boundary and the repo as home', () => {
 });
 
 test('the live chat panel is embedded with its dark scope', () => {
-  expect(html).toContain('Agent Store · AI 店员');
+  expect(html).toContain('Agent Store · 购物助手');
 });
 
 test('the status line follows the connection probe, never a hardcoded online', () => {
@@ -104,6 +104,6 @@ function shape(value: unknown): string {
 
 test('zh and en copy trees are structurally identical', () => {
   expect(shape(storeCopy.en)).toBe(shape(storeCopy.zh));
-  expect(storeCopy.en.hero.sub).toBe('Shopping × support, one agent you can trust');
-  expect(storeCopy.en.bounds.items[0].v).toBe('4,170');
+  expect(storeCopy.en.hero.sub).toBe('Shopping and support, in one conversation');
+  expect(storeCopy.en.bounds.items[0].v).toBe('8,347');
 });

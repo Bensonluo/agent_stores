@@ -3,9 +3,9 @@ import "./globals.css";
 import { LanguageProvider } from "@/lib/i18n/context";
 
 export const metadata: Metadata = {
-  title: "Agent Store — 可托付的购物 Agent · 智能客服",
+  title: "Agent Store — 从选购到售后的 AI Agent",
   description:
-    "既是把事办完的购物 Agent，也是可溯源的智能客服。报价确认、幂等下单、断线不重复扣款、exactly-once 降价提醒。模拟商城，不产生真实交易。",
+    "从商品搜索、比较与推荐，到订单查询、政策解答、退款和人工协助。下单、付款与退款均需单独确认，异常时先核对原操作，避免重复执行。产品演示使用模拟商品与支付，不产生真实交易。",
 };
 
 export default function RootLayout({
