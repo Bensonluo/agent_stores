@@ -453,6 +453,7 @@ async def chat(
         routing_decision = await commerce.route(
             principal.user.id,
             body.message,
+            session_id=body.session_id,
             support_task_pending=support_task_pending(
                 chat_service, coordinator, body.session_id, body.message
             ),
@@ -514,7 +515,10 @@ async def chat_stream(
         try:
             with commerce_errors():
                 decision = await commerce.route(
-                    principal.user.id, body.message, support_task_pending=pending_reader
+                    principal.user.id,
+                    body.message,
+                    session_id=body.session_id,
+                    support_task_pending=pending_reader,
                 )
         except HTTPException as exc:
             yield chat_api._sse_trace_frame(

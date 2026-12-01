@@ -41,7 +41,7 @@ from app.services.commerce.timeline import (
     register_timeline_tools,
 )
 from app.services.commerce.watch import PriceWatchService
-from app.services.dialogue.tools import ToolDefinition, ToolRegistry
+from app.services.dialogue.tools import TIER_FINANCIAL, ToolDefinition, ToolRegistry
 from app.services.observability.trace_events import emit_trace
 
 _SORTS = ("relevance", "price_asc", "price_desc", "newest")
@@ -1256,11 +1256,11 @@ def create_commerce_tools(
     register_recent_orders_tools(registry, service.sessions, owner)
 
     # ── Refund (after-sales write on the authoritative commerce record) ────
-    # Refunds are irreversible: the tool runs ONLY on the current paid
-    # purchase and ONLY after the customer's fresh explicit confirmation in
-    # the latest message. Idempotent at three layers (existing op replay,
-    # version gate, provider receipt keyed to the order), so a repeated
-    # "确认退款" cannot refund twice.
+    # The financial tier makes AgentService stage this call before the handler
+    # can run. CommerceConversation persists that staging and is the only path
+    # that executes it, after consuming the matching fresh confirmation.
+    # PurchaseService then supplies operation replay, version checks and the
+    # provider's per-order exactly-once receipt.
     async def refund_order(args: dict[str, Any]) -> CommerceView:
         del args
         if current is None or current.stage != "paid":
@@ -1272,17 +1272,19 @@ def create_commerce_tools(
             name="commerce_refund_order",
             intent="commerce:refund_order",
             description=(
-                "Refund the current purchase's paid order in full, through the "
-                "authoritative commerce system (simulated; no real funds). "
-                "Irreversible: call it ONLY when the customer's LATEST message "
-                "explicitly confirms the refund (e.g. “确认退款”); never on "
-                "ambiguity, never proactively. If the order is not yet paid, or "
-                "no purchase exists, explain and do not call. Repeated "
-                "confirmations are idempotent — exactly one refund ever executes "
-                "per order; relay the returned refund receipt (refund id, "
-                "amount) to the customer."
+                "Stage a full refund of the current purchase's paid order through "
+                "the authoritative commerce system (simulated; no real funds). "
+                "Use it when the customer asks to refund this paid order. The agent "
+                "loop does NOT execute it: it stages an order-bound confirmation. "
+                "Only the server may execute after the customer's separate, fresh "
+                "confirmation; never treat a refund request as that confirmation, "
+                "never call repeatedly to bypass the gate. Repeated confirmations "
+                "are idempotent — exactly one refund ever executes per order; relay "
+                "the returned refund receipt (refund id, amount) to the customer."
             ),
             required_slots=[],
+            requires_confirmation=True,
+            risk_tier=TIER_FINANCIAL,
             handler=refund_order,
             parameters_schema={
                 "type": "object",

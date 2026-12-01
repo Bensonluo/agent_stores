@@ -117,6 +117,13 @@ class PurchaseService:
                     id=identifier,
                     owner_user_id=owner_user_id,
                     active_slot=f"{owner_user_id}:demo-store",
+                    # The database's CURRENT_TIMESTAMP has second precision on
+                    # SQLite. Two completed purchases in one second otherwise
+                    # make current_purchase() fall back to random UUID order,
+                    # which can resurrect an older paid order at a refund
+                    # confirmation. The injected application clock preserves
+                    # microseconds and is already the purchase state clock.
+                    created_at=self.clock(),
                     mode="mock",
                     merchant_id="demo-store",
                     currency="CNY",

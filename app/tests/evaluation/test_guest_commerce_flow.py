@@ -225,6 +225,18 @@ def _stream_parse(body: str) -> tuple[str, list[dict[str, Any]], list[dict[str, 
     return "\n".join(chunks), completions, traces
 
 
+def _turn_payload(response: Response, *, stream: bool) -> tuple[dict[str, Any], str]:
+    """The same visitor-visible content and UI payload on either HTTP channel."""
+
+    assert response.status_code == 200, response.text
+    if not stream:
+        payload = cast(dict[str, Any], response.json())
+        return payload, cast(str, payload["content"])
+    content, completions, _traces = _stream_parse(response.text)
+    assert len(completions) == 1
+    return completions[0], content
+
+
 async def _search(shop: ShopHttp, client: AsyncClient, browser: dict[str, Any]) -> dict[str, Any]:
     response = await _chat(
         client,
@@ -435,6 +447,34 @@ async def test_provider_agent_completes_purchase_with_tools_only(
     assert paid["stage"] == "paid"
     assert await _counts(shop) == {"order": 1, "payment": 1}
     assert order_id
+
+
+@pytest.mark.parametrize("stream", [False, True])
+async def test_paid_order_refund_requires_a_fresh_confirmation_over_guest_http(
+    shop: ShopHttp, stream: bool
+) -> None:
+    """A request stages the exact order; only the next confirmation refunds it."""
+
+    client = shop.browsers.first
+    browser = await _boot(client)
+    quoted = await _quoted(shop, client, browser)
+    paid = await _pay(shop, client, browser, await _order(shop, client, browser, quoted))
+    payment = next(block for block in paid["blocks"] if block["type"] == "payment")
+
+    # No scripted router or planner decision: the durable server gate owns both
+    # turns, and the request must not reach the provider's refund operation.
+    requested = await _chat(client, browser, "我要退款", stream=stream)
+    staged_payload, staged_content = _turn_payload(requested, stream=stream)
+    assert _ui(staged_payload)["stage"] == "paid"
+    assert payment["order_id"] in staged_content
+    assert "确认退款" in staged_content
+    assert await _operations(shop, "refund") == 0
+
+    confirmed = await _chat(client, browser, "确认退款", stream=stream)
+    confirmed_payload, confirmed_content = _turn_payload(confirmed, stream=stream)
+    assert _ui(confirmed_payload)["stage"] == "refunded"
+    assert payment["order_id"] in confirmed_content
+    assert await _operations(shop, "refund") == 1
 
 
 async def test_stream_exposes_router_agent_and_tool_trace_from_entry(shop: ShopHttp) -> None:
