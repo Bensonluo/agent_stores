@@ -23,12 +23,6 @@
 
 *(the landing page of the bundled frontend — [live demo](https://benluo.art/store/); the UI is bilingual, following the visitor's language)*
 
-<a href="#-live-demo">
-  <img src="assets/demo-live-turn.png" width="480" alt="Agent Store demo: a gift-shopping chat turn beside its execution trace" />
-</a>
-
-*(a live turn with its execution trace — [full demo below](#-live-demo))*
-
 </div>
 
 ---
@@ -171,57 +165,13 @@ A user says *"I want a refund"*. Here's what happens:
 
 ### Multiple requests in one message
 
-A compound message is decomposed into **request-scoped source spans**, not
-just a bag of labels. Two refunds for different orders remain two requests.
-Requests reuse the task stack with separate FIFO queue entries; no parallel
-write branches or shared confirmation are introduced.
+One message can carry several requests. Each is handled as its own request, in order:
 
-Request admission separates current actions from historical mentions,
-consultation, alternative choices and conditional writes before task creation.
-One action over multiple orders retains separate entity ownership and separate
-confirmations. Conditional writes offer a read-only status check first; a model
-outage tightens write admission instead of making rule fallback an execution
-permission. The offline report includes both detection and compiled-lifecycle
-challenge metrics; see [the design](docs/design/multi-intent-queueing.md).
-Read-only prerequisite permissions belong to the task and survive interruption
-and resumption; checks at tool boundaries prevent a resumed query from becoming
-a write or donating its permission to the next request.
-
-- Completed reads and knowledge requests advance automatically in the same turn.
-- Missing slots or a staged write pause the queue. One confirmation resolves
-  one action; a subsequent write asks for its own confirmation.
-- Each request keeps its own input and slots. A pronoun such as
-  `Do not refund order ORD1001; just track it` resolves to the one order
-  named before it in the message; with none or several, the order prompt is
-  kept. A yes/no advice question (`Do not refund ORD1001; should I return
-  it`) is answered from the knowledge lane instead of staging a return.
-  A request that follows a comma and a connector
-  (`Track order ORD1001, then refund order ORD1002 because damaged`) keeps
-  its own order and its own confirmation. A condition keeps its request
-  across a full stop or a standalone conjunction: `If it is damaged. Refund
-  order ORD1001 because defective` offers the status check first, like the
-  comma form. The same holds for 万一, 假设, 倘若, `in case` and a clause
-  closed by `的话`: `ORD1001 坏了的话，退货 ORD1001，原因是损坏` used to stage
-  the return. A conditional read asks about the order of its own request:
-  `如果 ORD1002 坏了，查一下 ORD1001 到哪了` used to track ORD1002, the order
-  of the condition. The same holds without punctuation between the two
-  (`万一 ORD1002 坏了的话查一下 ORD1001 到哪了`). A softener such as
-  `如果方便的话` or `If needed` states no condition, so the request after it
-  stages its own confirmation. A statement that a refund or a return is due
-  (`应该退款 ORD1001，原因是损坏`) stages as well; only its question form
-  (`应该退款 ORD1001 吗`) asks for advice.
-  Cancel, deny and handoff stop queued work, and overflow is reported instead
-  of silently discarded.
-- Compound and refused messages keep their parts apart: `查一下 ORD1001，退款
-  ORD1002，原因是损坏` runs the lookup and stages the refund for ORD1002, `除非
-  ORD1001 坏了，退款 ORD1001，原因是损坏` offers the status check and stages
-  nothing, and `不退款 ORD1001` opens no task, so `我不打算退款 ORD1001，只查
-  一下到哪了` tracks ORD1001. Beside a waiting write, a cancel that travels
-  with other words (`好的，取消`), a cancel in request form and the decline
-  words (`不用了`, `never mind`) withdraw it; a question about the waiting
-  task is answered and the write keeps waiting.
-- Compound replies are buffered, checked and aggregated with their source
-  snapshots. They are excluded from shared answer caches.
+- Read-only requests such as tracking an order are answered in the same turn.
+- Refunds and returns are queued one at a time, and **one confirmation resolves one action**. The next write asks for its own confirmation.
+- Each request keeps its own order and slots: `Track order ORD1001, then refund order ORD1002 because damaged` tracks the first and stages a refund for the second.
+- A conditional request checks status first instead of executing: `如果 ORD1001 坏了，退货 ORD1001，原因是损坏` offers a status check before any return is staged.
+- Cancel, decline or a handoff stops the remaining queue.
 
 Run the keyless, synthetic detection comparison with
 `python scripts/run_multi_intent_eval.py --json report.json`.
@@ -702,73 +652,26 @@ Each Qdrant point stores `chunk_id`, parent `document_id`, `content`, and metada
 | `content_hash` | SHA-256 of the uploaded bytes, shared by all chunks in that source revision |
 | `pipeline_version`, `embedding_provider`, `embedding_model` | Processing provenance |
 
-The design has three identity levels. `document_id` means a logical policy and
-survives edits; supply it explicitly for predictable replacements. `version_id`
-identifies one immutable revision of its source, scope, and processing configuration.
-`chunk_id` identifies one passage within that revision. It is generated deterministically
-from the document/revision, splitter, chunk index, start offset, and content. A retry
-therefore overwrites the same points, while a new revision cannot accidentally reuse
-the previous revision's passage IDs. Identical wording in different policies still
-has different IDs because its provenance differs.
+Three IDs identify a passage. `document_id` is the logical policy and survives edits; supply it yourself for predictable replacements. `version_id` is one immutable revision. `chunk_id` is one passage, derived deterministically from the revision, splitter, index, offset and content, so a retry overwrites the same points and a new revision never reuses old passage IDs.
 
-Source locations use zero-based Python string positions, with an exclusive `end_pos`:
-`chunk.content == normalized_text[start_pos:end_pos]`. These are character offsets,
-not byte offsets, PDF coordinates, or token counts. Normalized text is retained
-alongside the original bytes so this relationship remains inspectable after newline
-normalization or OCR. PDF pages are one-based; text files have no invented page
-numbers. Markdown `section_path` describes the heading ancestry at the start of the
-passage; an overlapping chunk can also contain material from the adjacent section.
+Locations are zero-based character offsets into the retained normalized text, with an exclusive end: `chunk.content == normalized_text[start_pos:end_pos]`. PDF pages are one-based; plain text has none. `section_path` is the heading ancestry at the start of the passage.
 
-Support scope is copied onto every chunk so the vector and keyword stores can filter
-without a database join. Authors supply `lang`, `topic`, `product`, `region`, and
-`category`; the pipeline does not guess an authoritative policy scope from prose.
-For example, a caller can filter a refund query to the relevant product and region.
-Choose consistent values when uploading; these are exact filter values, and merely
-storing them does not automatically select the customer's region. Scope metadata
-is not an access-control boundary. Tenant isolation, permissions, approval state,
-and effective-date rules would need explicit validation and enforcement in every
-retrieval path before becoming supported policy controls.
+Scope and provenance answer different questions:
 
-Processing provenance answers a different question: how was this evidence built?
-`content_hash` detects identical uploaded bytes; it is not the document's identity.
-`pipeline_version`, the saved chunking configuration, and embedding provider/model
-make rebuilds and debugging traceable. Job state, retries, errors, originals, and
-uploader identity live in the PostgreSQL revision registry instead of being copied
-into every searchable passage. Chunk metadata is intentionally a small retrieval
-and citation record, while the registry owns the ingestion lifecycle.
+- **Scope** (`lang`, `topic`, `product`, `region`, `category`) is supplied by the author and copied onto every chunk so it can be used as an exact filter. It is not an access-control boundary: tenant isolation, permissions and effective dates are not supported policy controls.
+- **Provenance** (`content_hash`, `pipeline_version`, embedding provider/model) records how the evidence was built. Job state, errors and uploader identity stay in the PostgreSQL registry, not in the chunks, and reserved system fields cannot be overwritten by upload metadata.
 
-Reserved system fields cannot be overwritten by upload metadata. Uploader identity
-stays in the registry, outside retrievable chunk payloads. Vector search, keyword
-search, reranking, and graph fusion keep passage identity separate from parent
-document identity. Page references remain in retrieval metadata; answer citations
-retain the parent document IDs, including evidence retrieved through the graph.
-Curated FAQ and fact-check tables are maintained separately; uploading a policy
-does not automatically rewrite those reviewed answers or numeric facts.
+Citations keep the parent `document_id`. Uploading a policy does not change the curated FAQ or fact-check tables.
 
-PDF extraction preserves page boundaries and layout whitespace. Scanned pages use
-local Poppler + Tesseract OCR with English and Simplified Chinese language packs
-included in the Docker image. A page requiring unavailable/failed OCR fails the
-job with an actionable error, rather than silently omitting its evidence. Blank
-pages are reported; encrypted PDFs require an unlocked source. Complex tables and
-OCR output still need author review against the retained original.
+PDF extraction keeps page boundaries and layout. Scanned pages are OCR'd locally (Poppler + Tesseract, English and Simplified Chinese, included in the Docker image). A page whose OCR fails fails the job with an actionable error instead of being skipped; blank pages are reported and encrypted PDFs must be unlocked. Complex tables and OCR output still need review against the original.
 
-Run `alembic upgrade head` before starting a source checkout; the standard container
-entrypoint runs migrations. Rebuild the image to install the OCR binaries. Local
-hosts also need `pdftoppm`, `tesseract`, and the configured language packs to process
-scans. `DOCUMENT_MAX_BYTES` defaults to 50 MiB, chunk size/overlap to 512/50
-characters; long documents are no longer silently truncated. Configure these via
-`.env.example`. Original bytes are stored in Postgres, so include them in database
-backup/retention sizing. Changing embedding providers/models requires a new vector
-collection and re-ingestion; queued jobs with an outdated model configuration fail
-explicitly. Pre-existing chunks have no recoverable original source: re-upload
-those documents to obtain the new provenance and revision lifecycle.
+Before processing documents:
 
-PostgreSQL backup and new-database recovery are covered by a disposable
-PostgreSQL 16 drill, including historical citations, document bytes, handoff
-state, and same-database dialogue checkpoints. Follow the
-[backup and recovery runbook](docs/operations/backup-and-recovery.md) to select
-the correct Compose stack and verify a restore. Qdrant/Neo4j recovery and
-separately configured checkpoint databases require their own recovery plans.
+- Run `alembic upgrade head` (the container entrypoint does this). Rebuild the image to install the OCR binaries; local hosts need `pdftoppm`, `tesseract` and the language packs.
+- `DOCUMENT_MAX_BYTES` defaults to 50 MiB and chunk size/overlap to 512/50 characters. Original bytes are stored in Postgres, so include them in backup sizing.
+- Changing the embedding provider or model requires a new vector collection and re-ingestion.
+
+Backup and restore follow the [backup and recovery runbook](docs/operations/backup-and-recovery.md) and have been tested in a disposable PostgreSQL 16 drill. Qdrant, Neo4j and separately configured checkpoint databases need their own recovery plans.
 
 ---
 
@@ -815,254 +718,29 @@ ruff format --check app/
 mypy app/
 ```
 
-Local verification on 2026-10-28: 3720 tests pass, with three opt-in scenarios
-skipped by default (PostgreSQL concurrency, assigned-transcript locking, and
-the Docker recovery drill);
-selected core coverage is 93.57%, not a coverage claim for chat/handoff/API code.
-Maintained Ruff lint passes for `app/`, `migrations/`, and the three CLI paths
-`scripts/init_db.py`, `scripts/document_import.py`, and `scripts/probe_live.py`.
-Format checking passes for `app/` plus `scripts/probe_live.py` (496 files);
-strict Mypy passes for 495 `app/` Python files and those three CLI files.
-Authenticated HTTP/SSE regressions cover chat ownership, guarded text and
-citations, plus ASGI 2.3/2.4 disconnect persistence; the earlier socket-blocked
-run is recorded in the [boundary evidence](docs/reviews/http-stream-results-2026-10-23.json).
-The refund-review regression covers 24 socket-blocked cases (22 real service/graph,
-2 strict JWT HTTP): high-value review tickets, write failures and retry, cancellation,
-order access, single stream emission and low-value controls. See the [refund review evidence](docs/reviews/refund-review-results-2026-10-28.json).
-Context-aware L0/L1 replay also passes 12 real service/graph cases plus a separate
-14-contrast actual semantic-cache audit using local I/O seams. Anonymous stateless
-hits remain available; applicable or unavailable history blocks shared replay and
-write. See the [cache-context evidence](docs/reviews/context-cache-results-2026-10-28.json).
-Persisted reply failures now remain visible beside containment: 15 real SQLite/JWT HTTP
-cases verify cohort counts, latest-reply ordering, Prometheus output and outage handling.
-Grafana separates counts, ratios and refresh age; see the [metric contract](docs/operations/session-quality-metrics.md).
-The probe revision passes 82 focused cases, including six real route scenarios with
-SQLite/FAQ/JWT: owned histories and separate staff ticket observation, database refusal,
-uncited answers and denied observer access. No live model or production service was used.
-See the [probe evidence](docs/reviews/live-probe-results-2026-10-28.json).
-Containment alerts now separate fresh business snapshots, unavailable statistics and
-clock skew. Native Prometheus timing tests are required by a dedicated CI job configured with
-the same engine version as deployment; see the [alert runbook](docs/operations/containment-alerts.md).
-Rule evaluation tests do not prove external notification delivery.
+### Public visitor chat and text commerce
 
-The following database checks were verified in earlier iterations and were not
-rerun on October 28. All 8 PostgreSQL concurrency tests
-and the SQLite/PostgreSQL migration round trips pass in isolated databases.
-The new PostgreSQL backup/recovery drill also passes with explicit Docker opt-in.
-CI migration/recovery commands were verified locally; remote CI was not triggered.
-See the [iteration record](docs/reviews/product-quality-2026-10-16.md) for evidence
-and migration precautions. On October 28, the companion `portfolio-fe` passed
-177 tests (148 Jest + 29 citation/stream protocol tests), lint, strict TypeScript
-checks and an 11-page static build after a clean install. Failed or interrupted
-chat replies retain their partial text and cannot become canned business replies;
-completion requires the stream's explicit terminator. Next and its ESLint config
-were upgraded from 16.3.8 to 16.4.3; runtime npm audit reports zero advisories
-(development dependencies excluded). Browser visual/interaction verification was
-unavailable. This is the round-17 baseline; see the
-[frontend evidence](docs/reviews/frontend-response-results-2026-10-28.json).
-The round-18 iteration passes 227 frontend tests (172 Jest + 55 protocol), lint,
-strict TypeScript and the 11-page static build. It carries committed message IDs/status through REST,
-opt-in SSE and history, and restricts feedback to completed assistant replies.
-The shared Demo page still requires an existing token to rate replies and has
-no new sign-in flow in that round. See the
-[message/feedback contract](docs/design/message-feedback.md) and
-[verification results](docs/reviews/message-feedback-results-2026-10-28.json).
+The public page needs no signup: each browser gets its own private conversation.
+Shopping happens entirely in chat, with no purchase buttons.
 
-The round-20 companion frontend adds `/support/` with real sign-in, private customer sessions,
-assigned staff messaging and a saved final explanation plus closure. Its complete suite passes
-263 tests (208 Jest + 55 protocol), lint, strict TypeScript and a 12-page static build.
-That round passed 3232 backend tests, including 83 new default cases. Existing 93.35% coverage
-measures the selected core modules; it does not measure chat/coordinator/handoff/API code.
-Private sessions also enforce owner checks in Demo mode, private feedback requires ownership,
-and QA access requires admin in both modes. Shared legacy tickets have no private human channel.
+- **Search by need.** Describe what you want in plain words; the agent maps it to catalog categories and shows at most five products per turn, with bundle advice built only from those.
+- **Confirm before money moves.** Cart, quote, order and payment are separate steps. Ordering and paying each need a fresh, explicit confirmation; the server rechecks owner, stage and version before acting.
+- **Facts come from the server.** Products, prices and orders come from the separate `commerce-provider` service and are rendered by the server, so the model cannot invent a purchase.
+- **Nothing repeats.** Clearing the chat never deletes or repeats a purchase; an unknown result only queries the original operation.
 
-Round20 introduced migration `a31e8d7f6290` and required draining old app instances **before**
-allowing private consultations; current builds require the newer head described below.
-Private sessions/human rows/nonzero automation generations block downgrade;
-restarting old Demo binaries can bypass privacy. Local SQLite migration round trips and
-schema alignment pass. PostgreSQL advisory-lock coordination has a separate bounded pool and
-CI-selected independent-connection regression, but was not executed on real PG this round;
-both local Docker socket contexts were unavailable. No browser, production or real payment
-acceptance is claimed. See the [human conversation contract](docs/design/human-conversation.md)
-and [round-20 evidence](docs/reviews/human-conversation-results-2026-10-28.json).
+All commerce is simulated. Real payments, supplier integration and production capacity are not verified. See the [public commerce contract](docs/design/public-commerce.md).
 
-Round21 makes customer resolution evidence consistent across AI and human messages.
-New human customer messages use the existing conservative confirmation/reopen policy in
-the same transaction as their text; UUID replay cannot overwrite a later result, and staff
-text/closure is not customer confirmation. Human rows do not increase bot-served cohorts.
-The workspace also prevents delayed GET/ACK responses from regressing ticket state and
-rejects invalid JSON enum types. No new outcome API, schema or confirmation buttons were added.
-Full regression: 3288 backend tests (3 existing opt-in skipped), and 272 frontend tests
-(217 Jest + 55 protocol), lint/types and 12 static pages. See the [followup evidence](docs/reviews/human-followup-results-2026-10-28.json).
+### Quality baseline (2026-11-14)
 
-Round22 requires an active administrator for knowledge lifecycle management in
-both Demo and strict modes, including retained originals and unpublished version
-metadata. Open registration no longer grants knowledge operator access. Sensitive
-document responses and handled auth/validation errors are private,no-store; ordinary
-customer search and shared Demo chat are preserved. New actual JWT/SQLite/jobs/local
-Qdrant coverage adds 32 cases; the role matrix grows from 3 to 10 (net 7), bringing the
-full backend suite to 3327. Frontend code is unchanged from the prior 272-test baseline.
-See the [access contract](docs/design/knowledge-access.md) and
-[round22 evidence](docs/reviews/knowledge-access-results-2026-10-28.json).
+**4148 backend tests** passed (3 opt-in skipped, 4 xfailed) plus 147 frontend tests, with **93.71% coverage** on the maintained core (70% minimum). The dialogue path is part of the measured core; the number is not whole-system coverage.
 
-Round23 adds a durable SQL execution ledger for confirmed refund/return and MCP write proposals.
-Checkpoint failures and fresh-confirm retries replay the saved result for the same UUID;
-unknown outcomes block another dispatch, and cancellation cannot claim an earlier request
-was reversed. A saved adapter result is distinct from business success. Production startup
-requires migration `b42f9c8e7310`; drain old instances before enabling this guarantee.
-The new124 default cases cover ledger/migration, both graph/AgentService proposal paths,
-actual HTTP/SSE/SQL faults, authority, metadata and MCP parameter binding. Local SQLite
-full migration round trips pass; real PG, external payment/MCP and browser acceptance remain
-unverified. See the [durable action contract](docs/design/durable-actions.md) and
-[round23 evidence](docs/reviews/durable-actions-results-2026-10-28.json).
+| Evaluation | Result |
+|---|---|
+| Retrieval (48 bilingual cases) | recall@1/3/10 = 0.875 / 0.979 / 1.000, MRR 0.924 |
+| Routing (31 turns over the real graph) | 31/31 passed |
+| Answer quality (20 questions, LLM-judged) | 18/20 passed, point coverage 93.8% |
 
-Round24 (historical baseline) preserves support drafts and immutable human-send attempts across reload,
-consultation switches and same-user sign-in recovery. Drafts keep their original
-AI/human recipient until an explicit move. New customer sends bind expected_ticket_id;
-old-ticket attempts cannot enter a newer ticket. Closed staff attempts have an explicit
-saved-work recovery entry. New 13 actual backend cases bring the full suite to 3464;
-frontend passes 288 Jest + 55 Node = 343, lint, strict types and 12 static pages.
-Local recovery is bounded and cannot replace server authorization or business idempotency.
-See the [continuity contract](docs/design/human-conversation.md) and
-[round24 evidence](docs/reviews/support-continuity-results-2026-10-28.json).
-
-Round25 (historical baseline) binds workspace conversation operations and local recovery to a server-generated
-`session_key`, preventing an old draft or retry from entering a replacement consultation
-when numeric session/ticket IDs are reused. Private content requests carry the expected key;
-clear-history rotates the key and automation epoch before cleanup. Journal v2 includes the
-key; legacy v1 recovery requires explicit local discard and is never silently adopted.
-The authenticated operator probe also carries and checks the original server key.
-Upgrade all clients and backends to migration head `c53a7d9e8421` (after `b42f9c8e7310`),
-with old instances drained and SQLite writers stopped during migration.
-New 66 backend cases (17 migration, 42 actual lifecycle, 7 operator) bring the full suite
-to 3530 passed and 3 opt-in skipped. New 11 frontend cases (7 journal, 4 actual React)
-bring its complete suite to 354 (299 Jest + 55 Node), with lint, strict types and 12 static
-pages passing. The frozen manifests cover 501 backend Python and 86 frontend source/config
-files. These are local SQLite/JWT and controlled-fetch checks; real PG, browser/hydration,
-production migration and external commerce remain unverified. The activity-ordering
-candidate is deferred, and the purchase integration design remains proposed.
-See the [session incarnation contract](docs/design/session-incarnation.md) and
-[round25 evidence](docs/reviews/session-incarnation-results-2026-10-28.json).
-
-Round26 binds feedback and QA mutations to the object and evidence actually selected.
-Private feedback requires the displayed session key; the server reauthorizes inside the
-conversation gate and atomically binds the SQL update to owner, parent, key and a completed
-assistant answer. A committed immutable receipt fixes the original message/session/key;
-metrics and best-effort cache cleanup run outside the gate so slow cleanup cannot hold
-up a later conversation action. QA queue/context now provides a session key and opaque
-review version; verdicts require both and reject a proposal made stale by a new question,
-feedback, human message or review correction. Explicit GET review permits a fresh correction.
-The projection is streamed in batches of 256, but still reads O(N) bot rows; this is not
-an audit log, proof of transcript comprehension or a PostgreSQL/capacity acceptance result.
-The final complete backend suite passes 3581 cases with 3 opt-in skips and 93.57% selected
-core coverage. The earlier 3580-case run is a historical pre-fix result; the final suite
-includes the post-commit cleanup regression. New default cases total 51: 15 feedback unit
-and 36 actual HTTP/SQLite scenarios. Frontend at that checkpoint passes 367 (312 Jest + 55 Node);
-its 13-case increase comprises 7 feedback guards and 6 preserved locale tests from concurrent
-workspace changes. Frozen source covers 502 backend Python and 86 frontend source/config
-files, with 14 backend and 6 frontend changes versus round25. No new migration is needed;
-head remains `c53a7d9e8421` and clients must
-adopt the new private feedback/QA contract. See the [quality mutation contract](docs/design/quality-mutations.md)
-and [round26 evidence](docs/reviews/quality-mutations-results-2026-10-28.json).
-
-### Public visitor chat and Agent text commerce (current)
-
-The public website uses server-issued HttpOnly session cookies and a private
-conversation per browser, without registration. The existing `/support/` workspace
-is retained; product work focuses on the public experience.
-
-Mock shopping is now an Agent orchestration demo with no purchase buttons. The
-bounded Agent queries the existing Neo4j product knowledge graph for use-case
-and category semantics, discovers the provider's authoritative category taxonomy,
-maps open-ended natural-language needs onto one or more standard categories,
-performs structured multi-category search/pagination, understands references and
-constraints, updates a multi-line cart, prepares a quote, creates an order and
-settles mock payment entirely through chat text. Catalog turns keep at most five
-typed candidates, balanced across the searched categories, while the LLM may
-compose labeled bundle advice only from that displayed set. `commit_checkout` and
-`mock_pay` are Agent tools only when the current turn carries a fresh, explicit
-authorization for the latest displayed purchase version; handlers recheck owner,
-stage, confirmation/payment and generation. The two irreversible steps require
-separate confirmations. The live Execution Chain publishes the provider router's
-intent and confidence before any business work.
-
-Commerce facts live in the separate internal `commerce-provider` FastAPI service:
-a deterministic 154,624-SKU addressable catalog (151 categories across 18
-daily-life domains, each deliberately shallow at 32 brands × 8 models × 4
-variants with a per-category variant axis), SQLite-backed multi-line carts,
-quotes, stock deltas, orders, payments and
-idempotency receipts. The API reaches it only through `ExternalCommercePort`;
-provider failure makes shopping explicitly unavailable and never falls back to a
-local or regex planner. `PurchaseService` keeps only durable safety orchestration —
-owner binding, immutable quote confirmations, version CAS, operation idempotency
-and recovery. Unknown or processing results only query the original operation;
-clearing chat does not delete or repeat a purchase. Catalog turns render the
-LLM's labeled bundle advice plus authoritative typed provider facts, while cart,
-quote, order and payment stages remain server-rendered and the model cannot
-invent success. All commerce is visibly simulated.
-
-Current text-commerce backend gate: Ruff, formatting and strict Mypy pass. For this graph update, the release gate intentionally runs targeted representative suites instead of the 3,800-test full suite at user request: commerce/provider/evaluation checks plus graph/initialization checks pass, and live production canaries below verify the new path. The earlier pre-graph full-suite baseline remains 3,803 passed / 3 skipped / 5 warnings. A real local HTTP smoke drove the external adapter through
-search → multi-line cart → quote → order → payment → status, including stable
-request-key replay and refusal of a conflicting replay. The production canary
-then completed the same text-only journey against the separate internal
-provider with three cart lines, one order, one payment and zero purchase-action
-A later production browser canary sent the open-ended
-“budget ¥1,500 remote-office setup” request and received labeled bundle advice
-plus candidates from monitor, keyboard, mouse, headset, webcam and ergonomic
-chair categories; persisted metadata recorded `planner_mode=provider`, one
-`commerce_discover_catalog` call, six category searches and zero model-invented
-`max_price` filters, with no purchase mutation. The reply also disclosed that
-facts come from the separate internal virtual storefront API while ordering and
-payment remain simulated. See the
-[external provider deployment record](docs/operations/external-commerce-provider-deployment-2026-10-29.md)
-and the earlier [Agent text-commerce record](docs/operations/agent-text-commerce-deployment-2026-10-29.md).
-
-New migrations are `d64b8c0f9532` (anonymous visitors) and `e75c9d1064a3`
-(commerce framework), following `c53a7d9e8421`. The 2026-10-29 deployment kept
-the database at `e75c9d1064a3` and restored no old image or backup.
-`GUEST_COOKIE_SECURE=true` requires HTTPS; disable it only for local HTTP.
-Cookie identity represents its browser, with no real-person or cross-device
-recovery promise. See the [public commerce contract](docs/design/public-commerce.md).
-The round27 numbers below are the historical button-card baseline:
-3709 backend tests, 398 frontend checks, strict types/lint/build and a native
-Chrome mock journey passed then. See
-[round27 evidence](docs/reviews/public-commerce-results-2026-10-28.json).
-Neither the historical run nor the current mock deployment verifies real
-payments, supplier integration, production concurrency/capacity or a real
-commerce rollout.
-
-### Historical button reliability milestone (2026-10-28)
-
-The preceding button-card implementation committed its conversation task
-boundary before invoking Agent or business operations. A failed fence blocked
-the operation; later model errors, cancellation or chat-save failures could not
-reactivate an earlier refund proposal. Commerce requests waited at most 30
-seconds, then required explicit status recovery without resubmission. Its local
-gate passed **3720 backend** and **407 frontend** tests plus lint, strict types
-and a 12-page build. The timeout path used real React and controlled fetch; the
-prior milestone used real Chrome. These reliability semantics carry forward,
-while its action-ref UI contract is obsolete. See the
-[milestone record](docs/reviews/public-purchase-milestone-2026-10-28.md) and
-[reliability evidence](docs/reviews/public-commerce-reliability-2026-10-28.json).
-
-| Metric | Value |
-|--------|-------|
-| Maintained test results | **4148 backend passed (3 opt-in skipped, 4 xfailed) + 147 frontend tests** |
-| Maintained core coverage | **93.71%** (70% minimum enforced locally; main dialogue path graph/nodes/tools measured since 2026-10-01) |
-| Python files (app/, incl. tests) | 562 (269 source + 293 tests) |
-
-### Measured evaluation baselines (offline, deterministic)
-
-Reproduce the offline gates with `python scripts/run_retrieval_eval.py` and
-`python scripts/run_routing_eval.py` — both run the real pipeline with deterministic
-stubs only at network seams, no model keys needed. The answer-quality gate is
-LLM-tier: `python scripts/run_answer_eval.py` (requires a configured LLM key).
-
-| Evaluation | Scope | Result (2026-11-14) |
-|---|---|---|
-| Retrieval golden set | 48 bilingual cases | CJK-bigram keyword arm recall@1/3/10 = **0.875 / 0.979 / 1.000**, MRR 0.924 (zh 0.917/1.000/1.000; the pre-bigram tokenizer scored 0.000 on zh) |
-| Routing golden set | 19 cases / 31 turns over the real compiled graph | **31/31 passed (100%)** — confirmation gates, guardrail block, FAQ fast path, no-evidence, handoff, cross-turn |
-| Answer quality (LLM-tier) | 20 curated questions | **18/20 passed (90.0%), point coverage 93.8%, zero forbidden hits** — given-context generation gate, real model, 0 judge/generation errors (2026-11-14); methodology: [docs/operations/answer-quality-evaluation.md](docs/operations/answer-quality-evaluation.md) |
+Reproduce with `python scripts/run_retrieval_eval.py` and `python scripts/run_routing_eval.py` (keyless, deterministic), and `python scripts/run_answer_eval.py` (needs an LLM key). Method: [answer-quality evaluation](docs/operations/answer-quality-evaluation.md).
 
 ---
 
