@@ -122,6 +122,7 @@ class CommerceMcpSettings(BaseSettings):
     taxonomy_path: str = ""
     auth_token: str = DEFAULT_AUTH_TOKEN
     quote_ttl_seconds: int = Field(default=300, ge=1)
+    reservation_ttl_seconds: int = Field(default=900, ge=1, le=86_400)
     faults_enabled: bool = False
     dynamic_category_limit: int = Field(default=200, ge=0, le=1_000)
 
@@ -282,6 +283,7 @@ def create_mcp_server(
             database,
             VirtualCatalog(_load_taxonomy(resolved.taxonomy_path)),
             quote_ttl_seconds=resolved.quote_ttl_seconds,
+            reservation_ttl_seconds=resolved.reservation_ttl_seconds,
             faults=controller,
             dynamic_category_limit=resolved.dynamic_category_limit,
         )

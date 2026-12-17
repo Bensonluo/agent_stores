@@ -13,13 +13,14 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import sqlite3
+import time
 from collections.abc import Callable
 from typing import TypeVar
 
 T = TypeVar("T")
 
 # Column lists for the two tables an in-place rebuild recreates (see
-# _admit_refunded_status). SCHEMA and the rebuild share this text, so the
+# _admit_terminal_statuses). SCHEMA and the rebuild share this text, so the
 # rebuilt table can never drift from the one a fresh file gets.
 ORDERS_COLUMNS = """
     order_id      TEXT PRIMARY KEY,
@@ -27,7 +28,7 @@ ORDERS_COLUMNS = """
     quote_id      TEXT NOT NULL,
     total_minor   INTEGER NOT NULL,
     currency      TEXT NOT NULL,
-    status        TEXT NOT NULL CHECK (status IN ('awaiting_payment', 'processing', 'paid', 'failed', 'refunded')),
+    status        TEXT NOT NULL CHECK (status IN ('awaiting_payment', 'processing', 'paid', 'failed', 'refunded', 'expired')),
     created_at    TEXT NOT NULL,
     updated_at    TEXT NOT NULL
 """
@@ -38,7 +39,7 @@ PAYMENTS_COLUMNS = """
     order_id      TEXT NOT NULL,
     total_minor   INTEGER NOT NULL,
     currency      TEXT NOT NULL,
-    status        TEXT NOT NULL CHECK (status IN ('awaiting_payment', 'processing', 'paid', 'failed', 'refunded')),
+    status        TEXT NOT NULL CHECK (status IN ('awaiting_payment', 'processing', 'paid', 'failed', 'refunded', 'expired')),
     created_at    TEXT NOT NULL,
     updated_at    TEXT NOT NULL
 """
@@ -95,6 +96,56 @@ CREATE TABLE IF NOT EXISTS stock_deltas (
     PRIMARY KEY (sku_id, order_id)
 );
 
+CREATE TABLE IF NOT EXISTS order_reservations (
+    order_id   TEXT PRIMARY KEY REFERENCES orders(order_id) ON DELETE CASCADE,
+    expires_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS stock_releases (
+    sku_id     TEXT NOT NULL,
+    order_id   TEXT NOT NULL REFERENCES orders(order_id) ON DELETE CASCADE,
+    delta      INTEGER NOT NULL CHECK (delta > 0),
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (sku_id, order_id)
+);
+
+CREATE TABLE IF NOT EXISTS stock_generation (
+    singleton  INTEGER PRIMARY KEY CHECK (singleton = 1),
+    generation INTEGER NOT NULL
+);
+
+INSERT OR IGNORE INTO stock_generation (singleton, generation) VALUES (1, 0);
+
+CREATE TRIGGER IF NOT EXISTS stock_deltas_insert_generation
+AFTER INSERT ON stock_deltas BEGIN
+    UPDATE stock_generation SET generation = generation + 1 WHERE singleton = 1;
+END;
+
+CREATE TRIGGER IF NOT EXISTS stock_deltas_update_generation
+AFTER UPDATE ON stock_deltas BEGIN
+    UPDATE stock_generation SET generation = generation + 1 WHERE singleton = 1;
+END;
+
+CREATE TRIGGER IF NOT EXISTS stock_deltas_delete_generation
+AFTER DELETE ON stock_deltas BEGIN
+    UPDATE stock_generation SET generation = generation + 1 WHERE singleton = 1;
+END;
+
+CREATE TRIGGER IF NOT EXISTS stock_releases_insert_generation
+AFTER INSERT ON stock_releases BEGIN
+    UPDATE stock_generation SET generation = generation + 1 WHERE singleton = 1;
+END;
+
+CREATE TRIGGER IF NOT EXISTS stock_releases_update_generation
+AFTER UPDATE ON stock_releases BEGIN
+    UPDATE stock_generation SET generation = generation + 1 WHERE singleton = 1;
+END;
+
+CREATE TRIGGER IF NOT EXISTS stock_releases_delete_generation
+AFTER DELETE ON stock_releases BEGIN
+    UPDATE stock_generation SET generation = generation + 1 WHERE singleton = 1;
+END;
+
 CREATE TABLE IF NOT EXISTS operations (
     request_key  TEXT PRIMARY KEY,
     owner_user_id INTEGER NOT NULL,
@@ -132,6 +183,7 @@ CREATE TABLE IF NOT EXISTS dynamic_categories (
 CREATE INDEX IF NOT EXISTS idx_carts_owner ON carts(owner_user_id);
 CREATE INDEX IF NOT EXISTS idx_quotes_cart ON quotes(cart_id);
 CREATE INDEX IF NOT EXISTS idx_orders_owner ON orders(owner_user_id);
+CREATE INDEX IF NOT EXISTS idx_orders_status_created ON orders(status, created_at);
 CREATE INDEX IF NOT EXISTS idx_payments_order ON payments(order_id);
 CREATE INDEX IF NOT EXISTS idx_stock_deltas_sku ON stock_deltas(sku_id);
 CREATE INDEX IF NOT EXISTS idx_operations_owner ON operations(owner_user_id);
@@ -152,11 +204,31 @@ class Database:
             isolation_level=None,
         )
         connection.row_factory = sqlite3.Row
-        connection.execute("PRAGMA journal_mode=WAL")
-        connection.execute(f"PRAGMA busy_timeout={self.busy_timeout_ms}")
-        connection.execute("PRAGMA foreign_keys=ON")
-        connection.execute("PRAGMA synchronous=NORMAL")
-        return connection
+        try:
+            connection.execute(f"PRAGMA busy_timeout={self.busy_timeout_ms}")
+            deadline = time.monotonic() + self.busy_timeout_ms / 1000
+            while True:
+                try:
+                    mode = str(connection.execute("PRAGMA journal_mode").fetchone()[0]).lower()
+                    if mode != "wal":
+                        connection.execute("PRAGMA journal_mode=WAL")
+                    break
+                except sqlite3.OperationalError as exc:
+                    code = getattr(exc, "sqlite_errorcode", None)
+                    remaining = deadline - time.monotonic()
+                    if (
+                        not isinstance(code, int)
+                        or (code & 0xFF) not in {sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED}
+                        or remaining <= 0
+                    ):
+                        raise
+                    time.sleep(min(0.01, remaining))
+            connection.execute("PRAGMA foreign_keys=ON")
+            connection.execute("PRAGMA synchronous=NORMAL")
+            return connection
+        except BaseException:
+            connection.close()
+            raise
 
     def _startup(self) -> None:
         connection = self._new_connection()
@@ -173,33 +245,47 @@ class Database:
                 connection.execute(
                     "ALTER TABLE dynamic_categories ADD COLUMN brand_styles_json TEXT"
                 )
-            self._admit_refunded_status(connection)
+            self._admit_terminal_statuses(connection)
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS idx_orders_owner ON orders(owner_user_id)"
+            )
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS idx_orders_status_created ON orders(status, created_at)"
+            )
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS idx_payments_order ON payments(order_id)"
+            )
         finally:
             connection.close()
 
     @staticmethod
-    def _admit_refunded_status(connection: sqlite3.Connection) -> None:
-        """Rebuild orders/payments whose CHECK predates the 'refunded' status.
+    def _admit_terminal_statuses(connection: sqlite3.Connection) -> None:
+        """Admit refunded and expired states without losing existing orders.
 
-        The refund mutation sets both rows to 'refunded'; the first schema
-        allowed only awaiting_payment/processing/paid/failed, so EVERY refund
-        failed the CHECK and surfaced as a 504 — the purchase then sat on
-        "unknown" for good (live, 2026-11-30). SQLite cannot alter a CHECK in
-        place: the tables are rebuilt by the book (new table, copy rows,
-        drop old, rename) inside one transaction with foreign keys off and
-        verified afterwards. A file already admitting 'refunded' is left
-        untouched, so this is idempotent.
+        SQLite CHECK constraints require a transactional table rebuild. Foreign
+        keys are restored and checked after the rebuild; concurrent starters
+        recheck the schema after acquiring the write lock.
         """
         for table in ("orders", "payments"):
             row = connection.execute(
                 "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)
             ).fetchone()
-            if row is None or "'refunded'" in str(row["sql"]):
+            if row is None or all(
+                state in str(row["sql"]) for state in ("'refunded'", "'expired'")
+            ):
                 continue
             connection.execute("PRAGMA foreign_keys = OFF")
             try:
                 connection.execute("BEGIN IMMEDIATE")
                 try:
+                    current = connection.execute(
+                        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)
+                    ).fetchone()
+                    if current is not None and all(
+                        state in str(current["sql"]) for state in ("'refunded'", "'expired'")
+                    ):
+                        connection.execute("COMMIT")
+                        continue
                     columns = _REBUILD_COLUMNS[table]
                     connection.execute(f"CREATE TABLE {table}__rebuild ({columns})")
                     connection.execute(f"INSERT INTO {table}__rebuild SELECT * FROM {table}")

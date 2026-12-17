@@ -125,12 +125,15 @@ function parseCommerceApproval(value: unknown): CommerceApproval | null {
     !minorUnits(card.total_minor) || card.currency !== 'CNY' ||
     typeof card.quote_hash !== 'string' || !card.quote_hash ||
     typeof card.expires_at !== 'string' || !Number.isFinite(Date.parse(card.expires_at)) ||
+    (card.reservation_expires_at != null &&
+      (typeof card.reservation_expires_at !== 'string' || !Number.isFinite(Date.parse(card.reservation_expires_at)))) ||
     !minorUnits(card.purchase_version) || !minorUnits(card.generation)
   ) return null;
   return {
     purchase_id: card.purchase_id, stage: card.stage, action: card.action, action_label: card.action_label,
     lines, total_minor: card.total_minor, currency: 'CNY', quote_hash: card.quote_hash,
-    expires_at: card.expires_at, purchase_version: card.purchase_version, generation: card.generation,
+    expires_at: card.expires_at, reservation_expires_at: card.reservation_expires_at as string | null | undefined,
+    purchase_version: card.purchase_version, generation: card.generation,
   };
 }
 
@@ -553,6 +556,7 @@ export interface CommerceApproval {
   currency: 'CNY';
   quote_hash: string;
   expires_at: string;
+  reservation_expires_at?: string | null;
   purchase_version: number;
   generation: number;
 }

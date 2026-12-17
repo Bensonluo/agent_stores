@@ -14,6 +14,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from pydantic import ValidationError as PydanticValidationError
 from sqlalchemy import delete, event, func, select
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from app.core.exceptions import ConflictError, NotFoundError, ValidationError
@@ -32,6 +33,7 @@ from app.models.schemas.commerce import (
     CatalogFilters,
     CatalogPage,
     CommerceView,
+    PaymentSnapshot,
 )
 from app.services.commerce.mock_port import MockCommercePort
 from app.services.commerce.port import ProviderRejected, ProviderUnknown
@@ -317,6 +319,194 @@ async def test_processing_payment_never_creates_another_chargeable_attempt(shop)
     payment = next(b for b in v.blocks if b.type == "payment")
     await p.settle_payment(1, payment.payment_id)
     assert (await s.status(1, v.purchase_id)).stage == "paid"
+
+
+async def test_unpaid_reservation_expires_and_allows_a_new_purchase(shop):
+    service, port, _maker, clock = shop
+    original = await port.get_product(1, "ANC-02")
+    view = await quoted(service)
+    view = await service.commit_checkout(1, view.purchase_id, expected_version=view.version)
+    assert view.approval is not None
+    assert view.approval.reservation_expires_at == clock.now + timedelta(seconds=900)
+    assert (
+        await port.get_product(1, "ANC-02")
+    ).available_quantity == original.available_quantity - 2
+
+    clock.now += timedelta(seconds=900)
+    expired = await service.status(1, view.purchase_id)
+    assert expired.stage == "expired"
+    assert expired.approval is None
+    assert "过期" in next(block.message for block in expired.blocks if block.type == "status")
+    assert (await port.get_product(1, "ANC-02")).available_quantity == original.available_quantity
+    assert (await service.mock_pay(1, view.purchase_id, view.version)).stage == "expired"
+    assert (await service.start(1)).purchase_id != view.purchase_id
+
+
+@pytest.mark.parametrize("paid", [True, False])
+async def test_processing_reservation_waits_for_payment_result(shop, paid):
+    service, port, _maker, clock = shop
+    original = await port.get_product(1, "ANC-02")
+    view = await quoted(service)
+    view = await service.commit_checkout(1, view.purchase_id, expected_version=view.version)
+    payment_id = next(block.payment_id for block in view.blocks if block.type == "payment")
+    assert payment_id is not None
+    port.fail_next("mock_pay", mode="processing")
+    processing = await service.mock_pay(1, view.purchase_id, view.version)
+    assert processing.stage == "processing"
+
+    clock.now += timedelta(seconds=1800)
+    assert (await service.status(1, view.purchase_id)).stage == "processing"
+    assert (
+        await port.get_product(1, "ANC-02")
+    ).available_quantity == original.available_quantity - 2
+    await port.settle_payment(1, payment_id, paid=paid)
+    settled = await service.status(1, view.purchase_id)
+    assert settled.stage == ("paid" if paid else "failed")
+    expected = original.available_quantity - 2 if paid else original.available_quantity
+    assert (await port.get_product(1, "ANC-02")).available_quantity == expected
+    assert (await service.start(1)).purchase_id != view.purchase_id
+
+
+async def test_mock_expiry_racing_late_payment_does_not_recharge(shop):
+    service, port, _maker, clock = shop
+    original = await port.get_product(1, "ANC-02")
+    view = await quoted(service)
+    view = await service.commit_checkout(1, view.purchase_id, expected_version=view.version)
+    payment_id = next(block.payment_id for block in view.blocks if block.type == "payment")
+    assert payment_id is not None
+    clock.now += timedelta(seconds=900)
+    results = await asyncio.gather(
+        port.mock_pay(1, payment_id, "late-reservation-payment"),
+        port.get_product(1, "ANC-02"),
+        return_exceptions=True,
+    )
+    assert isinstance(results[0], (ProviderRejected, ProviderUnknown))
+    assert (await port.get_status(1, payment_id)).status == "expired"
+    assert (await port.get_product(1, "ANC-02")).available_quantity == original.available_quantity
+
+
+async def test_mock_order_without_payment_expires(shop):
+    _service, port, _maker, clock = shop
+    item = await port.get_product(1, "ANC-02")
+    cart = await port.update_cart_lines(
+        1, None, None, [CartLineSelection(sku_id=item.sku_id, quantity=1)], "orphan-cart"
+    )
+    quote = await port.prepare_checkout(1, cart.cart_id, cart.cart_version, "orphan-quote")
+    order = await port.create_order(1, quote.quote_id, "orphan-order")
+    clock.now += timedelta(seconds=900)
+    assert (await port.get_order(1, order.order_id)).status == "expired"
+    with pytest.raises(ProviderRejected):
+        await port.create_payment(1, order.order_id, "orphan-payment")
+    assert (await port.get_product(1, item.sku_id)).available_quantity == item.available_quantity
+
+
+async def test_legacy_mock_order_expires_after_restart(shop):
+    _service, port, maker, clock = shop
+    item = await port.get_product(1, "ANC-02")
+    cart = await port.update_cart_lines(
+        1, None, None, [CartLineSelection(sku_id=item.sku_id, quantity=1)], "legacy-mock-cart"
+    )
+    quote = await port.prepare_checkout(1, cart.cart_id, cart.cart_version, "legacy-mock-quote")
+    order = await port.create_order(1, quote.quote_id, "legacy-mock-order")
+    async with maker() as db, db.begin():
+        row = await db.get(MockCommerceObject, order.order_id)
+        assert row is not None
+        row.payload = {
+            key: value for key, value in row.payload.items() if key != "reservation_expires_at"
+        }
+        row.created_at = clock.now - timedelta(seconds=900)
+    restarted = MockCommercePort(maker, clock=clock, quote_ttl_seconds=30)
+    assert (await restarted.get_order(1, order.order_id)).status == "expired"
+    assert (
+        await restarted.get_product(1, item.sku_id)
+    ).available_quantity == item.available_quantity
+
+
+async def test_concurrent_mock_payments_cannot_overwrite_each_other(shop, monkeypatch):
+    service, port, maker, clock = shop
+    view = await quoted(service)
+    view = await service.commit_checkout(1, view.purchase_id, expected_version=view.version)
+    payment_id = next(b for b in view.blocks if b.type == "payment").payment_id
+    order_id = (await port.get_status(1, payment_id)).order_id
+    with pytest.raises(ProviderRejected):
+        await port.create_payment(1, order_id, "duplicate-awaiting-payment")
+    other = MockCommercePort(maker, clock=clock, quote_ttl_seconds=30)
+    other.fail_next("mock_pay", mode="processing")
+
+    entered = 0
+    ready = asyncio.Event()
+    transition = port._transition_status
+
+    async def synchronized(db, row, status):
+        nonlocal entered
+        if row.kind == "order":
+            entered += 1
+            if entered == 2:
+                ready.set()
+            await asyncio.wait_for(ready.wait(), 5)
+        await transition(db, row, status)
+
+    monkeypatch.setattr(port, "_transition_status", synchronized)
+    monkeypatch.setattr(other, "_transition_status", synchronized)
+    results = await asyncio.wait_for(
+        asyncio.gather(
+            port.mock_pay(1, payment_id, "concurrent-paid"),
+            other.mock_pay(1, payment_id, "concurrent-processing"),
+            return_exceptions=True,
+        ),
+        10,
+    )
+    successful = [result for result in results if isinstance(result, PaymentSnapshot)]
+    assert len(successful) == 1
+    assert all(
+        isinstance(result, (PaymentSnapshot, ProviderRejected, ProviderUnknown))
+        for result in results
+    )
+    current = await port.get_status(1, payment_id)
+    assert current.status == successful[0].status
+    assert (await port.get_order(1, current.order_id)).status == current.status
+
+
+async def test_concurrent_mock_settlements_cannot_overwrite_each_other(shop, monkeypatch):
+    service, port, maker, clock = shop
+    view = await quoted(service)
+    view = await service.commit_checkout(1, view.purchase_id, expected_version=view.version)
+    payment_id = next(b for b in view.blocks if b.type == "payment").payment_id
+    port.fail_next("mock_pay", mode="processing")
+    assert (await port.mock_pay(1, payment_id, "start-processing")).status == "processing"
+    other = MockCommercePort(maker, clock=clock, quote_ttl_seconds=30)
+
+    entered = 0
+    ready = asyncio.Event()
+    transition = port._transition_status
+
+    async def synchronized(db, row, status):
+        nonlocal entered
+        if row.kind == "order":
+            entered += 1
+            if entered == 2:
+                ready.set()
+            await asyncio.wait_for(ready.wait(), 5)
+        await transition(db, row, status)
+
+    monkeypatch.setattr(port, "_transition_status", synchronized)
+    monkeypatch.setattr(other, "_transition_status", synchronized)
+    results = await asyncio.wait_for(
+        asyncio.gather(
+            port.settle_payment(1, payment_id, paid=True),
+            other.settle_payment(1, payment_id, paid=False),
+            return_exceptions=True,
+        ),
+        10,
+    )
+    assert results.count(None) == 1
+    assert all(
+        result is None or isinstance(result, (ProviderRejected, OperationalError))
+        for result in results
+    )
+    current = await port.get_status(1, payment_id)
+    assert current.status in {"paid", "failed"}
+    assert (await port.get_order(1, current.order_id)).status == current.status
 
 
 async def test_concurrent_confirmation_retries_share_one_checkout_generation(shop):

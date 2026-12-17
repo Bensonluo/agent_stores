@@ -581,6 +581,9 @@ def describe(view: CommerceView, *, english: bool = False) -> str:
         "failed": "This mock operation was refused. Review the saved state."
         if english
         else "本次模拟操作被拒绝，请核对已保存状态。",
+        "expired": "The unpaid order's stock reservation expired. Start a new purchase."
+        if english
+        else "未付款订单的库存预留已过期，请重新选择商品并确认。",
     }
     lines = [
         (
@@ -643,6 +646,7 @@ def describe(view: CommerceView, *, english: bool = False) -> str:
                 "paid": "paid" if english else "已付款",
                 "refunded": "refunded" if english else "已退款",
                 "failed": "failed" if english else "失败",
+                "expired": "reservation expired" if english else "库存预留已过期",
             }.get(block.status, "unconfirmed" if english else "结果待核实")
             lines.append(f"{'Order' if english else '订单'}：{block.order_id}")
             if block.payment_id:

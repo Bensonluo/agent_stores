@@ -104,7 +104,14 @@ class PurchaseService:
                     PurchaseSession.owner_user_id == owner_user_id,
                 )
             )
-        return None if row is None else await self.status(owner_user_id, row.id)
+        if row is None:
+            return None
+        view = await self.status(owner_user_id, row.id)
+        if view.stage in {"expired", "failed"}:
+            refreshed = await self._load(owner_user_id, row.id)
+            if refreshed.active_slot is None:
+                return None
+        return view
 
     async def start(self, owner_user_id: int) -> CommerceView:
         current = await self.active(owner_user_id)
@@ -435,7 +442,7 @@ class PurchaseService:
                     payment_id=payment.payment_id,
                     payment_status=payment.status,
                 )
-                if payment.status == "paid":
+                if payment.status in {"paid", "failed", "expired"}:
                     values["active_slot"] = None
             changed = await db.execute(
                 update(PurchaseSession)
@@ -814,7 +821,9 @@ class PurchaseService:
     async def mock_pay(
         self, owner_user_id: int, purchase_id: str, expected_version: int
     ) -> CommerceView:
-        row = await self._load(owner_user_id, purchase_id)
+        row = await self._refresh(owner_user_id, purchase_id)
+        if row.stage == "expired":
+            return await self._view(row)
         async with self.sessions() as db:
             existing = await db.scalar(
                 select(PurchaseOperation).where(
@@ -930,18 +939,24 @@ class PurchaseService:
                         "Operation reconciliation failed (%s)", operation.id, exc_info=True
                     )
             row = await self._load(owner, purchase_id)
-        if row.payment_id is not None and row.active_operation_id is None and row.stage != "paid":
+        if row.order_id is not None and row.active_operation_id is None and row.stage != "paid":
             try:
-                payment = await self.port.get_status(owner, row.payment_id)
-                if (
-                    payment.order_id != row.order_id
-                    or payment.total_minor
-                    != QuoteSnapshot.model_validate(row.quote_snapshot).total_minor
-                ):
-                    raise ProviderUnknown("模拟付款状态不符")
-                if row.payment_status == "processing" and payment.status == "awaiting_payment":
+                quote = QuoteSnapshot.model_validate(row.quote_snapshot)
+                if row.payment_id is not None:
+                    payment = await self.port.get_status(owner, row.payment_id)
+                    if payment.order_id != row.order_id or payment.total_minor != quote.total_minor:
+                        raise ProviderUnknown("模拟付款状态不符")
+                    status = payment.status
+                else:
+                    order = await self.port.get_order(owner, row.order_id)
+                    if order.quote_id != quote.quote_id or order.total_minor != quote.total_minor:
+                        raise ProviderUnknown("模拟订单状态不符")
+                    if order.status != "expired":
+                        return row
+                    status = order.status
+                if row.payment_status == "processing" and status == "awaiting_payment":
                     return row
-                if row.payment_status != payment.status:
+                if row.payment_status != status or (status == "expired" and row.active_slot):
                     async with self.sessions() as db, db.begin():
                         await db.execute(
                             update(PurchaseSession)
@@ -952,10 +967,13 @@ class PurchaseService:
                                 PurchaseSession.active_operation_id.is_(None),
                             )
                             .values(
-                                stage=payment.status,
-                                payment_status=payment.status,
+                                stage=status,
+                                payment_status=status,
                                 version=row.version + 1,
-                                active_slot=None if payment.status == "paid" else row.active_slot,
+                                active_slot=None
+                                if status in {"paid", "failed", "expired"}
+                                else row.active_slot,
+                                error=None if status == "expired" else row.error,
                             )
                         )
             except Exception:
@@ -982,6 +1000,16 @@ class PurchaseService:
             return None
         async with self.sessions() as db:
             confirmation = await db.get(PurchaseConfirmation, row.confirmation_id)
+            order_result = None
+            if row.stage == "awaiting_payment":
+                order_result = await db.scalar(
+                    select(PurchaseOperation.result).where(
+                        PurchaseOperation.purchase_id == row.id,
+                        PurchaseOperation.kind == "order",
+                        PurchaseOperation.generation == row.generation,
+                        PurchaseOperation.status == "completed",
+                    )
+                )
         if (
             confirmation is None
             or confirmation.purchase_id != row.id
@@ -997,6 +1025,14 @@ class PurchaseService:
             quote = QuoteSnapshot.model_validate(confirmation.snapshot)
         except PydanticValidationError:
             return None
+        reservation_expires_at = None
+        if order_result is not None:
+            try:
+                order = OrderSnapshot.model_validate(order_result)
+                if order.order_id == row.order_id:
+                    reservation_expires_at = order.reservation_expires_at
+            except PydanticValidationError:
+                return None
         return ApprovalCard(
             purchase_id=row.id,
             stage=cast(Literal["quoted", "awaiting_payment"], row.stage),
@@ -1016,6 +1052,7 @@ class PurchaseService:
             currency=quote.currency,
             quote_hash=confirmation.snapshot_hash,
             expires_at=as_utc(quote.expires_at),
+            reservation_expires_at=reservation_expires_at,
             purchase_version=row.version,
             generation=row.generation,
         )
@@ -1066,6 +1103,7 @@ class PurchaseService:
             "paid": "模拟付款已核实成功；没有真实扣款。",
             "refunded": "退款已完成，款项已原路退回（模拟）；没有真实扣款。",
             "failed": "模拟业务未完成，请查看说明后再操作。",
+            "expired": "未付款订单的库存预留已过期；请重新选择商品并确认。",
         }
         blocks.append(
             StatusBlock(

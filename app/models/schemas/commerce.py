@@ -16,6 +16,7 @@ CommerceStage = Literal[
     "paid",
     "refunded",
     "failed",
+    "expired",
 ]
 
 
@@ -155,7 +156,8 @@ class OrderSnapshot(CommerceModel):
     quote_id: str
     total_minor: int = Field(ge=0)
     currency: Literal["CNY"] = "CNY"
-    status: Literal["awaiting_payment", "processing", "paid", "refunded", "failed"]
+    status: Literal["awaiting_payment", "processing", "paid", "refunded", "failed", "expired"]
+    reservation_expires_at: datetime | None = None
 
 
 class PaymentSnapshot(CommerceModel):
@@ -163,7 +165,8 @@ class PaymentSnapshot(CommerceModel):
     order_id: str
     total_minor: int = Field(ge=0)
     currency: Literal["CNY"] = "CNY"
-    status: Literal["awaiting_payment", "processing", "paid", "refunded", "failed"]
+    status: Literal["awaiting_payment", "processing", "paid", "refunded", "failed", "expired"]
+    reservation_expires_at: datetime | None = None
 
 
 class RefundSnapshot(CommerceModel):
@@ -258,8 +261,8 @@ class ApprovalCard(CommerceModel):
     and the card total is the amount an order must match. ``confirm_order``
     cards are bound to the quote TTL: once ``expires_at`` passes the card
     disappears because the order it describes can no longer be created.
-    ``confirm_payment`` cards describe an already-created order, so the
-    quote window is informational there, not a payment deadline.
+    ``confirm_payment`` cards describe an already-created order; their
+    optional reservation deadline is separate from the original quote window.
     """
 
     purchase_id: str
@@ -271,6 +274,7 @@ class ApprovalCard(CommerceModel):
     currency: Literal["CNY"] = "CNY"
     quote_hash: str
     expires_at: datetime
+    reservation_expires_at: datetime | None = None
     purchase_version: int = Field(ge=0)
     generation: int = Field(ge=0)
 

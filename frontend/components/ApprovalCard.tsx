@@ -43,8 +43,9 @@ function mmss(seconds: number): string {
 
 export function ApprovalCard({ approval, status, busy, now, isEn, onConfirm, onCancel }: ApprovalCardProps) {
   const orderCard = approval.action === 'confirm_order';
-  const remaining = countdown(approval.expires_at, now);
-  const expired = orderCard && status === 'active' && remaining <= 0;
+  const deadline = orderCard ? approval.expires_at : approval.reservation_expires_at;
+  const remaining = deadline ? countdown(deadline, now) : 0;
+  const expired = Boolean(deadline) && status === 'active' && remaining <= 0;
   const disabled = status !== 'active' || busy || expired;
   const title = approval.action === 'confirm_order'
     ? (isEn ? 'Confirm your order' : '请确认本次下单')
@@ -88,7 +89,11 @@ export function ApprovalCard({ approval, status, busy, now, isEn, onConfirm, onC
           ? (expired
             ? (isEn ? 'Quote expired — request a new quote before ordering.' : '报价已过期，请重新试算后再下单。')
             : (isEn ? `Quote expires in ${mmss(remaining)}` : `报价 ${mmss(remaining)} 后过期`))
-          : (isEn ? 'Order created; awaiting payment.' : '订单已创建，等待支付。')}
+          : deadline
+            ? (expired
+              ? (isEn ? 'Stock reservation expired — start a new purchase.' : '库存预留已过期，请重新购买。')
+              : (isEn ? `Stock reserved for ${mmss(remaining)}` : `库存保留 ${mmss(remaining)}`))
+            : (isEn ? 'Order created; awaiting payment.' : '订单已创建，等待支付。')}
       </p>
       <p className="mt-1 text-xs text-muted-foreground">
         {isEn

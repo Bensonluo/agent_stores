@@ -16,7 +16,7 @@ from app.commerce_provider.errors import (
 )
 from app.commerce_provider.faults import FaultController
 from app.commerce_provider.storage import Database
-from app.models.schemas.commerce import CartLineSelection
+from app.models.schemas.commerce import CartLineSelection, CatalogFilters
 
 OWNER = 1
 
@@ -72,6 +72,30 @@ async def test_full_purchase_flow(core: CommerceProviderCore) -> None:
     assert paid.status == "paid"
     assert (await core.get_order(OWNER, order.order_id)).status == "paid"
     assert (await core.get_status(OWNER, payment.payment_id)).status == "paid"
+
+
+async def test_paid_and_refunded_payments_cannot_be_reopened(core: CommerceProviderCore) -> None:
+    cart = await _purchased_cart(core, _selections(core), "cart-1")
+    quote = await core.prepare_checkout(OWNER, cart.cart_id, 1, "quote-1")
+    order = await core.create_order(OWNER, quote.quote_id, "order-1")
+    payment = await core.create_payment(OWNER, order.order_id, "payment-1")
+    paid = await core.mock_pay(OWNER, payment.payment_id, "pay-1")
+
+    assert core.faults is not None
+    await core.faults.plan(kind="mock_pay", mode="processing_payment", target=payment.payment_id)
+    assert await core.mock_pay(OWNER, payment.payment_id, "pay-again") == paid
+    assert (await core.get_order(OWNER, order.order_id)).status == "paid"
+
+    refund = await core.refund_order(OWNER, order.order_id, "refund-1")
+    assert refund.status == "refunded"
+    # A replay returns the historical receipt, not the current payment state.
+    assert await core.mock_pay(OWNER, payment.payment_id, "pay-1") == paid
+    with pytest.raises(ProviderRejectedError):
+        await core.mock_pay(OWNER, payment.payment_id, "pay-after-refund")
+    assert await core.lookup_operation(OWNER, "pay-after-refund") is None
+    assert (await core.get_status(OWNER, payment.payment_id)).status == "refunded"
+    assert (await core.get_order(OWNER, order.order_id)).status == "refunded"
+    assert await core.refund_order(OWNER, order.order_id, "refund-2") == refund
 
 
 async def test_update_cart_enforces_versions_and_clears_lines(
@@ -163,6 +187,120 @@ async def test_purchase_caps_and_stock_are_enforced(core: CommerceProviderCore) 
         second_quote = await core.prepare_checkout(OWNER, second_cart.cart_id, 1, "quote-2")
         await core.create_order(OWNER, second_quote.quote_id, "order-2")
     assert (await core.get_order(OWNER, order.order_id)).status == "awaiting_payment"
+
+
+async def test_search_tracks_stock_changes_from_another_provider(
+    core: CommerceProviderCore, clock
+) -> None:
+    filters = CatalogFilters(in_stock=False)
+    before = await core.search_products(OWNER, "显示器", filters=filters, page_size=50)
+    item = next(entry for entry in before.items if entry.available_quantity >= 3)
+    writer_db = Database(core.database.path)
+    writer = CommerceProviderCore(
+        writer_db,
+        VirtualCatalog(),
+        clock=clock,
+        faults=FaultController(writer_db, enabled=True),
+    )
+    await writer.search_products(OWNER, "显示器", filters=filters, page_size=50)
+
+    cart = await writer.update_cart_lines(
+        OWNER,
+        None,
+        None,
+        [CartLineSelection(sku_id=item.sku_id, quantity=1)],
+        "shared-cart",
+    )
+    quote = await writer.prepare_checkout(OWNER, cart.cart_id, 1, "shared-quote")
+    assert writer.faults is not None
+    await writer.faults.plan(kind="create_order", mode="unknown_after_commit")
+    with pytest.raises(ProviderUnknownError):
+        await writer.create_order(OWNER, quote.quote_id, "shared-order")
+
+    receipt = await writer.lookup_operation(OWNER, "shared-order")
+    assert receipt is not None
+    order_id = receipt["result"]["order_id"]
+    replay = await writer.create_order(OWNER, quote.quote_id, "shared-order")
+    assert replay.order_id == order_id
+
+    for provider in (core, writer):
+        page = await provider.search_products(OWNER, "显示器", filters=filters, page_size=50)
+        observed = next(entry for entry in page.items if entry.sku_id == item.sku_id)
+        assert observed.available_quantity == item.available_quantity - 1
+        assert (await provider.get_product(OWNER, item.sku_id)).available_quantity == (
+            item.available_quantity - 1
+        )
+
+    reopened_db = Database(core.database.path)
+    await reopened_db.startup()
+    reopened = CommerceProviderCore(reopened_db, VirtualCatalog(), clock=clock)
+    page = await reopened.search_products(OWNER, "显示器", filters=filters, page_size=50)
+    assert (
+        next(entry for entry in page.items if entry.sku_id == item.sku_id).available_quantity
+        == item.available_quantity - 1
+    )
+
+    def adjust(connection) -> None:
+        connection.execute(
+            "UPDATE stock_deltas SET delta = ? WHERE sku_id = ? AND order_id = ?",
+            (-item.available_quantity, item.sku_id, order_id),
+        )
+
+    await writer_db.write(adjust)
+    page = await core.search_products(OWNER, "显示器", filters=filters, page_size=50)
+    assert (
+        next(entry for entry in page.items if entry.sku_id == item.sku_id).available_quantity == 0
+    )
+    in_stock = await core.search_products(OWNER, "显示器", page_size=50)
+    assert item.sku_id not in {entry.sku_id for entry in in_stock.items}
+
+    def restore(connection) -> None:
+        connection.execute(
+            "DELETE FROM stock_deltas WHERE sku_id = ? AND order_id = ?",
+            (item.sku_id, order_id),
+        )
+
+    await writer_db.write(restore)
+    page = await core.search_products(OWNER, "显示器", filters=filters, page_size=50)
+    assert (
+        next(entry for entry in page.items if entry.sku_id == item.sku_id).available_quantity
+        == item.available_quantity
+    )
+
+
+async def test_existing_stock_ledger_remains_searchable_after_upgrade(
+    core: CommerceProviderCore, clock
+) -> None:
+    filters = CatalogFilters(in_stock=False)
+    page = await core.search_products(OWNER, "显示器", filters=filters, page_size=50)
+    item = next(entry for entry in page.items if entry.available_quantity >= 2)
+    selection = [CartLineSelection(sku_id=item.sku_id, quantity=1)]
+    cart = await core.update_cart_lines(OWNER, None, None, selection, "legacy-cart")
+    quote = await core.prepare_checkout(OWNER, cart.cart_id, 1, "legacy-quote")
+    await core.create_order(OWNER, quote.quote_id, "legacy-order")
+
+    def remove_new_schema(connection) -> None:
+        for event in ("insert", "update", "delete"):
+            connection.execute(f"DROP TRIGGER stock_deltas_{event}_generation")
+        connection.execute("DROP TABLE stock_generation")
+
+    await core.database.write(remove_new_schema)
+    await core.database.startup()
+    reader = CommerceProviderCore(Database(core.database.path), VirtualCatalog(), clock=clock)
+    page = await reader.search_products(OWNER, "显示器", filters=filters, page_size=50)
+    assert (
+        next(entry for entry in page.items if entry.sku_id == item.sku_id).available_quantity
+        == item.available_quantity - 1
+    )
+
+    cart = await core.update_cart_lines(OWNER, None, None, selection, "new-cart")
+    quote = await core.prepare_checkout(OWNER, cart.cart_id, 1, "new-quote")
+    await core.create_order(OWNER, quote.quote_id, "new-order")
+    page = await reader.search_products(OWNER, "显示器", filters=filters, page_size=50)
+    assert (
+        next(entry for entry in page.items if entry.sku_id == item.sku_id).available_quantity
+        == item.available_quantity - 2
+    )
 
 
 async def test_quote_expiry_and_uniqueness(core: CommerceProviderCore, clock) -> None:

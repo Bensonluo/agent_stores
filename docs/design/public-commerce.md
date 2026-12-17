@@ -88,6 +88,26 @@ flowchart LR
 - 按稳定 `request_key` 的幂等回执和 operation lookup；
 - 测试专用 reject、unknown-after-commit、processing 故障注入（仅在显式启用时暴露）。
 
+Catalog searches use a transactionally consistent inventory snapshot. When
+multiple provider processes share the same SQLite database, a stock change
+committed by one process is visible to searches started afterwards on the
+others, including after an unknown-after-commit response.
+
+An order reserves stock for 15 minutes by default. The standalone provider
+uses `COMMERCE_PROVIDER_RESERVATION_TTL_SECONDS`; the local mock uses
+`COMMERCE_MOCK_RESERVATION_TTL_SECONDS`. Unpaid reservations expire lazily
+when commerce is accessed, in batches of at most 100, and the order and
+payment become `expired` before stock is released. A payment already in
+`processing` keeps its stock until a definitive settlement; a failed
+settlement releases it, while a successful one keeps it. Replaying an old
+request key returns its original receipt, not the latest order status.
+A refund does not automatically restock an item: a refund alone does not
+establish that merchandise was returned or is saleable. Existing unpaid
+orders without a saved deadline use their creation time plus the configured
+window; new orders retain the deadline recorded at creation. Upgrade API
+consumers to recognize `expired` before restarting an upgraded provider.
+This remains a simulated payment and inventory system.
+
 本地 `commerce_purchases/operations/confirmations` 只保留非语义安全编排：owner 绑定、会话活动购买、展示版本、不可变报价确认、operation 幂等键、unknown 后 lookup 和审计。历史 `commerce_actions` 表保留生产数据但运行时不再读写。provider 的 SQLite 状态位于 Docker volume `commerce_provider_data`，与主 PostgreSQL 备份分开，必须单独备份；清空聊天不取消 provider 订单或付款。
 
 ## HTTP 与前端契约

@@ -128,6 +128,32 @@ test('a payment card shows no quote countdown and its label is 确认支付', ()
   expect(confirmButton().disabled).toBe(false);
 });
 
+test('a payment card uses the stock reservation deadline, not the quote deadline', () => {
+  const now = Date.parse('2026-11-11T00:00:00Z');
+  const approval = payApproval({
+    expires_at: '2020-01-01T00:00:00Z',
+    reservation_expires_at: '2026-11-11T00:02:00Z',
+  });
+  act(() => {
+    root = createRoot(container);
+    root.render(
+      <ApprovalCard approval={approval} status="active" busy={false} now={now} isEn={false}
+        onConfirm={() => {}} onCancel={() => {}} />
+    );
+  });
+  expect(container.querySelector('[data-approval-meta]')?.textContent).toContain('02:00');
+  expect(confirmButton().disabled).toBe(false);
+  act(() => {
+    root!.render(
+      <ApprovalCard approval={approval} status="active" busy={false} now={now + 120_000} isEn={false}
+        onConfirm={() => {}} onCancel={() => {}} />
+    );
+  });
+  expect(container.querySelector('[data-approval-meta]')?.textContent).toContain('库存预留已过期');
+  expect(confirmButton().disabled).toBe(true);
+  expect(cancelButton().disabled).toBe(true);
+});
+
 test('an expired or completed order card disables both buttons', () => {
   const now = Date.parse('2026-11-11T00:00:00Z');
   act(() => {
@@ -150,6 +176,32 @@ test('an expired or completed order card disables both buttons', () => {
 });
 
 // ── Chat integration ───────────────────────────────────────────────────────
+
+test('a payment reservation deadline survives the streamed completion', async () => {
+  historyRows = [];
+  const deadline = new Date(Date.now() + 120_000).toISOString();
+  override = url => url.pathname.endsWith('/chat/stream')
+    ? streamReply(102, '订单已创建。', payApproval({
+        expires_at: '2020-01-01T00:00:00Z',
+        reservation_expires_at: deadline,
+      }))
+    : undefined;
+  await mount();
+  await send('查看付款');
+  expect(card()?.getAttribute('data-approval-status')).toBe('active');
+  expect(container.querySelector('[data-approval-meta]')?.textContent).toContain('库存保留');
+  expect(confirmButton().disabled).toBe(false);
+});
+
+test('an invalid reservation deadline cannot activate a payment card', async () => {
+  historyRows = [];
+  override = url => url.pathname.endsWith('/chat/stream')
+    ? streamReply(102, '订单已创建。', payApproval({ reservation_expires_at: 'not-a-date' }))
+    : undefined;
+  await mount();
+  await send('查看付款');
+  expect(card()).toBeNull();
+});
 
 test('a completion with approval renders one card whose amounts follow the card, not the reply text', async () => {
   historyRows = []; let nextId = 102;

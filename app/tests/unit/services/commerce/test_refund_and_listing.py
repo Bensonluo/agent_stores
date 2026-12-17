@@ -19,6 +19,7 @@ from app.models.database.commerce import PurchaseOperation, PurchaseSession
 from app.models.database.user import User
 from app.models.schemas.commerce import CartLineSelection, CommerceView
 from app.services.commerce.mock_port import MockCommercePort
+from app.services.commerce.port import ProviderRejected
 from app.services.commerce.service import PurchaseService
 from app.services.commerce.timeline import (
     build_timeline,
@@ -104,6 +105,35 @@ async def test_refund_paid_order_once(shop):
     second = await port.refund_order(1, order_id, "rk-b")
     assert first.refund_id == second.refund_id
     assert first.status == "refunded"
+
+
+async def test_mock_payment_stays_terminal_across_retries_and_refunds(shop):
+    service, maker, _clock, port = shop
+    view = await paid_journey(service)
+    async with maker() as db:
+        purchase = await db.get(PurchaseSession, view.purchase_id)
+        assert purchase is not None
+        order_id, payment_id = purchase.order_id, purchase.payment_id
+    assert order_id is not None and payment_id is not None
+
+    with pytest.raises(ProviderRejected):
+        await port.create_payment(1, order_id, "duplicate-payment")
+    port.fail_next("mock_pay", mode="processing")
+    receipt = await port.mock_pay(1, payment_id, "repeat-paid")
+    assert receipt.status == "paid"
+    assert (await port.get_order(1, order_id)).status == "paid"
+    assert (await port.get_status(1, payment_id)).status == "paid"
+
+    refunded = await service.refund(1, view.purchase_id, view.version)
+    assert refunded.stage == "refunded"
+    assert await port.mock_pay(1, payment_id, "repeat-paid") == receipt
+    with pytest.raises(ProviderRejected):
+        await port.mock_pay(1, payment_id, "pay-after-refund")
+    with pytest.raises(ProviderRejected):
+        await port.create_payment(1, order_id, "payment-after-refund")
+    assert (await port.get_order(1, order_id)).status == "refunded"
+    assert (await port.get_status(1, payment_id)).status == "refunded"
+    assert (await service.status(1, view.purchase_id)).stage == "refunded"
 
 
 async def order_id_for(maker: async_sessionmaker[AsyncSession], purchase_id: str) -> str:

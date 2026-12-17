@@ -38,7 +38,9 @@ def create_commerce_port(
             chosen.COMMERCE_PROVIDER_TIMEOUT_SECONDS,
         )
     else:
-        generated = MockCommercePort(sessions)
+        generated = MockCommercePort(
+            sessions, reservation_ttl_seconds=chosen.COMMERCE_MOCK_RESERVATION_TTL_SECONDS
+        )
 
     if not chosen.COMMERCE_EXTERNAL_PROVIDER_URL:
         return generated

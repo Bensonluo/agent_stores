@@ -144,6 +144,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         database,
         VirtualCatalog(_load_taxonomy(settings.taxonomy_path)),
         quote_ttl_seconds=settings.quote_ttl_seconds,
+        reservation_ttl_seconds=settings.reservation_ttl_seconds,
         faults=faults,
         dynamic_category_limit=settings.dynamic_category_limit,
     )

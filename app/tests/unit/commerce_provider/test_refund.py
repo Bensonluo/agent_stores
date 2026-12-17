@@ -19,11 +19,14 @@ from __future__ import annotations
 
 import asyncio
 import sqlite3
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
 
 from app.commerce_provider.api import create_app
+from app.commerce_provider.catalog import VirtualCatalog
+from app.commerce_provider.core import CommerceProviderCore
 from app.commerce_provider.settings import CommerceProviderSettings
 from app.commerce_provider.storage import SCHEMA, Database
 
@@ -137,6 +140,21 @@ async def test_refund_on_a_paid_order_succeeds_and_is_idempotent(tmp_path: Any) 
             assert again.status_code == 200, again.text
             assert again.json()["refund_id"] == "ref_" + ids["order_id"]
 
+        refused = await client.post(
+            f"/commerce/payments/{ids['payment_id']}/sandbox-pay",
+            headers=AUTH,
+            json={"owner_user_id": 1, "request_key": "pay-after-refund"},
+        )
+        assert refused.status_code == 422
+        assert refused.json()["error"]["code"] == "rejected"
+        historical = await client.post(
+            f"/commerce/payments/{ids['payment_id']}/sandbox-pay",
+            headers=AUTH,
+            json={"owner_user_id": 1, "request_key": "sandbox-1"},
+        )
+        assert historical.status_code == 200
+        assert historical.json()["status"] == "paid"
+
         order = (
             await client.get(
                 f"/commerce/orders/{ids['order_id']}", headers=AUTH, params={"owner_user_id": 1}
@@ -206,7 +224,7 @@ async def test_refund_of_an_unpaid_order_is_rejected_not_unknown(tmp_path: Any) 
 
 def _legacy_file(path: str) -> None:
     """A file written under the pre-fix schema, with one paid order in it."""
-    legacy = SCHEMA.replace(", 'failed', 'refunded'))", ", 'failed'))")
+    legacy = SCHEMA.replace(", 'failed', 'refunded', 'expired'))", ", 'failed'))")
     assert "'refunded'" not in legacy, "legacy schema must not admit refunded"
     conn = sqlite3.connect(path)
     conn.executescript(legacy)
@@ -254,6 +272,43 @@ async def test_a_legacy_file_is_rebuilt_to_admit_refunded(tmp_path: Any) -> None
     conn.commit()
 
 
+async def test_legacy_unpaid_order_expires_after_schema_upgrade(tmp_path: Any) -> None:
+    path = str(tmp_path / "legacy-reservation.sqlite3")
+    _legacy_file(path)
+    catalog = VirtualCatalog()
+    item = catalog.search(query="显示器", page_size=1).items[0]
+    created = datetime(2026, 10, 29, tzinfo=UTC)
+    conn = sqlite3.connect(path)
+    conn.execute("DROP TABLE stock_releases")
+    conn.execute("DROP TABLE order_reservations")
+    conn.execute(
+        "UPDATE orders SET status = 'awaiting_payment', created_at = ?, updated_at = ?",
+        (created.isoformat(), created.isoformat()),
+    )
+    conn.execute("UPDATE payments SET status = 'awaiting_payment'")
+    conn.execute("UPDATE stock_deltas SET sku_id = ?", (item.sku_id,))
+    conn.commit()
+    conn.close()
+
+    class Clock:
+        now = created + timedelta(seconds=899)
+
+        def __call__(self) -> datetime:
+            return self.now
+
+    clock = Clock()
+    database = Database(path)
+    await database.startup()
+    core = CommerceProviderCore(database, catalog, clock=clock)
+    assert (
+        await core.get_product(7, item.sku_id)
+    ).available_quantity == item.available_quantity - 1
+    clock.now += timedelta(seconds=1)
+    assert (await core.get_status(7, "pay_old")).status == "expired"
+    assert (await core.get_order(7, "o_old")).status == "expired"
+    assert (await core.get_product(7, item.sku_id)).available_quantity == item.available_quantity
+
+
 async def test_the_rebuild_runs_once_and_never_twice(tmp_path: Any) -> None:
     path = str(tmp_path / "idempotent.sqlite3")
     _legacy_file(path)
@@ -298,7 +353,7 @@ async def test_startup_is_safe_under_concurrent_starts(tmp_path: Any) -> None:
     race itself into a corrupted schema."""
     path = str(tmp_path / "concurrent.sqlite3")
     _legacy_file(path)
-    await asyncio.gather(Database(path).startup(), Database(path).startup())
+    await asyncio.gather(*(Database(path).startup() for _ in range(6)))
     conn = sqlite3.connect(path)
     for table in ("orders", "payments"):
         sql = conn.execute("SELECT sql FROM sqlite_master WHERE name = ?", (table,)).fetchone()[0]

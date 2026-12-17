@@ -49,6 +49,7 @@ from app.models.schemas.commerce import (
 from app.models.schemas.commerce_taxonomy import RegistryCategory, RegistryTaxonomy
 
 MAX_CART_LINES = 50
+EXPIRY_BATCH_SIZE = 100
 
 
 def utc_now() -> datetime:
@@ -89,6 +90,7 @@ class CommerceProviderCore:
         *,
         clock: Callable[[], datetime] = utc_now,
         quote_ttl_seconds: int = 300,
+        reservation_ttl_seconds: int = 900,
         faults: FaultController | None = None,
         dynamic_category_limit: int = 200,
     ) -> None:
@@ -96,9 +98,10 @@ class CommerceProviderCore:
         self.catalog = catalog
         self.clock = clock
         self.quote_ttl_seconds = quote_ttl_seconds
+        self.reservation_ttl_seconds = reservation_ttl_seconds
         self.faults = faults
         self.dynamic_category_limit = dynamic_category_limit
-        self._stock_delta_cache: dict[str, int] | None = None
+        self._stock_delta_cache: tuple[int, dict[str, int]] | None = None
         self._registry_taxonomy: RegistryTaxonomy | None = None
         # Serializes mint transactions with their in-memory registration so the
         # registration order always equals the committed seq order; SKU
@@ -106,6 +109,71 @@ class CommerceProviderCore:
         self._mint_lock = asyncio.Lock()
 
     # --- shared plumbing ----------------------------------------------------
+    def _reservation_deadline(self, row: sqlite3.Row) -> datetime | None:
+        deadline = row["reservation_expires_at"]
+        if deadline is not None:
+            return from_iso(str(deadline))
+        if str(row["order_status"]) == "awaiting_payment":
+            return from_iso(str(row["order_created_at"])) + timedelta(
+                seconds=self.reservation_ttl_seconds
+            )
+        return None
+
+    async def _expire_reservations(self, order_id: str | None = None) -> None:
+        now = to_iso(self.clock())
+        query = (
+            "SELECT o.order_id, o.created_at, r.expires_at FROM orders o "
+            "LEFT JOIN order_reservations r ON r.order_id = o.order_id "
+            "WHERE o.status = 'awaiting_payment' "
+            "AND COALESCE(julianday(r.expires_at), "
+            "julianday(o.created_at) + ? / 86400.0) <= julianday(?) "
+            "AND (? IS NULL OR o.order_id = ?) "
+            "AND NOT EXISTS (SELECT 1 FROM payments p WHERE p.order_id = o.order_id "
+            "AND p.status != 'awaiting_payment') "
+            "ORDER BY o.created_at, o.order_id LIMIT ?"
+        )
+        params = (self.reservation_ttl_seconds, now, order_id, order_id, EXPIRY_BATCH_SIZE)
+        due = await self.database.read(
+            lambda connection: connection.execute(query, params).fetchone() is not None
+        )
+        if not due:
+            return
+
+        def expire(connection: sqlite3.Connection) -> None:
+            for row in connection.execute(query, params).fetchall():
+                identifier = str(row["order_id"])
+                deadline = row["expires_at"]
+                if deadline is None:
+                    deadline = to_iso(
+                        from_iso(str(row["created_at"]))
+                        + timedelta(seconds=self.reservation_ttl_seconds)
+                    )
+                connection.execute(
+                    "INSERT OR IGNORE INTO order_reservations (order_id, expires_at) VALUES (?, ?)",
+                    (identifier, deadline),
+                )
+                connection.execute(
+                    "UPDATE orders SET status = 'expired', updated_at = ? WHERE order_id = ?",
+                    (now, identifier),
+                )
+                connection.execute(
+                    "UPDATE payments SET status = 'expired', updated_at = ? "
+                    "WHERE order_id = ? AND status = 'awaiting_payment'",
+                    (now, identifier),
+                )
+                self._release_stock(connection, identifier, now)
+
+        await self.database.write(expire)
+
+    @staticmethod
+    def _release_stock(connection: sqlite3.Connection, order_id: str, now: str) -> None:
+        connection.execute(
+            "INSERT OR IGNORE INTO stock_releases (sku_id, order_id, delta, created_at) "
+            "SELECT sku_id, order_id, -delta, ? FROM stock_deltas "
+            "WHERE order_id = ? AND delta < 0",
+            (now, order_id),
+        )
+
     @staticmethod
     def _require_owner(owner_user_id: int) -> None:
         if type(owner_user_id) is not int or owner_user_id <= 0:
@@ -158,6 +226,7 @@ class CommerceProviderCore:
         work: Callable[[sqlite3.Connection, bool], dict[str, Any]],
     ) -> dict[str, Any]:
         self._require_owner(owner)
+        await self._expire_reservations()
         digest = request_hash({"kind": kind, "arguments": arguments})
 
         def read_receipt(connection: sqlite3.Connection) -> _Receipt | None:
@@ -198,9 +267,6 @@ class CommerceProviderCore:
 
         try:
             result = await self.database.write(transaction)
-            # Do this before any post-commit fault can raise: the provider has
-            # already committed, so displayed stock must not stay stale.
-            self._invalidate_stock_cache()
         except sqlite3.IntegrityError as exc:
             # Another request with the same key committed concurrently.
             receipt = await self.database.read(read_receipt)
@@ -222,27 +288,38 @@ class CommerceProviderCore:
 
     # --- catalog ------------------------------------------------------------
     async def _stock_deltas(self) -> dict[str, int]:
-        if self._stock_delta_cache is None:
+        cached = self._stock_delta_cache
 
-            def work(connection: sqlite3.Connection) -> list[sqlite3.Row]:
-                return connection.execute(
-                    "SELECT sku_id, COALESCE(SUM(delta), 0) AS total "
-                    "FROM stock_deltas GROUP BY sku_id"
-                ).fetchall()
+        def work(connection: sqlite3.Connection) -> tuple[int, dict[str, int]]:
+            # Both reads must use one SQLite snapshot: the generation and the
+            # aggregated deltas must describe the same committed state.
+            connection.execute("BEGIN")
+            generation = int(
+                connection.execute(
+                    "SELECT generation FROM stock_generation WHERE singleton = 1"
+                ).fetchone()["generation"]
+            )
+            if cached is not None and cached[0] == generation:
+                return cached
+            rows = connection.execute(
+                "SELECT sku_id, COALESCE(SUM(delta), 0) AS total FROM ("
+                "SELECT sku_id, delta FROM stock_deltas UNION ALL "
+                "SELECT sku_id, delta FROM stock_releases) GROUP BY sku_id"
+            ).fetchall()
+            return generation, {str(row["sku_id"]): int(row["total"]) for row in rows}
 
-            rows = await self.database.read(work)
-            self._stock_delta_cache = {str(row["sku_id"]): int(row["total"]) for row in rows}
-        return self._stock_delta_cache
-
-    def _invalidate_stock_cache(self) -> None:
-        self._stock_delta_cache = None
+        snapshot = await self.database.read(work)
+        self._stock_delta_cache = snapshot
+        return snapshot[1]
 
     def _deltas_for(self, connection: sqlite3.Connection, sku_ids: list[str]) -> dict[str, int]:
         if not sku_ids:
             return {}
         placeholders = ",".join("?" for _ in sku_ids)
         rows = connection.execute(
-            "SELECT sku_id, COALESCE(SUM(delta), 0) AS total FROM stock_deltas "
+            "SELECT sku_id, COALESCE(SUM(delta), 0) AS total FROM ("
+            "SELECT sku_id, delta FROM stock_deltas UNION ALL "
+            "SELECT sku_id, delta FROM stock_releases) "
             f"WHERE sku_id IN ({placeholders}) GROUP BY sku_id",
             sku_ids,
         ).fetchall()
@@ -259,6 +336,7 @@ class CommerceProviderCore:
         page_token: str | None = None,
     ) -> CatalogPage:
         self._require_owner(owner_user_id)
+        await self._expire_reservations()
         deltas = await self._stock_deltas()
         return await asyncio.to_thread(
             self.catalog.search,
@@ -299,10 +377,13 @@ class CommerceProviderCore:
         n = self.catalog.parse_sku_id(sku_id)
         if n is None:
             raise ProviderNotFoundError("模拟商品不存在")
+        await self._expire_reservations()
 
         def work(connection: sqlite3.Connection) -> int:
             row = connection.execute(
-                "SELECT COALESCE(SUM(delta), 0) AS total FROM stock_deltas WHERE sku_id = ?",
+                "SELECT COALESCE(SUM(delta), 0) AS total FROM ("
+                "SELECT sku_id, delta FROM stock_deltas UNION ALL "
+                "SELECT sku_id, delta FROM stock_releases) WHERE sku_id = ?",
                 (sku_id,),
             ).fetchone()
             return int(row["total"]) if row is not None else 0
@@ -812,7 +893,9 @@ class CommerceProviderCore:
                 if int(stored["unit_price_minor"]) != current.unit_price_minor:
                     raise ProviderRejectedError("模拟价格变化，需要重新确认")
             order_id = "o_" + uuid4().hex
-            now = to_iso(self.clock())
+            now_moment = self.clock()
+            now = to_iso(now_moment)
+            deadline = now_moment + timedelta(seconds=self.reservation_ttl_seconds)
             total = int(quote_row["total_minor"])
             connection.execute(
                 "INSERT INTO orders (order_id, owner_user_id, quote_id, total_minor, currency, "
@@ -838,11 +921,16 @@ class CommerceProviderCore:
                 "VALUES (?, ?, ?, ?)",
                 [(line.sku_id, order_id, -line.quantity, now) for line in current_lines],
             )
+            connection.execute(
+                "INSERT INTO order_reservations (order_id, expires_at) VALUES (?, ?)",
+                (order_id, to_iso(deadline)),
+            )
             return OrderSnapshot(
                 order_id=order_id,
                 quote_id=quote_id,
                 total_minor=total,
                 status="awaiting_payment",
+                reservation_expires_at=deadline,
             ).model_dump(mode="json")
 
         result = await self._mutate(
@@ -853,11 +941,14 @@ class CommerceProviderCore:
 
     async def get_order(self, owner_user_id: int, order_id: str) -> OrderSnapshot:
         self._require_owner(owner_user_id)
+        await self._expire_reservations(order_id)
 
         def work(connection: sqlite3.Connection) -> dict[str, Any]:
             row = connection.execute(
-                "SELECT order_id, owner_user_id, quote_id, total_minor, currency, status "
-                "FROM orders WHERE order_id = ?",
+                "SELECT o.order_id, o.owner_user_id, o.quote_id, o.total_minor, o.currency, "
+                "o.status, o.status AS order_status, o.created_at AS order_created_at, "
+                "r.expires_at AS reservation_expires_at FROM orders o "
+                "LEFT JOIN order_reservations r ON r.order_id = o.order_id WHERE o.order_id = ?",
                 (order_id,),
             ).fetchone()
             if row is None or int(row["owner_user_id"]) != owner_user_id:
@@ -868,6 +959,7 @@ class CommerceProviderCore:
                 "total_minor": int(row["total_minor"]),
                 "currency": "CNY",
                 "status": str(row["status"]),
+                "reservation_expires_at": self._reservation_deadline(row),
             }
 
         return OrderSnapshot.model_validate(await self.database.read(work))
@@ -877,8 +969,11 @@ class CommerceProviderCore:
         self, connection: sqlite3.Connection, owner: int, payment_id: str
     ) -> sqlite3.Row:
         row = connection.execute(
-            "SELECT payment_id, owner_user_id, order_id, total_minor, status "
-            "FROM payments WHERE payment_id = ?",
+            "SELECT p.payment_id, p.owner_user_id, p.order_id, p.total_minor, p.status, "
+            "o.status AS order_status, o.created_at AS order_created_at, "
+            "r.expires_at AS reservation_expires_at FROM payments p "
+            "JOIN orders o ON o.order_id = p.order_id "
+            "LEFT JOIN order_reservations r ON r.order_id = o.order_id WHERE p.payment_id = ?",
             (payment_id,),
         ).fetchone()
         if row is None or int(row["owner_user_id"]) != owner:
@@ -892,12 +987,18 @@ class CommerceProviderCore:
 
         def work(connection: sqlite3.Connection, _processing: bool) -> dict[str, Any]:
             order_row = connection.execute(
-                "SELECT order_id, owner_user_id, total_minor, status FROM orders WHERE order_id = ?",
+                "SELECT o.order_id, o.owner_user_id, o.total_minor, o.status, "
+                "o.status AS order_status, o.created_at AS order_created_at, "
+                "r.expires_at AS reservation_expires_at FROM orders o "
+                "LEFT JOIN order_reservations r ON r.order_id = o.order_id WHERE o.order_id = ?",
                 (order_id,),
             ).fetchone()
             if order_row is None or int(order_row["owner_user_id"]) != owner_user_id:
                 raise ProviderNotFoundError("模拟订单不可用")
-            if str(order_row["status"]) != "awaiting_payment":
+            deadline = self._reservation_deadline(order_row)
+            if str(order_row["status"]) != "awaiting_payment" or (
+                deadline is not None and deadline <= self.clock()
+            ):
                 raise ProviderRejectedError("订单当前状态不能创建付款")
             existing = connection.execute(
                 "SELECT payment_id FROM payments WHERE order_id = ?", (order_id,)
@@ -909,6 +1010,7 @@ class CommerceProviderCore:
                 order_id=order_id,
                 total_minor=int(order_row["total_minor"]),
                 status="awaiting_payment",
+                reservation_expires_at=deadline,
             )
             now = to_iso(self.clock())
             connection.execute(
@@ -940,7 +1042,16 @@ class CommerceProviderCore:
         def work(connection: sqlite3.Connection, processing: bool) -> dict[str, Any]:
             row = self._fetch_payment(connection, owner_user_id, payment_id)
             status = str(row["status"])
-            if status in {"processing", "failed"}:
+            if status == "paid":
+                return PaymentSnapshot(
+                    payment_id=payment_id,
+                    order_id=str(row["order_id"]),
+                    total_minor=int(row["total_minor"]),
+                    status="paid",
+                    reservation_expires_at=self._reservation_deadline(row),
+                ).model_dump(mode="json")
+            deadline = self._reservation_deadline(row)
+            if status != "awaiting_payment" or (deadline is not None and deadline <= self.clock()):
                 raise ProviderRejectedError("原模拟付款仍处理中或已终止，不能再次付款")
             new_status = "processing" if processing else "paid"
             now = to_iso(self.clock())
@@ -957,6 +1068,7 @@ class CommerceProviderCore:
                 order_id=str(row["order_id"]),
                 total_minor=int(row["total_minor"]),
                 status=new_status,
+                reservation_expires_at=deadline,
             ).model_dump(mode="json")
 
         result = await self._mutate(
@@ -1019,6 +1131,12 @@ class CommerceProviderCore:
 
     async def get_status(self, owner_user_id: int, payment_id: str) -> PaymentSnapshot:
         self._require_owner(owner_user_id)
+        order_id = await self.database.read(
+            lambda connection: str(
+                self._fetch_payment(connection, owner_user_id, payment_id)["order_id"]
+            )
+        )
+        await self._expire_reservations(order_id)
 
         def work(connection: sqlite3.Connection) -> dict[str, Any]:
             row = self._fetch_payment(connection, owner_user_id, payment_id)
@@ -1028,6 +1146,7 @@ class CommerceProviderCore:
                 "total_minor": int(row["total_minor"]),
                 "currency": "CNY",
                 "status": str(row["status"]),
+                "reservation_expires_at": self._reservation_deadline(row),
             }
 
         return PaymentSnapshot.model_validate(await self.database.read(work))
@@ -1053,11 +1172,14 @@ class CommerceProviderCore:
                 "UPDATE orders SET status = ?, updated_at = ? WHERE order_id = ?",
                 (new_status, now, str(row["order_id"])),
             )
+            if not paid:
+                self._release_stock(connection, str(row["order_id"]), now)
             return PaymentSnapshot(
                 payment_id=payment_id,
                 order_id=str(row["order_id"]),
                 total_minor=int(row["total_minor"]),
                 status=new_status,
+                reservation_expires_at=self._reservation_deadline(row),
             ).model_dump(mode="json")
 
         return PaymentSnapshot.model_validate(await self.database.write(work))

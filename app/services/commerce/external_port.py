@@ -55,7 +55,10 @@ path prefix. Optional keys are omitted when unset:
 
 ``request_key`` is the idempotency key for every mutating endpoint: replaying
 it with identical arguments must return the recorded receipt; replaying it with
-different arguments must answer HTTP 409.
+different arguments must answer HTTP 409. A receipt records the original result,
+not necessarily the current order or payment status; use the read endpoints for
+current state. A new payment request cannot reverse a refund, and repeating a
+completed payment does not start another attempt.
 
 Errors: a 4xx body ``{"error": {"code": str, "message": str}}`` (or a flat
 ``message``/``detail`` string) is a definitive refusal — ProviderRejected.

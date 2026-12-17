@@ -31,6 +31,7 @@ class CommerceProviderSettings(BaseSettings):
     )
     auth_token: str = DEFAULT_AUTH_TOKEN
     quote_ttl_seconds: int = Field(default=300, ge=1)
+    reservation_ttl_seconds: int = Field(default=900, ge=1, le=86_400)
     faults_enabled: bool = False
     dynamic_category_limit: int = Field(
         default=200,

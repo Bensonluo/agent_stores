@@ -792,6 +792,9 @@ class Settings(BaseSettings):
         ge=0,
         description="Rolling 24h per-visitor paid-order spend cap in minor units; 0 disables",
     )
+    COMMERCE_MOCK_RESERVATION_TTL_SECONDS: int = Field(
+        default=900, ge=1, le=86_400, description="Unpaid mock-order stock reservation window"
+    )
     COMMERCE_MOCK_DATABASE_PATH: str = Field(
         default="commerce_mock.sqlite3",
         description=(

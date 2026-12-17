@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any, cast
 from uuid import uuid4
 
-from sqlalchemy import Table, create_engine, select, update
+from sqlalchemy import Table, create_engine, func, select, text, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
@@ -54,6 +54,7 @@ from app.services.commerce.port import (
 )
 
 PAGE_SIZE_MAX = 50
+EXPIRY_BATCH_SIZE = 100
 
 # Compact family spec: the provider expands families × variants into the full
 # SKU list with derived prices, stock and per-SKU order limits.
@@ -202,10 +203,12 @@ class MockCommercePort:
         *,
         clock: Callable[[], datetime] = utc_now,
         quote_ttl_seconds: int = 300,
+        reservation_ttl_seconds: int = 900,
     ) -> None:
         self.sessions = sessions
         self.clock = clock
         self.quote_ttl_seconds = quote_ttl_seconds
+        self.reservation_ttl_seconds = reservation_ttl_seconds
         self._faults: dict[str, str] = {}
         # Runtime-minted dynamic categories: in-memory in mock mode, deduped
         # by normalized name against the static taxonomy and each other.
@@ -286,6 +289,110 @@ class MockCommercePort:
         return row
 
     @staticmethod
+    async def _transition_status(
+        db: AsyncSession,
+        row: MockCommerceObject,
+        status: str,
+        *,
+        reservation_expires_at: str | None = None,
+    ) -> None:
+        payload = {**row.payload, "status": status}
+        if reservation_expires_at is not None:
+            payload["reservation_expires_at"] = reservation_expires_at
+        changed = await db.execute(
+            update(MockCommerceObject)
+            .where(
+                MockCommerceObject.id == row.id,
+                MockCommerceObject.version == row.version,
+            )
+            .values(version=row.version + 1, payload=payload)
+            .returning(MockCommerceObject.id)
+        )
+        if changed.scalar_one_or_none() is None:
+            raise ProviderRejected("模拟付款状态已变化，请核实状态")
+
+    def _reservation_deadline(self, order: MockCommerceObject) -> datetime:
+        raw = order.payload.get("reservation_expires_at")
+        if raw:
+            return as_utc(datetime.fromisoformat(str(raw).replace("Z", "+00:00")))
+        return as_utc(order.created_at) + timedelta(seconds=self.reservation_ttl_seconds)
+
+    async def _release_stock(self, db: AsyncSession, order: MockCommerceObject) -> None:
+        quote = QuoteSnapshot.model_validate(
+            (
+                await self._object(db, str(order.payload["quote_id"]), order.owner_user_id, "quote")
+            ).payload
+        )
+        for line in quote.lines:
+            stock = await self._object(db, "stock:" + line.sku_id, 0, "stock")
+            item = CatalogItem.model_validate(stock.payload)
+            changed = await db.execute(
+                update(MockCommerceObject)
+                .where(
+                    MockCommerceObject.id == stock.id,
+                    MockCommerceObject.version == stock.version,
+                )
+                .values(
+                    version=stock.version + 1,
+                    payload={
+                        **stock.payload,
+                        "available_quantity": item.available_quantity + line.quantity,
+                    },
+                )
+                .returning(MockCommerceObject.id)
+            )
+            if changed.scalar_one_or_none() is None:
+                raise ProviderRejected("模拟库存状态已变化，请核实状态")
+
+    async def _expire_reservations(self, order_id: str | None = None) -> None:
+        now = as_utc(self.clock())
+        deadline = func.coalesce(
+            func.julianday(MockCommerceObject.payload["reservation_expires_at"].as_string()),
+            func.julianday(MockCommerceObject.created_at) + self.reservation_ttl_seconds / 86400.0,
+        )
+        statement = (
+            select(MockCommerceObject)
+            .where(
+                MockCommerceObject.kind == "order",
+                MockCommerceObject.payload["status"].as_string() == "awaiting_payment",
+                deadline <= func.julianday(now.isoformat()),
+            )
+            .order_by(deadline, MockCommerceObject.id)
+            .limit(EXPIRY_BATCH_SIZE)
+        )
+        if order_id is not None:
+            statement = statement.where(MockCommerceObject.id == order_id)
+        async with self.sessions() as db:
+            if (await db.scalar(statement)) is None:
+                return
+        async with self.sessions() as db:
+            try:
+                await db.execute(text("BEGIN IMMEDIATE"))
+                orders = (await db.scalars(statement)).all()
+                for order in orders:
+                    payment = await db.scalar(
+                        select(MockCommerceObject).where(
+                            MockCommerceObject.kind == "payment",
+                            MockCommerceObject.parent_id == order.id,
+                        )
+                    )
+                    if payment is not None and payment.payload["status"] != "awaiting_payment":
+                        continue
+                    expires_at = self._reservation_deadline(order).isoformat()
+                    await self._transition_status(
+                        db, order, "expired", reservation_expires_at=expires_at
+                    )
+                    if payment is not None:
+                        await self._transition_status(
+                            db, payment, "expired", reservation_expires_at=expires_at
+                        )
+                    await self._release_stock(db, order)
+                await db.commit()
+            except SQLAlchemyError as exc:
+                await db.rollback()
+                raise ProviderUnknown("模拟库存结果未确认，请查询原订单") from exc
+
+    @staticmethod
     def _matches(item: CatalogItem, terms: list[str]) -> bool:
         if not terms:
             return True
@@ -329,6 +436,7 @@ class MockCommercePort:
                 raise ProviderRejected("模拟分页游标无效")
             offset = int(page_token)
         await self._seed()
+        await self._expire_reservations()
         async with self.sessions() as db:
             rows = (
                 await db.scalars(
@@ -472,6 +580,7 @@ class MockCommercePort:
         if type(owner_user_id) is not int or owner_user_id <= 0:
             raise ProviderRejected("模拟访问身份无效")
         await self._seed()
+        await self._expire_reservations()
         async with self.sessions() as db:
             row = await self._object(db, "stock:" + sku_id, 0, "stock")
             if "max_order_quantity" not in row.payload:
@@ -486,6 +595,7 @@ class MockCommercePort:
         arguments: dict[str, Any],
         work: Callable[[AsyncSession], Awaitable[dict[str, Any]]],
     ) -> dict[str, Any]:
+        await self._expire_reservations()
         digest = request_hash({"kind": kind, "arguments": arguments})
 
         async def existing() -> dict[str, Any] | None:
@@ -706,6 +816,8 @@ class MockCommercePort:
                 quote_id=quote_id,
                 total_minor=quote.total_minor,
                 status="awaiting_payment",
+                reservation_expires_at=as_utc(self.clock())
+                + timedelta(seconds=self.reservation_ttl_seconds),
             )
             changed = await db.execute(
                 update(MockCommerceObject)
@@ -763,11 +875,24 @@ class MockCommercePort:
             order = OrderSnapshot.model_validate(
                 (await self._object(db, order_id, owner_user_id, "order")).payload
             )
+            order_row = await self._object(db, order_id, owner_user_id, "order")
+            deadline = self._reservation_deadline(order_row)
+            if order.status != "awaiting_payment" or deadline <= as_utc(self.clock()):
+                raise ProviderRejected("订单当前状态不能创建付款")
+            existing = await db.scalar(
+                select(MockCommerceObject.id).where(
+                    MockCommerceObject.kind == "payment",
+                    MockCommerceObject.parent_id == order_id,
+                )
+            )
+            if existing is not None:
+                raise ProviderRejected("该订单已有付款记录")
             payment = PaymentSnapshot(
                 payment_id="mp_" + str(uuid4()),
                 order_id=order_id,
                 total_minor=order.total_minor,
                 status=order.status,
+                reservation_expires_at=deadline,
             )
             result = payment.model_dump(mode="json")
             db.add(
@@ -793,16 +918,20 @@ class MockCommercePort:
         async def work(db: AsyncSession) -> dict[str, Any]:
             row = await self._object(db, payment_id, owner_user_id, "payment")
             payment = PaymentSnapshot.model_validate(row.payload)
-            if payment.status not in {"awaiting_payment", "paid"}:
+            order = await self._object(db, payment.order_id, owner_user_id, "order")
+            order_status = order.payload["status"]
+            if payment.status == "paid" and order_status == "paid":
+                return payment.model_dump(mode="json")
+            if (
+                payment.status != "awaiting_payment"
+                or order_status != "awaiting_payment"
+                or self._reservation_deadline(order) <= as_utc(self.clock())
+            ):
                 raise ProviderRejected("原模拟付款仍处理中或已终止，不能再次付款")
             status = "processing" if self._faults.get("mock_pay") == "processing" else "paid"
-            result = payment.model_copy(update={"status": status}).model_dump(mode="json")
-            row.payload = result
-            row.version += 1
-            order = await self._object(db, payment.order_id, owner_user_id, "order")
-            order.payload = {**order.payload, "status": status}
-            order.version += 1
-            return result
+            await self._transition_status(db, order, status)
+            await self._transition_status(db, row, status)
+            return payment.model_copy(update={"status": status}).model_dump(mode="json")
 
         result = await self._run(
             owner_user_id, "mock_pay", request_key, {"payment_id": payment_id}, work
@@ -848,10 +977,8 @@ class MockCommercePort:
                 payment_id=payment.payment_id,
                 total_minor=order.total_minor,
             )
-            payment_row.payload = {**payment_row.payload, "status": "refunded"}
-            payment_row.version += 1
-            order_row.payload = {**order_row.payload, "status": "refunded"}
-            order_row.version += 1
+            await self._transition_status(db, order_row, "refunded")
+            await self._transition_status(db, payment_row, "refunded")
             db.add(
                 MockCommerceObject(
                     id=refund.refund_id,
@@ -868,16 +995,30 @@ class MockCommercePort:
         return RefundSnapshot.model_validate(result)
 
     async def get_order(self, owner_user_id: int, order_id: str) -> OrderSnapshot:
+        await self._expire_reservations(order_id)
         async with self.sessions() as db:
-            return OrderSnapshot.model_validate(
-                (await self._object(db, order_id, owner_user_id, "order")).payload
-            )
+            row = await self._object(db, order_id, owner_user_id, "order")
+            order = OrderSnapshot.model_validate(row.payload)
+            if order.status == "awaiting_payment" and order.reservation_expires_at is None:
+                order = order.model_copy(
+                    update={"reservation_expires_at": self._reservation_deadline(row)}
+                )
+            return order
 
     async def get_status(self, owner_user_id: int, payment_id: str) -> PaymentSnapshot:
         async with self.sessions() as db:
-            return PaymentSnapshot.model_validate(
-                (await self._object(db, payment_id, owner_user_id, "payment")).payload
-            )
+            row = await self._object(db, payment_id, owner_user_id, "payment")
+            order_id = str(row.payload["order_id"])
+        await self._expire_reservations(order_id)
+        async with self.sessions() as db:
+            row = await self._object(db, payment_id, owner_user_id, "payment")
+            payment = PaymentSnapshot.model_validate(row.payload)
+            if payment.status == "awaiting_payment" and payment.reservation_expires_at is None:
+                order = await self._object(db, order_id, owner_user_id, "order")
+                payment = payment.model_copy(
+                    update={"reservation_expires_at": self._reservation_deadline(order)}
+                )
+            return payment
 
     async def lookup_operation(
         self, owner_user_id: int, request_key: str
@@ -897,9 +1038,11 @@ class MockCommercePort:
         """Simulate a later provider settlement in tests; never exposed as an Agent tool."""
         async with self.sessions() as db, db.begin():
             row = await self._object(db, payment_id, owner_user_id, "payment")
-            if row.payload["status"] != "processing":
+            order = await self._object(db, str(row.payload["order_id"]), owner_user_id, "order")
+            if row.payload["status"] != "processing" or order.payload["status"] != "processing":
                 raise ProviderRejected("只有处理中模拟付款可异步结算")
             status = "paid" if paid else "failed"
-            row.payload = {**row.payload, "status": status}
-            order = await self._object(db, str(row.payload["order_id"]), owner_user_id, "order")
-            order.payload = {**order.payload, "status": status}
+            await self._transition_status(db, order, status)
+            await self._transition_status(db, row, status)
+            if not paid:
+                await self._release_stock(db, order)

@@ -345,17 +345,17 @@ export function ChatInterfaceUpdated({
     }
   }, [messages, isLoading, approvals, watches]);
 
-  // One shared ticker drives every active order card's countdown; payment
-  // cards have no expiry pressure, so no tick is scheduled for them alone.
-  const hasLiveOrderCard = approvals.some(
+  // One shared ticker drives active quote and stock-reservation deadlines.
+  const hasLiveExpiringCard = approvals.some(
     (entry) =>
-      entry.status === "active" && entry.data.action === "confirm_order",
+      entry.status === "active" &&
+      (entry.data.action === "confirm_order" || Boolean(entry.data.reservation_expires_at)),
   );
   useEffect(() => {
-    if (!hasLiveOrderCard) return;
+    if (!hasLiveExpiringCard) return;
     const timer = setInterval(() => setApprovalNow(Date.now()), 1000);
     return () => clearInterval(timer);
-  }, [hasLiveOrderCard]);
+  }, [hasLiveExpiringCard]);
 
   // A freshly delivered approval card: append once per purchase+action and
   // grey out earlier action cards of the same purchase (state advanced).

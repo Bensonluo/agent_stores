@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import socket
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -161,6 +162,61 @@ async def test_purchase_safety_runs_over_external_http_provider_facts(
         "payment": 1,
         "mock_pay": 1,
     }
+
+
+async def test_external_reservation_expiry_releases_purchase_and_stock(
+    tmp_path: Any, maker: async_sessionmaker[AsyncSession], domain: None
+) -> None:
+    class Clock:
+        now = datetime(2026, 10, 29, tzinfo=UTC)
+
+        def __call__(self) -> datetime:
+            return self.now
+
+    clock = Clock()
+    provider = create_app(
+        CommerceProviderSettings(
+            database_path=str(tmp_path / "reservation-provider.sqlite3"),
+            auth_token="",
+            reservation_ttl_seconds=30,
+        )
+    )
+    async with (
+        provider.router.lifespan_context(provider),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=provider),
+            base_url="http://provider.test",
+        ) as client,
+    ):
+        provider.state.commerce_core.clock = clock
+        port = ExternalCommercePort(
+            "http://provider.test", token="", timeout_seconds=5, client=client
+        )
+        service = PurchaseService(maker, port, clock=clock)
+        started = await service.start(41)
+        catalog = _catalog(await service.search(41, started.purchase_id, "显示器", page_size=5))
+        item = catalog.items[0]
+        cart = await service.update_cart_lines(
+            41,
+            started.purchase_id,
+            [CartLineSelection(sku_id=item.sku_id, quantity=1)],
+            started.version,
+        )
+        quote = await service.prepare_checkout(41, started.purchase_id, cart.version)
+        ordered = await service.commit_checkout(41, started.purchase_id, quote.version)
+        assert ordered.approval is not None
+        assert ordered.approval.reservation_expires_at == clock.now + timedelta(seconds=30)
+        assert (
+            await port.get_product(41, item.sku_id)
+        ).available_quantity == item.available_quantity - 1
+
+        clock.now += timedelta(seconds=30)
+        expired = await service.status(41, started.purchase_id)
+        assert expired.stage == "expired" and expired.approval is None
+        assert (
+            await port.get_product(41, item.sku_id)
+        ).available_quantity == item.available_quantity
+        assert (await service.start(41)).purchase_id != started.purchase_id
 
 
 async def test_external_unknown_order_reconciles_from_provider_receipt(
