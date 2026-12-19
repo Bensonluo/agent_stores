@@ -58,7 +58,9 @@ class NotificationDispatcher:
     def sources(self) -> tuple[NotificationSource, ...]:
         return tuple(self._sources)
 
-    async def claim_next(self, visitor_id: str) -> WatchCard | None:
+    async def claim_next(
+        self, visitor_id: str, *, exclude_sources: frozenset[str] = frozenset()
+    ) -> WatchCard | None:
         """Return the first pending card any source hands over, or None.
 
         Stops at the first card: one ask per turn. A source that raises
@@ -68,6 +70,8 @@ class NotificationDispatcher:
         if not visitor_id:
             return None
         for source in self._sources:
+            if source.name in exclude_sources:
+                continue
             try:
                 card = await source.claim(visitor_id)
             except Exception:  # noqa: BLE001 - fail-open, like every proactive layer

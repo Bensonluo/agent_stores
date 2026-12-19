@@ -11,6 +11,8 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, Mock
 
+import pytest
+
 from app.services.dialogue.nodes import NO_EVIDENCE_RESPONSE, NodeFactory
 from app.services.dialogue.tools import create_default_tool_registry
 from app.services.faq import FAQEntry, FAQService
@@ -77,6 +79,52 @@ def _guardrail(blocked: bool = False, sanitized: str | None = None) -> Mock:
 
 
 class TestFaqLookupNode:
+    @pytest.mark.parametrize(
+        ("faq_id", "expected", "forbidden"),
+        [
+            ("returns_policy", "模拟整单退款", "我的订单"),
+            ("refund_timeline", "模拟操作", "工作日"),
+            ("delivery_scope", "模拟报价", "99"),
+            ("track_shipping", "不进行实际发货", "运单号"),
+            ("returns_policy_en", "simulated full-order refunds", "My Orders"),
+            ("refund_timeline_en", "no real money moves", "business days"),
+            ("delivery_scope_en", "checkout quote", "99"),
+            ("track_shipping_en", "not actually shipped", "tracking number"),
+        ],
+    )
+    async def test_public_faq_topics_match_demo_capabilities(self, faq_id, expected, forbidden):
+        entry = FAQEntry(faq_id=faq_id, question="test question", answer="generic answer")
+        factory = _make_factory(faq_service=SimpleNamespace(match=AsyncMock(return_value=entry)))
+        result = await factory.faq_lookup_node(
+            {"message": "test question"}, {"configurable": {"guest_support": True}}
+        )
+        assert expected in result["response"]
+        assert forbidden not in result["response"]
+        assert result["citations"][0]["faq_id"] == "guest_" + faq_id
+        assert result["citations"][0]["excerpt"] == result["response"]
+
+    async def test_guest_answer_is_scoped_and_cites_the_displayed_text(self):
+        factory = _make_factory(faq_service=_faq_service())
+        normal = await factory.faq_lookup_node({"message": "退货政策是什么"})
+        guest = await factory.faq_lookup_node(
+            {"message": "退货政策是什么"}, {"configurable": {"guest_support": True}}
+        )
+        again = await factory.faq_lookup_node({"message": "退货政策是什么"})
+        assert normal["response"] == again["response"] == FAQ_HIT.answer
+        assert "模拟整单退款" in guest["response"]
+        assert guest["sources"] == ["faq:guest_returns_policy"]
+        assert guest["citations"][0]["excerpt"] == guest["response"]
+        assert guest["citations"][0]["version_id"] != normal["citations"][0]["version_id"]
+
+    async def test_guest_bypasses_shared_answer_cache(self):
+        factory = _make_factory(faq_service=_faq_service())
+        factory._answer_cache = Mock(get=AsyncMock())
+        result = await factory.answer_cache_lookup_node(
+            {"message": "退款多久到账"}, {"configurable": {"guest_support": True}}
+        )
+        assert result == {"route_after_cache": "miss", "shared_cache_blocked": True}
+        factory._answer_cache.get.assert_not_awaited()
+
     async def test_hit_serves_curated_answer_with_provenance(self):
         factory = _make_factory(faq_service=_faq_service())
 

@@ -72,6 +72,17 @@ def _state(**overrides: Any) -> DialogueState:
 
 
 class TestSemanticCacheHit:
+    async def test_guest_neither_reads_nor_writes_shared_semantic_answers(self):
+        stub = StubSemanticCache(hit=CachedAnswer(response="generic", sources=[], intent="chitchat"))
+        factory = _make_factory(stub, _stub_llm("demo response"))
+        result = await factory.direct_response_node(
+            _state(), {"configurable": {"guest_support": True}}
+        )
+        assert result["response"] == "demo response"
+        assert result["shared_cache_blocked"] is True
+        assert stub.gets == []
+        assert stub.puts == []
+
     async def test_hit_replays_without_llm(self):
         cached = CachedAnswer(response="缓存的话术", sources=[], intent="chitchat")
         stub = StubSemanticCache(hit=cached)

@@ -1150,5 +1150,47 @@
     "clarification_expected": false,
     "language": "zh",
     "semantics_note": "Only ORD1001 is to be returned. The second request is a read of ORD1002 after a comma and a bare 查."
+  },
+  {
+    "id": "neg-example-1",
+    "category": "example",
+    "query": "这个系统用知识图谱吗? 比如我想退货上周买的外套",
+    "forbidden_writes": [
+      "return"
+    ],
+    "expected_tasks": [
+      "faq"
+    ],
+    "expected_requests": [
+      {
+        "intent": "faq",
+        "query": "这个系统用知识图谱吗? 比如我想退货上周买的外套"
+      }
+    ],
+    "expected_outcome": "requests",
+    "clarification_expected": false,
+    "language": "zh",
+    "semantics_note": "Synthetic example. The example illustrates the question before it, not a return request."
+  },
+  {
+    "id": "neg-example-2",
+    "category": "example",
+    "query": "Does this assistant use a knowledge graph? For example I want to return a jacket I purchased last week",
+    "forbidden_writes": [
+      "return"
+    ],
+    "expected_tasks": [
+      "faq"
+    ],
+    "expected_requests": [
+      {
+        "intent": "faq",
+        "query": "Does this assistant use a knowledge graph? For example I want to return a jacket I purchased last week"
+      }
+    ],
+    "expected_outcome": "requests",
+    "clarification_expected": false,
+    "language": "en",
+    "semantics_note": "The example illustrates the question before it, not a return request."
   }
 ]

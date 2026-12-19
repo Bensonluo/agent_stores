@@ -31,6 +31,34 @@ def _search_one(client: TestClient) -> dict[str, Any]:
     return item
 
 
+def test_extended_product_search_pagination_and_detail(client: TestClient) -> None:
+    payload = {
+        "owner_user_id": 1,
+        "query": "显示器",
+        "page_size": 3,
+        "filters": {"attributes": {"分辨率": ["4K"], "面板": ["IPS"]}},
+    }
+    first = client.post("/commerce/search", headers=AUTH_HEADERS, json=payload)
+    assert first.status_code == 200
+    page = first.json()
+    item = page["items"][0]
+    assert item["attributes"]["面板"] == "IPS"
+    assert item["attributes"]["分辨率"] == "4K"
+    detail = client.get(
+        f"/commerce/products/{item['sku_id']}", headers=AUTH_HEADERS, params={"owner_user_id": 1}
+    )
+    assert detail.status_code == 200 and detail.json() == item
+    second = client.post(
+        "/commerce/search",
+        headers=AUTH_HEADERS,
+        json={**payload, "page_token": page["next_page_token"]},
+    )
+    assert second.status_code == 200
+    assert {x["sku_id"] for x in page["items"]}.isdisjoint(
+        {x["sku_id"] for x in second.json()["items"]}
+    )
+
+
 def test_health_and_ready_need_no_token(client: TestClient) -> None:
     health = client.get("/health")
     assert health.status_code == 200

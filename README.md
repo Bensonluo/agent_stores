@@ -2,7 +2,7 @@
 
 # Agent Store
 
-**An agent you can trust with money: agentic commerce with real transactional guarantees — quotes before orders, idempotent payments, exactly-once price alerts — running on an engine that also delivers enterprise RAG customer service. Built with FastAPI and LangGraph.**
+**A shopping and customer-support agent demo: explore products, compare choices, review simulated transactions and ask for help in one conversation. Built with FastAPI and LangGraph.**
 
 [![Live Demo](https://img.shields.io/badge/LIVE-DEMO-brightgreen?style=for-the-badge&logo=vercel)](https://benluo.art/store/)
 [![Release](https://img.shields.io/github/v/release/Bensonluo/rag_chatbot?style=for-the-badge)](https://github.com/Bensonluo/rag_chatbot/releases)
@@ -15,7 +15,7 @@
 [![LangGraph](https://img.shields.io/badge/LangGraph-StateGraph-FF6B6B)](https://github.com/langchain-ai/langgraph)
 [![Docker](https://img.shields.io/badge/Docker-Ready-2496ED?logo=docker&logoColor=white)](https://www.docker.com/)
 
-`commerce: open need → virtual-catalog search → staged quote-confirm → CAS + idempotent order/pay → timeline / price watch`
+`commerce: open need → virtual-catalog search → staged quote-confirm → CAS + idempotent order/pay → order timeline`
 
 `support: intent routing → slot filling / tool call / FAQ fast path / agent loop / hybrid retrieval → claim-gated streaming → handoff`
 
@@ -44,7 +44,7 @@
 
 ## 💡 Why This Project
 
-Most agent demos stop at the tool call and pretend it succeeded. This project asks the harder question: **what has to be true before you can hand an LLM agent your wallet?** The answer here is a full transactional contract — a quote you confirm before an order exists, `expected_version` CAS and `request_key` idempotency on every write, staged registration for order and payment with separate explicit confirmations, reconnects that reconcile instead of double-charging, exactly-once price alerts, and server-authoritative cards that win whenever the model narrates something different.
+Most agent demos stop at the tool call and pretend it succeeded. This project asks the harder question: **what has to be true before you can hand an LLM agent your wallet?** The answer here is a full transactional contract — a quote you confirm before an order exists, `expected_version` CAS and `request_key` idempotency on every write, staged registration for order and payment with separate explicit confirmations, reconnects that reconcile instead of double-charging, and server-authoritative cards that win whenever the model narrates something different.
 
 The same engine solves the customer-service version of that trust problem: resolve business requests while keeping policy answers, task state, and staff handoffs consistent. Users interrupt a refund flow to ask a question; policies change after an answer was sent; human agents need the original context rather than a fresh conversation.
 
@@ -85,7 +85,8 @@ This repo sits in a different lane: an end-to-end **transactional** customer-ser
 | Capability | Implementation | Business purpose |
 |---|---|---|
 | Transactional shopping agent | Open need → category mapping → tool loop (20 steps / 30 LLM calls), staged quote→order→payment with CAS + idempotency, server-authoritative cards | Let an agent complete purchases without double charges or unconfirmed money movement |
-| Proactive price watches | Pre-authorized "SKU X ≤ ¥Y → ask me" rules, event-driven evaluation, exactly-once ask delivery | Notify on real drops without ever ordering on the visitor's behalf |
+| Shopping continuity and comparison | Session-scoped needs, refreshed candidate snapshots and provider-backed comparison fields | Keep the visitor's requirements and visible options clear across follow-up questions |
+| Bundle previews | Agent-selected visible SKUs with server-calculated subtotals, budget and stock checks | Compare multi-item combinations before choosing what to add to the cart |
 | Order timeline | Full event chain rebuilt from authoritative purchase/operation/confirmation rows, read-only and owner-scoped | Answer "what happened to my order" from facts, not narration |
 | Stateful task execution | 14-node StateGraph, five-way routing, slot collection, task stack, ToolRegistry | Complete requests across interruptions without repeating completed actions |
 | Versioned support knowledge | Retained sources, immutable revisions, retryable ingestion, stable passage IDs | Trace an answer back to the policy version used at the time |
@@ -115,7 +116,7 @@ flowchart TB
     end
 
     subgraph buy["2 · Buy — transactional agent"]
-        search["Shopping agent search<br/>154,624-SKU catalog"]
+        search["Shopping agent search<br/>155,392-SKU catalog"]
         quote["Cart → itemized quote"]
         confirm{"Explicit confirmation"}
         pay["Order → payment<br/>CAS + idempotency keys"]
@@ -378,7 +379,6 @@ The product's own page is deployed and interactive at:
 
 Try these scenarios (the demo replies in your language — EN / 中文 both work):
 - 🛒 **Shop with confirmation gates**: Say "Gift: noise-cancelling earbuds under ¥400"（送女友一副降噪耳机，预算 400 以内）— the agent searches the catalog, proposes candidates, prepares a quote, and only orders after you explicitly confirm; payment is a separate confirmation
-- 🔔 **Pre-authorize a price watch**: Say "Tell me when ANC-02 drops under ¥300"（ANC-02 降到 300 以内就来问我）— the next time fresh provider prices satisfy the rule, the agent asks exactly once, and the card's price wins over any narration
 - 🧾 **Track the order**: Ask "Where is my order?"（我的订单怎么样了）— the timeline is rebuilt from authoritative rows (cart versions, quote TTL, order, payment, idempotency receipts)
 - 🔄 **Intent switch**: Ask "I want a refund"（我要退款）, partially answer, then ask "What's the return policy?"（退货政策是什么）
 - 📚 **RAG retrieval**: Ask about return policy, shipping, warranty
@@ -424,7 +424,7 @@ flowchart LR
         Neo[("Neo4j<br/>(optional GraphRAG)")]
     end
 
-    Provider["commerce-provider<br/>154,624 SKUs · SQLite WAL<br/>quote → order → pay (CAS + idempotency)"]
+    Provider["commerce-provider<br/>155,392 SKUs · SQLite WAL<br/>quote → order → pay (CAS + idempotency)"]
 
     subgraph obs["Observability (optional)"]
         Prom["Prometheus<br/>dns_sd scrape"]
@@ -746,6 +746,18 @@ Reproduce with `python scripts/run_retrieval_eval.py` and `python scripts/run_ro
 
 ## 🗺️ Roadmap
 
+The current portfolio demo focuses on a coherent visitor journey. Shoppers can
+change their requirements, ask policy questions, review simulated orders and
+return to the same purchase for support. Goods, inventory, payments and refunds
+are simulated. Full-order refund is supported for this store's paid orders;
+item-level refunds and real shipment tracking are not implemented.
+
+Priorities are to improve comparison and cart editing, make policy eligibility
+and its evidence understandable, and keep the original order accessible after a
+refresh. The portfolio presentation can explain the execution chain and offer a
+clearly marked read-only example. Existing experimental items below remain
+conditional on a concrete integration or evaluation need.
+
 - [x] LangGraph StateGraph with 14 nodes + conditional routing
 - [x] Intent switch & resume via state stack
 - [x] Task terminality guard (executed tasks never suspended or auto-resumed)
@@ -754,8 +766,7 @@ Reproduce with `python scripts/run_retrieval_eval.py` and `python scripts/run_ro
 - [x] OpenTelemetry tracing + Prometheus metrics
 - [x] 4,100+ passing tests, 93.5%+ coverage; routing golden-set eval (19 cases / 31 turns over the real compiled graph) + retrieval baseline; runtime dependency lock (requirements-lock.txt) + pip-audit in CI
 - [x] Public shopping agent: semantic routing, deterministic virtual-catalog provider, staged quote → order → payment with expected_version CAS + request_key idempotency
-- [x] Server-authoritative cards: approval and price-watch cards assembled from durable rows + provider facts, riding the SSE completion receipt; the card wins over narration
-- [x] Pre-authorized price watches: "SKU X ≤ ¥Y → ask me" rules with event-driven evaluation and exactly-once ask delivery (notify-only, 5 rules / visitor, 30-day expiry)
+- [x] Server-authoritative approval cards assembled from durable rows + provider facts, riding the SSE completion receipt; the card wins over narration
 - [x] Order timeline: full event chain rebuilt from authoritative purchase/operation/confirmation rows as a read-only owner-scoped tool
 - [x] Shopping-agent evals: guest commerce flow suite + prompt-injection red-team corpus
 - [x] FAQ fast path (curated answers skip retrieval)
@@ -806,16 +817,17 @@ If this project helped you, please ⭐ star the repo — it helps others discove
 
 ## 🇨🇳 中文说明
 
-**Agent Store — 可托付的购物 Agent 与企业级智能客服** — 一套可信 Agent 引擎,两种业务:面向公众的购物 Agent 完成「检索 → 报价确认 → 幂等下单 → 付款确认」全链交易,并带预授权降价提醒与订单时间线;同一引擎支撑企业知识服务与业务办理,连接多轮任务、版本化知识、可追溯回答与人工工单,覆盖对话编排、检索治理、安全门控和运维观测。
+**Agent Store — 可托付的购物 Agent 与企业级智能客服** — 一套可信 Agent 引擎,两种业务:面向公众的购物 Agent 完成「检索 → 报价确认 → 幂等下单 → 付款确认」全链交易,并提供订单时间线;同一引擎支撑企业知识服务与业务办理,连接多轮任务、版本化知识、可追溯回答与人工工单,覆盖对话编排、检索治理、安全门控和运维观测。
 
 ### 核心亮点
 
 - **交易型购物 Agent**:开放需求 → 类目映射 → 工具循环(20 步 / 30 次 LLM 调用双预算),报价 → 下单 → 付款分阶段注册并各自显式确认,expected_version CAS + request_key 幂等,断线重连不重复扣款
+- **购物需求与对比**:会话级记录本次需求,恢复候选时重新读取商品事实；比较展示相关规格和未提供项
+- **组合方案预览**:Agent 选择已展示商品,服务端计算小计和预算,用户选择后再进入购物车与确认流程
 - **确定性虚拟目录**:SKU 事实按纯函数从稳定地址空间按需投影,SQLite 只存交易与 delta;每轮最多呈现 5 个 typed SKU
 - **检索韧性三态**:空知识库如实回答「未找到」而非假报服务中断;切换 embedding 供应商后维度漂移自动检测——空库按新维度重建、非空库给出含两个维度值与修复路径的明确报错;运行中 collection 被删(卷清/误操作)时,搜索与写入各获得一次闩锁对账重试,无需重启进程
 - **MCP 服务器**:商店事实层内建 Model Context Protocol 面(Streamable HTTP):只读工具(search/详情/类目/目录导览)直答,写工具(加购→报价→下单→沙箱支付)带确认门控,结构化 request_key 幂等——任何 MCP 宿主可直接对话本店
-- **预授权降价提醒**:「SKU X ≤ ¥Y 就来问我」事件驱动评估,exactly-once 送达,只提醒不代下单(每访客 5 条、30 天过期)
-- **服务端权威卡片**:审批卡/降价提醒卡字段全部来自持久行 + provider 事实,与模型口述冲突时以卡为准
+- **服务端权威卡片**:审批卡字段来自持久行 + provider 事实,与模型口述冲突时以卡为准
 - **订单时间线**:从权威行重建购物车版本、报价 TTL、下单、付款与幂等回执的全链事件,只读且 owner-scoped
 - **LangGraph StateGraph 对话图**:14 节点编排(安全检查 → 意图识别 → 意图切换 → 路由 → 槽位/工具/FAQ/RAG/Agent → 生成 → 转人工)
 - **业务意图分类**:5 种任务型(退款/退货/订单查询/物流追踪/投诉)+ 知识型 + 对话型 + 元意图

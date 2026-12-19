@@ -133,7 +133,7 @@ const TURN_STATUS_PHRASES: Record<TurnStatusKey, Record<"en" | "zh", string>> = 
   ordering: { en: "Placing the order", zh: "正在下单" },
   paying: { en: "Processing payment", zh: "正在处理支付" },
   refunding: { en: "Processing the refund", zh: "正在处理退款" },
-  watching: { en: "Managing price alerts", zh: "正在管理降价提醒" },
+  watching: { en: "Working with the storefront", zh: "正在调用商城服务" },
   order_status: { en: "Checking order status", zh: "正在查询订单状态" },
   preferences: { en: "Updating preferences", zh: "正在更新偏好" },
   saving: { en: "Saving the conversation", zh: "正在保存对话" },

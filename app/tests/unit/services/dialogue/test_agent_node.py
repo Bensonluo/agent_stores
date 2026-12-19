@@ -80,6 +80,16 @@ class TestRouteIntent:
 
 
 class TestHandleAgentSuccess:
+    async def test_guest_boundary_is_scoped_to_public_support(self):
+        agent = _agent_returning(AgentResult(response="好的"))
+        factory = _make_factory(agent_service=agent)
+        await factory.handle_agent_node(
+            {"message": "查订单", "user_id": 1}, {"configurable": {"guest_support": True}}
+        )
+        assert "不要主动推荐" in agent.run.await_args.kwargs["context_note"]
+        await factory.handle_agent_node({"message": "查订单", "user_id": 1})
+        assert "价格提醒" not in agent.run.await_args.kwargs["context_note"]
+
     async def test_agent_answer_ends_turn(self):
         agent = _agent_returning(AgentResult(response="您的订单已发货。"))
         factory = _make_factory(agent_service=agent)

@@ -120,6 +120,8 @@ class FakePersister:
 
 async def make_conversation(
     planner: RecordingPlanner,
+    *,
+    price_watches_enabled: bool = True,
 ) -> tuple[CommerceConversation, PriceWatchService, PreferenceMemoryService, Any]:
     engine = create_async_engine("sqlite+aiosqlite:///:memory:")
 
@@ -168,10 +170,48 @@ async def make_conversation(
         provider=planner,
         price_watches=watches,
         preferences=preferences,
+        price_watches_enabled=price_watches_enabled,
     )
     # The engine dies with the maker's pool once the test ends; closing is
     # handled by GC of the in-memory database (test-isolated anyway).
     return conversation, watches, preferences, engine
+
+
+async def test_hidden_watch_is_not_offered_triggered_or_claimed(monkeypatch):
+    planner = RecordingPlanner(script=[("search_products", {"query": "降噪耳机"}), None])
+    conversation, watches, preferences, engine = await make_conversation(
+        planner, price_watches_enabled=False
+    )
+    await watches.create(VISITOR, "ANC-02", target_price_minor=99900)
+    await preferences.save(VISITOR, "color", "白色", source="confirmed")
+
+    async def old_history(_session_id):
+        return [LLMMessage(role="assistant", content="可以帮你设置降价提醒。")]
+
+    monkeypatch.setattr(conversation, "_bounded_history", old_history)
+    reply = await conversation.respond(OWNER, SESSION_ID, SESSION_KEY, "看看降噪耳机")
+    assert reply.ui is None or reply.ui.watch is None
+    assert (await watches.list_rules(VISITOR))[0].status == "active"
+    names = {name for call in planner.calls for name in call["tool_names"]}
+    assert not names.intersection(
+        {"commerce_watch_price", "commerce_list_watches", "commerce_cancel_watch"}
+    )
+    assert {"commerce_save_preference", "commerce_forget_preference"} <= names
+    system_messages = [
+        str(message.get("content"))
+        for call in planner.calls
+        for message in call["messages"]
+        if message.get("role") == "system"
+    ]
+    assert any("不要主动推荐" in text for text in system_messages)
+    assert not any("Visitor price watches (pre-authorized asks" in text for text in system_messages)
+    assert any("Stored visitor preferences" in text for text in system_messages)
+
+    await watches.evaluate(VISITOR, {"ANC-02": (30400, "headphones")})
+    reply = await conversation.respond(OWNER, SESSION_ID, SESSION_KEY, "还有别的吗")
+    assert reply.ui is None or reply.ui.watch is None
+    assert (await watches.list_rules(VISITOR))[0].status == "triggered"
+    await engine.dispose()
 
 
 async def test_triggered_watch_rides_the_next_completion_exactly_once():

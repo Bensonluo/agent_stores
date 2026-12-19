@@ -265,6 +265,9 @@ def build_dialogue_graph(
     compiled = graph.compile(
         checkpointer=checkpointer if checkpointer is not None else MemorySaver()
     )
+    # The mixed commerce turn needs only the read-only policy nodes, without
+    # invoking the checkpointed dialogue graph or any transactional tools.
+    object.__setattr__(compiled, "_policy_node_factory", factory)
 
     logger.info("Dialogue graph compiled successfully with %d nodes", len(graph.nodes))
 

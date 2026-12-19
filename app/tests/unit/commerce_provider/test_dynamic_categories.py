@@ -13,7 +13,7 @@ from app.commerce_provider.core import CommerceProviderCore
 from app.commerce_provider.errors import ProviderConflictError, ProviderRejectedError
 from app.commerce_provider.faults import FaultController
 from app.commerce_provider.storage import Database
-from app.models.schemas.commerce import CartLineSelection
+from app.models.schemas.commerce import CartLineSelection, CatalogFilters
 from app.tests.unit.commerce_provider.conftest import AUTH_HEADERS
 
 OWNER = 1
@@ -39,6 +39,28 @@ def _proposal(**overrides: Any) -> dict[str, Any]:
 
 async def _mint(core: CommerceProviderCore, request_key: str, **overrides: object):
     return await core.propose_category(OWNER, request_key=request_key, **_proposal(**overrides))
+
+
+async def test_dynamic_catalog_and_extended_skus_coexist_after_restart(
+    core: CommerceProviderCore,
+) -> None:
+    await _mint(core, "extra-mint")
+    dynamic = (await core.search_products(OWNER, "巧克力")).items[0]
+    assert dynamic.catalog_origin == "generated_category"
+    extended = (
+        await core.search_products(
+            OWNER,
+            "显示器",
+            filters=CatalogFilters(attributes={"分辨率": ["4K"], "面板": ["IPS"]}),
+        )
+    ).items[0]
+    assert extended.catalog_origin is None
+    reopened = CommerceProviderCore(
+        Database(core.database.path), VirtualCatalog(), clock=core.clock
+    )
+    await reopened.load_dynamic_categories()
+    assert await reopened.get_product(OWNER, dynamic.sku_id) == dynamic
+    assert await reopened.get_product(OWNER, extended.sku_id) == extended
 
 
 async def test_mint_makes_category_immediately_searchable_and_purchasable(
@@ -372,6 +394,13 @@ def test_dynamic_mint_endpoint_roundtrip(client) -> None:
     )
     assert search.status_code == 200
     assert search.json()["total_estimate"] > 0
+    item = search.json()["items"][0]
+    assert item["catalog_origin"] == "generated_category"
+    assert "policy_evidence" not in item
+    product = client.get(f"/commerce/products/{item['sku_id']}", headers=AUTH_HEADERS,
+                         params={"owner_user_id": OWNER})
+    assert product.status_code == 200
+    assert product.json()["catalog_origin"] == "generated_category"
 
     twin = client.post(
         "/commerce/categories/dynamic",
@@ -390,6 +419,18 @@ def test_dynamic_mint_endpoint_roundtrip(client) -> None:
     )
     assert twin.status_code == 200
     assert twin.json()["status"] == "existing"
+
+
+def test_catalog_wire_includes_only_actual_optional_policy_facts() -> None:
+    from app.models.schemas.commerce import ItemPolicyEvidence
+
+    item = VirtualCatalog().materialize(4)
+    assert "catalog_origin" not in item.model_dump()
+    assert "policy_evidence" not in item.model_dump()
+    evidence = ItemPolicyEvidence(requirement="保修一年", status="met", source_type="faq",
+                                  source_id="policy-1", version_id="v1")
+    with_evidence = item.model_copy(update={"policy_evidence": [evidence]})
+    assert with_evidence.model_dump()["policy_evidence"][0]["version_id"] == "v1"
 
 
 def test_dynamic_mint_endpoint_maps_rejections(client) -> None:

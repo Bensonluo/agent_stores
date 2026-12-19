@@ -638,6 +638,8 @@ def mock_catalog_stats(args: dict[str, Any]) -> dict[str, Any]:
     from app.commerce_provider.catalog import (
         BRAND_COUNT,
         CATEGORIES,
+        EXTRA_MODEL_ATTRIBUTES,
+        EXTRA_MODELS_PER_PAIR,
         MODELS_PER_PAIR,
         TOTAL_SKUS,
         VARIANTS_PER_MODEL,
@@ -657,7 +659,9 @@ def mock_catalog_stats(args: dict[str, Any]) -> dict[str, Any]:
         "models_per_brand": MODELS_PER_PAIR,
         "variants_per_model": VARIANTS_PER_MODEL,
         "skus_per_category": BRAND_COUNT * MODELS_PER_PAIR * VARIANTS_PER_MODEL,
-        "total_skus": TOTAL_SKUS,
+        "total_skus": TOTAL_SKUS
+        + len(EXTRA_MODEL_ATTRIBUTES) * BRAND_COUNT * EXTRA_MODELS_PER_PAIR * VARIANTS_PER_MODEL,
+        "catalog_note": "models_per_brand and skus_per_category describe the base grid; monitor, headphone and keyboard include additional models.",
         "domains": [
             {"domain": domain, "category_count": count, "example": first_per_domain[domain]}
             for domain, count in domain_counts.items()

@@ -80,6 +80,16 @@ async def _stage(talk, service: PurchaseService, maker, message: str = "我要�
     return paid, key, reply
 
 
+async def test_english_refund_prompt_identifies_simulated_order_items(shop) -> None:
+    service, maker = shop
+    talk = _conversation(service, maker, CountingPlanner())
+    paid, _, reply = await _stage(talk, service, maker, "I want a refund")
+    assert _payment(paid).order_id in reply.content
+    assert "simulated refund" in reply.content
+    assert "No real funds move" in reply.content
+    assert "Items:" in reply.content and "× 1" in reply.content
+
+
 async def test_refund_tool_is_financial_and_rejects_unconfirmed_execution(shop) -> None:
     service, maker = shop
     paid = await _paid(service)
@@ -111,6 +121,9 @@ async def test_request_stages_and_only_a_fresh_confirmation_executes(
     assert planner.calls == 0
     assert _payment(paid).order_id in staged.content
     assert f"¥{_payment(paid).total_minor / 100:.2f}" in staged.content
+    assert "模拟退款" in staged.content
+    assert "不会发生真实资金流动" in staged.content
+    assert "商品：" in staged.content and "× 1" in staged.content
     pending = await _pending(maker)
     assert pending is not None
     assert pending["purchase_id"] == paid.purchase_id
@@ -208,10 +221,10 @@ async def test_a_pending_confirmation_cannot_be_used_for_another_order(shop) -> 
     assert await _pending(maker) is None
     assert await _refund_operations(maker) == []
 
-    await talk.respond(OWNER, 1, key, "我要退款")
-    confirmed = await talk.respond(OWNER, 1, key, "确认退款")
-    assert confirmed.ui is not None and confirmed.ui.purchase_id == second.purchase_id
-    assert confirmed.ui.stage == "refunded"
+    ambiguous = await talk.respond(OWNER, 1, key, "我要退款")
+    assert "多个已支付订单" in ambiguous.content
+    assert await _pending(maker) is None
+    assert (await service.status(OWNER, second.purchase_id)).stage == "paid"
     assert (await service.status(OWNER, first.purchase_id)).stage == "paid"
 
 

@@ -227,6 +227,20 @@ are two requests: `查一下 ORD1001，退款 ORD1002，原因是损坏` runs th
 stages the refund for ORD1002. The baseline staged the refund for ORD1001 and
 ran no lookup.
 
+### Examples
+
+A clause that an example word opens (`比如`, `例如`, `for example`) illustrates
+what stands before it. The write it names is not a request:
+`这个系统用知识图谱吗? 比如我想退货上周买的外套` (synthetic example)
+is one knowledge question, asked with its example. The rules read the second
+clause as a return to stage, and when the rule verdict stood (LLM leg down,
+or not stronger than the rules) it reached admission as a second request.
+The example is informational and never a task. Beside a knowledge question it
+is joined to that question; beside a task request (`查一下 ORD1001，比如我想退货`)
+it stays an informational frame of its own. After a request, the same words
+name the request's object when the example states no request of its own
+(`我想退货，比如昨天买的那双鞋` asks for the return), and nothing changes.
+
 ### Order numbers inside a reason
 
 An order number inside a stated reason, in quotes, or in a trailing cancel
@@ -377,8 +391,8 @@ in the policy record and the model cannot grant itself permissions.
 
 ### Admission challenge report
 
-The same CLI also evaluates a separate 66-case synthetic challenge set with
-explicit source/entity annotations. Candidate admission and actual compiled
+The same CLI also evaluates a separate 68-case challenge set with explicit
+source/entity annotations (all synthetic cases). Candidate admission and actual compiled
 lifecycle observations are reported separately. The lifecycle probe uses
 in-memory checkpoints and fake tools; only real `pending_confirmation`
 snapshots count as staged writes. It measures single-request contamination,

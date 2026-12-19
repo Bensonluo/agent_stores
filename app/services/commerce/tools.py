@@ -26,12 +26,23 @@ from sqlalchemy import select
 from app.core.exceptions import NotFoundError, ValidationError
 from app.models.database.commerce import PurchaseSession
 from app.models.schemas.commerce import (
+    CartBlock,
     CartLineSelection,
     CatalogBlock,
     CatalogFilters,
     CatalogItem,
     CommerceView,
+    ProductComparison,
 )
+from app.services.commerce.bundles import (
+    BudgetError,
+    annotate_bundle_replacements,
+    build_bundle_options,
+    require_budget_amounts,
+    shopping_budget,
+)
+from app.services.commerce.cart_changes import CartEdit, calculate_cart_changes
+from app.services.commerce.comparison import register_comparison_tool
 from app.services.commerce.coverage import CommerceCoverageRecorder
 from app.services.commerce.graph_service import CommerceGraphService
 from app.services.commerce.port import CommerceSort, ProviderRejected
@@ -116,6 +127,21 @@ _AGENT_PAGE_SIZE_MAX = 5
 _ZERO_RESULT_CATEGORY_SEARCH_LIMIT = 2
 _PAGE_SIZE_MAX = 50
 _VISIBLE_CANDIDATES_MAX = 5
+_MODEL_SEARCH_WINDOW = 20
+
+
+def _model_representatives(items: list[CatalogItem], limit: int) -> list[CatalogItem]:
+    """Keep the first provider-ranked SKU per product, without changing its facts."""
+    seen: set[str] = set()
+    result: list[CatalogItem] = []
+    for item in items:
+        if item.product_id in seen:
+            continue
+        seen.add(item.product_id)
+        result.append(item)
+        if len(result) >= limit:
+            break
+    return result
 
 
 async def current_purchase(service: PurchaseService, owner: int) -> CommerceView | None:
@@ -193,6 +219,15 @@ def create_commerce_tools(
     coverage_recorder: CommerceCoverageRecorder | None = None,
     price_watches: PriceWatchService | None = None,
     user_message: str | None = None,
+    shopping_context_reader: Callable[[], Awaitable[dict[str, Any]]] | None = None,
+    allowed_comparison_skus: set[str] | None = None,
+    authorize_cart_reduction: Callable[[str, dict[str, int], dict[str, int]], Awaitable[bool]] | None = None,
+    cart_user_message: str | None = None,
+    on_cart_reduction_denied: Callable[[], None] | None = None,
+    authorize_policy_additions: Callable[[str, int, list[str]], Awaitable[None]] | None = None,
+    authorize_policy_checkout: Callable[[CommerceView], Awaitable[None]] | None = None,
+    on_policy_addition_denied: Callable[[], None] | None = None,
+    on_cart_budget_denied: Callable[[BudgetError | None], None] | None = None,
 ) -> ToolRegistry:
     """Bind one verified principal in a local closure, never a model argument.
 
@@ -206,6 +241,7 @@ def create_commerce_tools(
         raise ValidationError("A verified visitor identity is required")
     registry = ToolRegistry()
     catalog_batches: dict[str, list[CatalogItem]] = {}
+    grouped_batches: dict[str, bool] = {}
     catalog_total_estimates: dict[str, int] = {}
     seen_catalog_skus: set[str] = set()
     search_batches = 0
@@ -216,18 +252,92 @@ def create_commerce_tools(
     minted_category_names: set[str] = set()
     graph_upsert_tasks: set[Any] = set()
 
+    async def reduction_authorized(
+        args: dict[str, Any], before: dict[str, int], after: dict[str, int]
+    ) -> bool:
+        message_for_cart = cart_user_message if cart_user_message is not None else user_message
+        if message_for_cart is None:
+            return True  # An explicit non-chat caller owns this decision.
+        evidence = args.get("removal_evidence")
+        if (not isinstance(evidence, str) or not evidence.strip() or len(evidence) > 300
+            or evidence not in message_for_cart or authorize_cart_reduction is None):
+            if on_cart_reduction_denied is not None:
+                on_cart_reduction_denied()
+            return False
+        try:
+            allowed = await authorize_cart_reduction(message_for_cart, before, after) is True
+        except Exception:
+            logger.warning("Cart reduction verification unavailable", exc_info=True)
+            allowed = False
+        if not allowed and on_cart_reduction_denied is not None:
+            on_cart_reduction_denied()
+        return allowed
+
+    async def validate_policy_additions(view: CommerceView, before: dict[str, int], after: dict[str, int]) -> None:
+        additions = [sku for sku, quantity in after.items() if quantity > before.get(sku, 0)]
+        if not additions or authorize_policy_additions is None:
+            return
+        try:
+            await authorize_policy_additions(view.purchase_id, view.version, additions)
+        except Exception as exc:
+            if on_policy_addition_denied is not None:
+                on_policy_addition_denied()
+            raise ValidationError("尚未确认商品符合必要条件，请先核实或调整需求。") from exc
+
+    async def validate_budget(view: CommerceView, before: dict[str, int], after: dict[str, int], facts: dict[str, CatalogItem] | None = None) -> None:
+        additions = {sku: qty - before.get(sku, 0) for sku, qty in after.items() if qty > before.get(sku, 0)}
+        if not additions or shopping_context_reader is None:
+            return
+        context = await shopping_context_reader()
+        budget, scope = shopping_budget(context)
+        if budget is None:
+            from app.services.commerce.conversation import _same_shopping_needs
+
+            previous = next((candidate for candidate in [*reversed(views), current] if candidate is not None
+                             and candidate.purchase_id == view.purchase_id and candidate.version == view.version
+                             and candidate.bundles and not candidate.bundles_stale
+                             and _same_shopping_needs(candidate.bundles_context, context)), None)
+            if previous:
+                budget = previous.bundles[0].budget_minor
+        if budget is None:
+            if on_cart_budget_denied is not None:
+                on_cart_budget_denied(None)
+            return
+        cart = next((b.cart for b in view.blocks if isinstance(b, CartBlock)), None)
+        prices = {line.sku_id.strip().upper(): line.unit_price_minor for line in cart.lines} if cart else {}
+        for sku, quantity in after.items():
+            if before.get(sku) != quantity:
+                item = facts[sku] if facts is not None and sku in facts else await service.port.get_product(owner, sku)
+                prices[sku] = item.unit_price_minor
+        added_minor = sum(prices[sku] * qty for sku, qty in additions.items())
+        cart_minor = sum(prices[sku] * qty for sku, qty in after.items())
+        try:
+            require_budget_amounts(budget, scope, added_minor, cart_minor)
+        except BudgetError as exc:
+            if on_cart_budget_denied is not None:
+                on_cart_budget_denied(exc)
+            raise
+        if on_cart_budget_denied is not None:
+            on_cart_budget_denied(None)
+
     def balanced_catalog_candidates() -> list[CatalogItem]:
         """Round-robin provider rankings across distinct search queries."""
 
         selected: list[CatalogItem] = []
+        selected_models: set[str] = set()
         depth = 0
         while len(selected) < _VISIBLE_CANDIDATES_MAX:
             added = False
-            for batch in catalog_batches.values():
+            for query, batch in catalog_batches.items():
                 if depth >= len(batch):
                     continue
-                selected.append(batch[depth])
                 added = True
+                item = batch[depth]
+                if grouped_batches.get(query) and item.product_id in selected_models:
+                    continue
+                selected.append(item)
+                if grouped_batches.get(query):
+                    selected_models.add(item.product_id)
                 if len(selected) == _VISIBLE_CANDIDATES_MAX:
                     break
             if not added:
@@ -347,6 +457,11 @@ def create_commerce_tools(
         page_token = args.get("page_token")
         if page_token is not None and (not isinstance(page_token, str) or not page_token):
             raise ValidationError("Page token must be a non-empty cursor string")
+        group_by_model = args.get("group_by_model", False)
+        if type(group_by_model) is not bool:
+            raise ValidationError("group_by_model must be a boolean")
+        if group_by_model and page_token is not None:
+            raise ValidationError("Model overview has no cursor; use SKU search for paging")
         normalized_query = " ".join(query.strip().lower().split())
         if (
             page_token is None
@@ -365,9 +480,21 @@ def create_commerce_tools(
             query,
             filters=_catalog_filters(args),
             sort=cast(CommerceSort, sort),
-            page_size=page_size,
+            page_size=_MODEL_SEARCH_WINDOW if group_by_model else page_size,
             page_token=page_token,
         )
+        if group_by_model:
+            # The provider cursor advances by the entire window, while the
+            # overview only displays representatives. Do not expose a cursor
+            # that silently skips undisplayed variants or models.
+            result = result.model_copy(update={"blocks": [
+                block.model_copy(update={
+                    "items": _model_representatives(block.items, page_size),
+                    "next_page_token": None,
+                    "title": "模拟商品目录（按型号展示，查询具体规格可使用 SKU 搜索）",
+                }) if isinstance(block, CatalogBlock) else block
+                for block in result.blocks
+            ]})
         # The search just (re)read authoritative prices for these SKUs —
         # the moment event-driven watch evaluation happens.
         await _evaluate_watches(result)
@@ -386,6 +513,14 @@ def create_commerce_tools(
             except Exception as exc:  # pragma: no cover - fail-open telemetry
                 logger.warning("Commerce coverage recording failed: %s", exc)
         search_batches += 1
+        # A new unpaged search for the same query supersedes that query's
+        # earlier filter/sort result. A raw cursor extends the existing page.
+        if page_token is None and query in catalog_batches:
+            catalog_batches[query] = []
+            catalog_total_estimates.pop(query, None)
+            seen_catalog_skus.clear()
+            seen_catalog_skus.update(item.sku_id for batch in catalog_batches.values() for item in batch)
+        grouped_batches[query] = group_by_model
         batch: list[CatalogItem] = []
         for block in result.blocks:
             if not isinstance(block, CatalogBlock):
@@ -408,18 +543,41 @@ def create_commerce_tools(
         # First page only — pagination or merged round-robins are not the
         # moment to re-search.
         if page_token is None and batch and all(item.available_quantity <= 0 for item in batch):
+            alt_filters = _catalog_filters(args) or CatalogFilters()
             alt_page = await service.search(
                 owner,
                 view.purchase_id,
                 query,
-                filters=CatalogFilters(in_stock=True),
+                filters=alt_filters.model_copy(update={"in_stock": True}),
                 sort="relevance",
                 page_size=3,
                 page_token=None,
             )
             alt_block = in_stock_alternatives_block(batch, alt_page)
             if alt_block is not None:
-                result.blocks.append(alt_block)
+                if group_by_model:
+                    primary_models = {item.product_id for item in batch}
+                    # Prefer a different model, but a purchasable variant of
+                    # an unavailable representative is still useful.
+                    ordered = sorted(alt_block.items, key=lambda item: item.product_id in primary_models)
+                    alternatives = _model_representatives(ordered, _VISIBLE_CANDIDATES_MAX)
+                else:
+                    alternatives = alt_block.items
+                available_slots = max(0, _VISIBLE_CANDIDATES_MAX - len(batch))
+                if group_by_model and alternatives and available_slots == 0:
+                    # Preserve a few unavailable representatives, reserving
+                    # room for an actually purchasable alternative in this
+                    # cursorless overview. Ordinary SKU paging is unchanged.
+                    available_slots = min(2, len(alternatives))
+                    batch = batch[:-available_slots]
+                    catalog_batches[query] = list(batch)
+                    result.blocks = [b.model_copy(update={"items": batch}) if isinstance(b, CatalogBlock) else b
+                                     for b in result.blocks]
+                alternatives = alternatives[:available_slots]
+                if alternatives:
+                    result.blocks.append(alt_block.model_copy(update={"items": alternatives}))
+                    catalog_batches[query].extend(alternatives)
+                    seen_catalog_skus.update(item.sku_id for item in alternatives)
         visible_candidates = balanced_catalog_candidates()
         if search_batches == 1:
             return result
@@ -543,7 +701,72 @@ def create_commerce_tools(
                     "Each cart line must name one displayed sku_id and a positive integer quantity"
                 )
             lines.append(CartLineSelection(sku_id=sku, quantity=quantity))
+        cart_block = next((block for block in view.blocks if isinstance(block, CartBlock)), None)
+        before = {line.sku_id.strip().upper(): line.quantity for line in cart_block.cart.lines} if cart_block else {}
+        after = {line.sku_id.strip().upper(): line.quantity for line in lines}
+        if len(after) != len(lines):
+            raise ValidationError("购物车商品规格重复，请重新核对。")
+        reduced = any(after.get(sku, 0) < quantity for sku, quantity in before.items())
+        if reduced and not await reduction_authorized(args, before, after):
+            raise ValidationError("修改会减少已有商品。请先明确用户要求，或保留原商品后重试。")
+        await validate_budget(view, before, after)
+        await validate_policy_additions(view, before, after)
         return await service.update_cart_lines(owner, view.purchase_id, lines, version)
+
+    async def edit_cart(args: dict[str, Any]) -> CommerceView:
+        """Apply explicit edits to the latest cart without dropping other lines."""
+        view = await target(args)
+        version = args.get("expected_version")
+        if type(version) is not int or version != view.version:
+            raise ValidationError("购物车已变化，请重新查看后修改")
+        raw = args.get("edits")
+        if not isinstance(raw, list) or not 1 <= len(raw) <= 50:
+            raise ValidationError("需要明确的一至五十项购物车修改")
+        cart_block = next((b for b in view.blocks if isinstance(b, CartBlock)), None)
+        cart_snapshot = cart_block.cart if cart_block else None
+        # Only the latest current-version candidate snapshot can authorize a
+        # model-selected product. Earlier tool results in the same turn may
+        # already have been replaced by a new search.
+        sources = list(reversed(views)) + ([current] if current else [])
+        latest = next((
+            source for source in sources
+            if source.purchase_id == view.purchase_id and source.version == view.version
+            and any(isinstance(block, CatalogBlock) for block in source.blocks)
+        ), None)
+        visible = {
+            item.sku_id.strip().upper()
+            for block in (latest.blocks if latest else []) if isinstance(block, CatalogBlock)
+            for item in block.items
+        }
+        existing = {line.sku_id.strip().upper() for line in cart_snapshot.lines} if cart_snapshot else set()
+        edits: list[CartEdit] = []
+        touched: set[str] = set()
+        for entry in raw:
+            if not isinstance(entry, dict) or set(entry) - {"operation", "sku_id", "quantity", "replacement_sku_id"}:
+                raise ValidationError("购物车修改格式无效")
+            op, sku, quantity = entry.get("operation"), entry.get("sku_id"), entry.get("quantity")
+            replacement = entry.get("replacement_sku_id")
+            if op not in {"add", "set", "remove", "replace"} or not isinstance(sku, str) or type(quantity) is not int:
+                raise ValidationError("请明确商品、修改方式和整数数量")
+            source_sku = sku.strip().upper()
+            if source_sku not in (visible | existing):
+                raise ValidationError("只能修改当前展示或已在购物车的商品")
+            if op == "replace":
+                if not isinstance(replacement, str) or replacement.strip().upper() not in visible | existing:
+                    raise ValidationError("请选择当前展示的替换商品")
+                touched.add(replacement.strip().upper())
+            elif replacement is not None:
+                raise ValidationError("只有替换操作可以指定替代商品")
+            touched.add(source_sku)
+            edits.append(CartEdit(op, source_sku, quantity, replacement))
+        facts = {sku: await service.port.get_product(owner, sku) for sku in touched}
+        result = calculate_cart_changes(cart_snapshot, edits, facts)
+        reduced = any(result.after.get(sku, 0) < quantity for sku, quantity in result.before.items())
+        if reduced and not await reduction_authorized(args, result.before, result.after):
+            raise ValidationError("修改会减少已有商品。请先明确用户要求，或保留原商品后重试。")
+        await validate_budget(view, result.before, result.after, facts)
+        await validate_policy_additions(view, result.before, result.after)
+        return await service.update_cart_lines(owner, view.purchase_id, result.lines, version)
 
     async def quote(args: dict[str, Any]) -> CommerceView:
         view = await target(args)
@@ -551,6 +774,13 @@ def create_commerce_tools(
         if type(version) is not int:
             raise ValidationError("A purchase version is required")
         require_stated_step("checkout", view.stage)
+        if authorize_policy_checkout is not None:
+            try:
+                await authorize_policy_checkout(view)
+            except Exception as exc:
+                if on_policy_addition_denied is not None:
+                    on_policy_addition_denied()
+                raise ValidationError("尚未确认购物车商品符合必要条件，请先核实或调整需求。") from exc
         return await service.prepare_checkout(owner, view.purchase_id, version)
 
     async def status(args: dict[str, Any]) -> CommerceView:
@@ -561,6 +791,13 @@ def create_commerce_tools(
         if current is None or current.stage != "quoted":
             raise ValidationError("A current quoted purchase is required before ordering")
         require_stated_step("order", current.stage)
+        if authorize_policy_checkout is not None:
+            try:
+                await authorize_policy_checkout(current)
+            except Exception as exc:
+                if on_policy_addition_denied is not None:
+                    on_policy_addition_denied()
+                raise ValidationError("尚未确认购物车商品符合必要条件，请先核实或调整需求。") from exc
         return await service.commit_checkout(owner, current.purchase_id, current.version)
 
     async def pay(args: dict[str, Any]) -> CommerceView:
@@ -570,15 +807,121 @@ def create_commerce_tools(
         require_stated_step("payment", current.stage)
         return await service.mock_pay(owner, current.purchase_id, current.version)
 
+    async def build_bundles(args: dict[str, Any]) -> CommerceView:
+        # Only the actual displayed selection is eligible: a model cannot
+        # invent an item, price, stock figure, or hidden SKU for the preview.
+        base = views[-1] if views else current
+        if base is None:
+            raise ValidationError("Search for products before building a bundle")
+        candidates = [
+            item for block in base.blocks if isinstance(block, CatalogBlock) for item in block.items
+        ]
+        budget = _price_minor(args.get("budget_yuan"), "Budget")
+        context = await shopping_context_reader() if shopping_context_reader is not None else None
+        retained_budget, scope = shopping_budget(context)
+        if retained_budget is not None:
+            budget = retained_budget
+        cart_block = next((block for block in base.blocks if isinstance(block, CartBlock)), None)
+        bundles = build_bundle_options(
+            candidates, args.get("options"), budget,
+            cart=cart_block.cart if cart_block else None,
+            include_cart_preview=base.stage in {"shopping", "cart", "quoted"},
+            budget_scope=scope,
+        )
+        # A typed replacement and a model-selected rebuild should expose the
+        # same delta when the old and new plans differ by one identified line.
+        if (current is not None and current.purchase_id == base.purchase_id and current.version == base.version
+                and not current.bundles_stale):
+            bundles = annotate_bundle_replacements(bundles, current.bundles)
+        return base.model_copy(
+            update={"bundles": bundles, "bundles_context": context, "bundles_stale": False}
+        )
+
+    def comparison_candidates() -> list[CatalogItem]:
+        base = views[-1] if views else current
+        if base is None:
+            return []
+        return [
+            item for block in base.blocks if isinstance(block, CatalogBlock) for item in block.items
+            if allowed_comparison_skus is None or item.sku_id in allowed_comparison_skus
+        ]
+
+    def save_comparison(payload: dict[str, Any]) -> None:
+        base = views[-1] if views else current
+        if base is not None:
+            views.append(
+                base.model_copy(update={"comparison": ProductComparison.model_validate(payload)})
+            )
+
+    register_comparison_tool(registry, comparison_candidates, save_comparison, allowed_comparison_skus)
+    # An explicit compare button authorizes only comparing these SKUs, even if
+    # the model submits an unrelated tool call. The selected facts were already
+    # refreshed by the caller.
+    if allowed_comparison_skus is not None:
+        return registry
+
     definitions: list[
         tuple[
             str, str, dict[str, Any], list[str], Callable[[dict[str, Any]], Awaitable[CommerceView]]
         ]
     ] = [
         (
+            "build_bundles",
+            "Create up to three preview shopping bundles using only SKUs from the most recently "
+            "displayed catalog. The server calculates line subtotals, totals and stock/limit "
+            "availability from provider facts. Use after searching when the visitor wants "
+            "multiple products together. Only pass budget_yuan if the visitor explicitly "
+            "provided a total budget. If quantity is unspecified, use one as an illustrative "
+            "quantity, not an order. List requested products without a candidate in missing. "
+            "This is a preview: it never adds to cart, reserves stock or places an order.",
+            {
+                "budget_yuan": {"type": "number", "minimum": 0},
+                "options": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 3,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "label": {"type": "string", "minLength": 1, "maxLength": 80},
+                            "lines": {
+                                "type": "array",
+                                "minItems": 1,
+                                "maxItems": 10,
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "sku_id": {"type": "string"},
+                                        "quantity": {
+                                            "type": "integer",
+                                            "minimum": 1,
+                                            "maximum": 50,
+                                        },
+                                    },
+                                    "required": ["sku_id", "quantity"],
+                                    "additionalProperties": False,
+                                },
+                            },
+                            "missing": {
+                                "type": "array",
+                                "maxItems": 8,
+                                "items": {"type": "string", "maxLength": 80},
+                            },
+                        },
+                        "required": ["label", "lines"],
+                        "additionalProperties": False,
+                    },
+                },
+            },
+            ["options"],
+            build_bundles,
+        ),
+        (
             "search_products",
             "Search the mock catalog with a short product query plus structured filters, sort and "
-            "paging; never places an order. For an unknown brand/product name, possible typo or "
+            "paging; never places an order. Set group_by_model=true for an initial overview "
+            "of distinct models; to browse variants or paginate, search without it. "
+            "For an unknown brand/product name, possible typo or "
             "reference whose use category is unclear, ask one focused clarification before "
             "searching. For vague, novel or open-ended needs, and whenever a search returns "
             "nothing, call discover_catalog first and use its standard category names as "
@@ -605,6 +948,11 @@ def create_commerce_tools(
                     ),
                 },
                 "in_stock": {"type": "boolean"},
+                "group_by_model": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "Initial bounded overview, one representative SKU per product. No cursor; use ordinary SKU search for variants or paging.",
+                },
                 "attributes": {
                     "type": "object",
                     "maxProperties": 8,
@@ -644,7 +992,11 @@ def create_commerce_tools(
             "Replace the whole mock cart with the exact list of SKU quantities the customer "
             "clearly chose; lines absent from the list are removed and the provider re-checks "
             "stock and per-SKU purchase limits. Invite clarification when a product reference, "
-            "variant or quantity is ambiguous instead of guessing.",
+            "variant or quantity is ambiguous instead of guessing. If removing an existing item "
+            "or reducing its quantity, only do so when explicitly requested in the latest user "
+            "message and provide removal_evidence as its verbatim wording. A request to add or "
+            "browse does not authorize removing earlier cart lines. Prefer edit_cart for an "
+            "incremental change.",
             {
                 "purchase_id": {"type": "string"},
                 "lines": {
@@ -662,9 +1014,45 @@ def create_commerce_tools(
                     },
                 },
                 "expected_version": {"type": "integer", "minimum": 0},
+                "removal_evidence": {
+                    "type": "string", "maxLength": 300,
+                    "description": "Exact words from this turn explicitly authorizing the reduction or removal",
+                },
             },
             ["lines", "expected_version"],
             cart,
+        ),
+        (
+            "edit_cart",
+            "Apply only the customer's explicitly requested additions, quantity changes, "
+            "removals or replacements to the current cart; retain all other lines. "
+            "Use current displayed or cart SKUs and ask if a reference or quantity is ambiguous. "
+            "When reducing or replacing an existing line, include removal_evidence with the "
+            "visitor's exact words explicitly requesting that change.",
+            {
+                "purchase_id": {"type": "string"},
+                "expected_version": {"type": "integer", "minimum": 0},
+                "removal_evidence": {
+                    "type": "string", "maxLength": 300,
+                    "description": "Verbatim words from this user turn authorizing the removal, replacement or quantity reduction",
+                },
+                "edits": {
+                    "type": "array", "minItems": 1, "maxItems": 50,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "operation": {"type": "string", "enum": ["add", "set", "remove", "replace"]},
+                            "sku_id": {"type": "string", "maxLength": 64},
+                            "quantity": {"type": "integer", "minimum": 1},
+                            "replacement_sku_id": {"type": "string", "maxLength": 64},
+                        },
+                        "required": ["operation", "sku_id", "quantity"],
+                        "additionalProperties": False,
+                    },
+                },
+            },
+            ["edits", "expected_version"],
+            edit_cart,
         ),
         (
             "prepare_checkout",
@@ -723,7 +1111,10 @@ def create_commerce_tools(
             return {
                 "source": "provider-data",
                 "notice": PROVIDER_DATA_NOTICE,
-                "catalog_data": delimited(CATALOG_DATA_TAGS, result.model_dump(mode="json")),
+                "catalog_data": delimited(
+                    CATALOG_DATA_TAGS,
+                    result.model_dump(mode="json", exclude={"bundles_context", "bundles_stale"}),
+                ),
                 **extra,
                 "mode": "mock",
             }
@@ -1262,19 +1653,27 @@ def create_commerce_tools(
     # PurchaseService then supplies operation replay, version checks and the
     # provider's per-order exactly-once receipt.
     async def refund_order(args: dict[str, Any]) -> CommerceView:
-        del args
-        if current is None or current.stage != "paid":
-            raise ValidationError("只有当前已完成支付的订单可以退款")
-        return await service.refund(owner, current.purchase_id, current.version)
+        from app.services.commerce.refund_selection import resolve_refund_target
+
+        target = await resolve_refund_target(service, owner, args.get("purchase_id"))
+        if target.status == "ambiguous":
+            raise ValidationError("有多个已支付订单，请先选择要退款的订单")
+        if target.view is None:
+            raise ValidationError("未找到可退款的已支付订单")
+        return await service.refund(owner, target.view.purchase_id, target.view.version)
 
     registry.register(
         ToolDefinition(
             name="commerce_refund_order",
             intent="commerce:refund_order",
             description=(
-                "Stage a full refund of the current purchase's paid order through "
+                "Stage a full refund of one paid order through "
                 "the authoritative commerce system (simulated; no real funds). "
-                "Use it when the customer asks to refund this paid order. The agent "
+                "For a specific order, first list the visitor's recent orders, then "
+                "pass the matching purchase_id from that tool; never guess an id. "
+                "If the target is ambiguous, ask the visitor to choose. The agent "
+                "Set refund_scope to full only when the user requests the entire order; "
+                "for one item or partial quantity use partial, and for an ambiguous request use unknown. "
                 "loop does NOT execute it: it stages an order-bound confirmation. "
                 "Only the server may execute after the customer's separate, fresh "
                 "confirmation; never treat a refund request as that confirmation, "
@@ -1288,8 +1687,20 @@ def create_commerce_tools(
             handler=refund_order,
             parameters_schema={
                 "type": "object",
-                "properties": {},
-                "required": [],
+                "properties": {
+                    "purchase_id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 64,
+                        "description": "Purchase identifier from the customer's recent orders",
+                    },
+                    "refund_scope": {
+                        "type": "string",
+                        "enum": ["full", "partial", "unknown"],
+                        "description": "The scope actually requested by the visitor",
+                    },
+                },
+                "required": ["refund_scope"],
                 "additionalProperties": False,
             },
         )

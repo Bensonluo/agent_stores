@@ -509,21 +509,24 @@ class RuleBasedIntentDetector(IntentDetector):
         from app.services.intent.multi_intent import (
             after_way_of_asking,
             classify_speech_act,
+            example_offset,
             is_blocked_request,
             lookup_clause,
             request_clause,
-            request_spans,
+            request_pieces,
             shared_target_count,
             states_request_after_reason,
             visible_text,
             without_way_of_asking,
         )
 
-        spans = request_spans(query)
+        ranges = request_pieces(query)
+        spans = [query[left:right] for left, right in ranges]
         found: list[tuple[IntentResult, str, str, int]] = []
+        owners: list[int] = []
         suppressed = 0
         unresolved = 0
-        for span in spans:
+        for position, span in enumerate(spans):
             # A clause that is only a way of asking states nothing of its own.
             # Read alone, its cue ("请" in "请问") made it a request without a
             # label: beside an open prompt it was kept as the answer of the
@@ -536,6 +539,41 @@ class RuleBasedIntentDetector(IntentDetector):
             if not span:
                 continue
             act = classify_speech_act(span)
+            offset = example_offset(span)
+            if offset >= 0 and (offset > 0 or position > 0 or query[: ranges[position][0]].strip()):
+                # An example illustrates what was asked before it; the write
+                # it names is not a request. Read as an action, it became a
+                # second, executable request, or was answered as a question
+                # of its own while the question before it went unasked.
+                act = "informational"
+                left, right = ranges[position]
+                joins_question = (
+                    offset == 0
+                    and position > 0
+                    and owners
+                    and owners[-1] == position - 1
+                    and found[-1][0].intent in RAG_INTENTS
+                )
+                if joins_question:
+                    # It belongs to the question before it: one question,
+                    # asked with its example.
+                    previous = found[-1]
+                    found[-1] = (
+                        previous[0],
+                        query[ranges[position - 1][0] : right].strip(),
+                        previous[2],
+                        previous[3],
+                    )
+                    continue
+                if offset == 0 and position > 0 and owners[-1:] != [position - 1]:
+                    # What stands before it gave no request of its own: that
+                    # text is the question the example belongs to.
+                    left = ranges[position - 1][0]
+                if offset == 0 and query[left : ranges[position][0]].strip():
+                    # Nothing between opens a request: the example and what it
+                    # illustrates are asked for together.
+                    span = query[:right].strip()
+                    question = span
             # A conditional clause carries an action the user wants only if
             # a condition holds: keep the frame tagged for admission instead
             # of silently dropping the request (B3). Negations, deferrals
@@ -607,6 +645,7 @@ class RuleBasedIntentDetector(IntentDetector):
                 (result, span, act, index)
                 for index in range(shared_target_count(result.intent, span, act))
             )
+            owners.extend([position] * shared_target_count(result.intent, span, act))
 
         if not found:
             return IntentDetection(

@@ -112,6 +112,52 @@ def test_search_applies_attribute_filters(catalog: VirtualCatalog) -> None:
         assert item.attributes["颜色"] == "黑色"
 
 
+@pytest.mark.parametrize("resolution", ["4K", "2K"])
+def test_monitor_extra_models_are_searchable_and_stable(
+    catalog: VirtualCatalog, resolution: str
+) -> None:
+    page = catalog.search(
+        query="显示器",
+        filters=CatalogFilters(attributes={"分辨率": [resolution], "面板": ["IPS"]}),
+        page_size=5,
+    )
+    assert page.items
+    for item in page.items:
+        assert item.attributes["分辨率"] == resolution
+        assert item.attributes["面板"] == "IPS"
+        index = catalog.parse_sku_id(item.sku_id)
+        assert index is not None
+        assert catalog.materialize(index) == item
+        assert VirtualCatalog().materialize(index) == item
+
+
+def test_existing_monitor_sku_retains_original_facts(catalog: VirtualCatalog) -> None:
+    item = catalog.materialize(8)
+    assert item.sku_id == "SKU-00000008"
+    assert item.product_id == "PRD-000-00002"
+    assert item.attributes["分辨率"] == "4K"
+    assert item.attributes["面板"] == "TN"
+    assert item.unit_price_minor == 98200
+
+
+@pytest.mark.parametrize(
+    ("query", "attributes"),
+    [
+        ("耳机", {"类型": ["头戴式"], "降噪": ["主动降噪"], "连接": ["蓝牙"]}),
+        ("机械键盘", {"配列": ["87键"], "轴体": ["茶轴"], "连接": ["蓝牙"]}),
+    ],
+)
+def test_common_product_combinations_are_searchable(
+    catalog: VirtualCatalog, query: str, attributes: dict[str, list[str]]
+) -> None:
+    page = catalog.search(query=query, filters=CatalogFilters(attributes=attributes), page_size=5)
+    assert page.items
+    assert all(
+        all(item.attributes[key] in allowed for key, allowed in attributes.items())
+        for item in page.items
+    )
+
+
 def test_search_rejects_unknown_attribute_keys_for_a_category(
     catalog: VirtualCatalog,
 ) -> None:

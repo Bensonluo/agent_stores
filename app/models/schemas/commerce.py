@@ -1,9 +1,9 @@
 """Typed mock-commerce facts projected into assistant chat text."""
 
 from datetime import datetime
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_serializer
 
 CommerceStage = Literal[
     "shopping",
@@ -24,6 +24,14 @@ class CommerceModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class ItemPolicyEvidence(CommerceModel):
+    requirement: str = Field(min_length=1, max_length=500)
+    status: Literal["met", "excluded"]
+    source_type: Literal["faq", "document"]
+    source_id: str = Field(min_length=1, max_length=512)
+    version_id: str = Field(min_length=1, max_length=512)
+
+
 class CatalogItem(CommerceModel):
     product_id: str
     sku_id: str
@@ -34,6 +42,19 @@ class CatalogItem(CommerceModel):
     currency: Literal["CNY"] = "CNY"
     available_quantity: int = Field(ge=0)
     max_order_quantity: int = Field(ge=1)
+    # Keep the existing provider wire shape for ordinary products. These
+    # extensions appear only when the provider has an actual fact to expose.
+    catalog_origin: Literal["generated_category"] | None = None
+    policy_evidence: list[ItemPolicyEvidence] = Field(default_factory=list, max_length=8)
+
+    @model_serializer(mode="wrap")
+    def serialize_with_optional_facts(self, handler: Any) -> dict[str, Any]:
+        data = handler(self)
+        if self.catalog_origin is None:
+            data.pop("catalog_origin", None)
+        if not self.policy_evidence:
+            data.pop("policy_evidence", None)
+        return data
 
 
 class CatalogFilters(CommerceModel):
@@ -223,6 +244,7 @@ class StatusBlock(CommerceModel):
     stage: CommerceStage
     message: str
     operation_id: str | None = None
+    blocked_approval_reason: Literal["policy_unverified", "inactive_purchase"] | None = None
 
 
 class SpendLimitBlock(CommerceModel):
@@ -305,10 +327,87 @@ class WatchCard(CommerceModel):
     expires_at: datetime
 
 
+class BundleLine(CommerceModel):
+    sku_id: str
+    name: str
+    quantity: int = Field(ge=1, le=50)
+    unit_price_minor: int = Field(ge=0)
+    subtotal_minor: int = Field(ge=0)
+    available_quantity: int = Field(ge=0)
+    max_order_quantity: int = Field(ge=1)
+    orderable: bool
+
+
+class CartPreviewLine(CommerceModel):
+    sku_id: str
+    before_qty: int = Field(ge=0)
+    after_qty: int = Field(ge=0)
+
+
+class CartPreview(CommerceModel):
+    before_minor: int = Field(ge=0)
+    delta_minor: int
+    after_minor: int = Field(ge=0)
+    scope: Literal["added", "cart", "unknown"] = "unknown"
+    remaining_minor: int | None = None
+    orderable: bool
+    changes: list[CartPreviewLine] = Field(max_length=50)
+
+
+class BundleOption(CommerceModel):
+    label: str = Field(min_length=1, max_length=80)
+    lines: list[BundleLine] = Field(min_length=1, max_length=10)
+    total_minor: int = Field(ge=0)
+    currency: Literal["CNY"] = "CNY"
+    budget_minor: int | None = Field(default=None, ge=0)
+    within_budget: bool | None = None
+    missing: list[str] = Field(default_factory=list, max_length=8)
+    cart_preview: CartPreview | None = None
+    previous_total_minor: int | None = Field(default=None, ge=0)
+    replacement_delta_minor: int | None = None
+
+
+class ComparisonAttribute(CommerceModel):
+    name: str
+    value: str
+
+
+class ComparisonItem(CommerceModel):
+    sku_id: str
+    name: str
+    unit_price_minor: int = Field(ge=0)
+    currency: Literal["CNY"] = "CNY"
+    attributes: list[ComparisonAttribute] = Field(max_length=6)
+    unknown: list[str] = Field(max_length=6)
+
+
+class ProductComparison(CommerceModel):
+    items: list[ComparisonItem] = Field(min_length=2, max_length=3)
+
+
+class ReplacementPreview(CommerceModel):
+    old_sku_id: str = Field(min_length=1, max_length=64)
+    new_sku_id: str = Field(min_length=1, max_length=64)
+    old_name: str
+    new_name: str
+    quantity: int = Field(ge=1, le=50)
+    budget_minor: int | None = Field(default=None, ge=0)
+    preview: CartPreview
+
+
 CommerceBlock = Annotated[
     CatalogBlock | CartBlock | QuoteBlock | PaymentBlock | StatusBlock | SpendLimitBlock,
     Field(discriminator="type"),
 ]
+
+
+class PolicyCheck(CommerceModel):
+    sku_id: str
+    requirement: str = Field(min_length=1, max_length=500)
+    status: Literal["met", "excluded", "unknown"] = "unknown"
+    source_type: Literal["faq", "document"] | None = None
+    source_id: str | None = None
+    version_id: str | None = None
 
 
 class CommerceView(CommerceModel):
@@ -321,3 +420,10 @@ class CommerceView(CommerceModel):
     blocks: list[CommerceBlock]
     approval: ApprovalCard | None = None
     watch: WatchCard | None = None
+    shopping_context: dict[str, Any] | None = None
+    bundles: list[BundleOption] = Field(default_factory=list, max_length=3)
+    bundles_context: dict[str, Any] | None = None
+    bundles_stale: bool = False
+    comparison: ProductComparison | None = None
+    policy_checks: list[PolicyCheck] = Field(default_factory=list, max_length=5)
+    replacement_preview: ReplacementPreview | None = None

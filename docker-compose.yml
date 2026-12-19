@@ -144,6 +144,7 @@ services:
       GLM_FALLBACK_API_KEY: ${GLM_FALLBACK_API_KEY:-}
       INTENT_GLM_MODEL: ${INTENT_GLM_MODEL:-}
       INTENT_LLM_PROVIDER: ${INTENT_LLM_PROVIDER:-light}
+      INTENT_SAMPLE_LOG_FILE: ${INTENT_SAMPLE_LOG_FILE:-}
       # MiniMax: backup failover + speed (light) tier
       MINIMAX_API_KEY: ${MINIMAX_API_KEY:-}
       MINIMAX_MODEL: ${MINIMAX_MODEL:-MiniMax-M3}

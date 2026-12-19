@@ -74,6 +74,41 @@ async def test_full_purchase_flow(core: CommerceProviderCore) -> None:
     assert (await core.get_status(OWNER, payment.payment_id)).status == "paid"
 
 
+async def test_guest_demo_low_value_quote_has_no_generic_shipping_fee(core: CommerceProviderCore) -> None:
+    cable_id = "SKU-00012288"
+    product = await core.get_product(OWNER, cable_id)
+    assert product.unit_price_minor == 3200
+    cart = await core.update_cart_lines(
+        OWNER, None, None, [CartLineSelection(sku_id=cable_id, quantity=1)], "cable-cart"
+    )
+    quote = await core.prepare_checkout(OWNER, cart.cart_id, cart.cart_version, "cable-quote")
+    assert quote.subtotal_minor == 3200
+    assert quote.shipping_minor == 0
+    assert quote.total_minor == 3200
+
+
+async def test_extended_monitor_sku_survives_purchase_and_restart(
+    core: CommerceProviderCore,
+) -> None:
+    page = await core.search_products(
+        OWNER, "显示器", filters=CatalogFilters(attributes={"分辨率": ["4K"], "面板": ["IPS"]})
+    )
+    item = page.items[0]
+    cart = await core.update_cart_lines(
+        OWNER, None, None, [CartLineSelection(sku_id=item.sku_id, quantity=1)], "extra-cart"
+    )
+    quote = await core.prepare_checkout(OWNER, cart.cart_id, cart.cart_version, "extra-quote")
+    order = await core.create_order(OWNER, quote.quote_id, "extra-order")
+    reopened = CommerceProviderCore(
+        Database(core.database.path), VirtualCatalog(), clock=core.clock
+    )
+    product = await reopened.get_product(OWNER, item.sku_id)
+    assert product.attributes == item.attributes
+    assert product.unit_price_minor == item.unit_price_minor
+    assert product.available_quantity == item.available_quantity - 1
+    assert (await reopened.get_order(OWNER, order.order_id)).order_id == order.order_id
+
+
 async def test_paid_and_refunded_payments_cannot_be_reopened(core: CommerceProviderCore) -> None:
     cart = await _purchased_cart(core, _selections(core), "cart-1")
     quote = await core.prepare_checkout(OWNER, cart.cart_id, 1, "quote-1")

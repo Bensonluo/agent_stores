@@ -2,7 +2,9 @@
 
 The catalog is never enumerated or seeded into a database: every fact
 (name, description, attributes, price, availability, purchase cap) is a pure
-function of a stable numeric SKU index in ``[0, TOTAL_SKUS)``. The default
+function of a stable numeric SKU index. The original grid and dynamically
+minted categories use a contiguous low range; selected attribute combinations
+use a separate reserved high range. The default
 taxonomy projects ``CATEGORY_COUNT`` categories across 18 shopping domains
 (office electronics plus 17 daily-life domains), each combined with 32
 virtual brands, ``MODELS_PER_PAIR`` product models and a per-category variant
@@ -17,9 +19,9 @@ Index decomposition (all constants divide the space exactly)::
     model_index  in [0, MODELS_PER_PAIR)
     variant_index in [0, VARIANTS_PER_MODEL)
 
-Every category therefore carries a small, deliberately shallow product set
-(32 brands × 8 models × 4 variants = 1,024 SKUs per category) while the
-category coverage spans a full general-marketplace taxonomy.
+The base grid has 32 brands × 8 models × 4 variants per category. A small
+set of extra models enriches common monitor, headphone and keyboard filters
+without changing existing SKU facts or dynamically minted addresses.
 
 Search walks a bounded candidate stream (ranked pairs, then models in index
 order, then variants) and applies filters per candidate, so it never touches
@@ -34,6 +36,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import heapq
+import itertools
 import json
 import re
 from collections.abc import Iterator, Mapping
@@ -62,6 +65,21 @@ PAIR_COUNT = CATEGORY_COUNT * BRAND_COUNT  # 4_832
 VARIANTS_PER_MODEL = 4
 MODELS_PER_PAIR = 8
 TOTAL_SKUS = PAIR_COUNT * MODELS_PER_PAIR * VARIANTS_PER_MODEL  # 154_624
+# Additional models occupy a reserved high range. Dynamic categories
+# keep appending to the original range; old SKU projections never change.
+EXTRA_SKU_START = 90_000_000
+EXTRA_MODELS_PER_PAIR = 2
+EXTRA_MODEL_ATTRIBUTES: dict[str, tuple[dict[str, str], ...]] = {
+    "monitor": ({"分辨率": "4K", "面板": "IPS"}, {"分辨率": "2K", "面板": "IPS"}),
+    "headphone": (
+        {"类型": "头戴式", "降噪": "主动降噪", "连接": "蓝牙"},
+        {"类型": "入耳式", "降噪": "无降噪", "连接": "有线"},
+    ),
+    "keyboard": (
+        {"配列": "87键", "轴体": "茶轴", "连接": "蓝牙"},
+        {"配列": "104键", "轴体": "红轴", "连接": "蓝牙"},
+    ),
+}
 
 DEFAULT_VARIANT_VALUES: tuple[str, ...] = ("黑色", "白色", "银色", "灰色")
 
@@ -2318,6 +2336,10 @@ class VirtualCatalog:
             categories=categories,
         )
         self._categories = categories
+        # Startup taxonomy is the predefined catalog. Runtime categories are
+        # appended through register_dynamic, including persisted ones restored
+        # by the provider at startup.
+        self._initial_category_count = len(categories)
         self._dynamic_count = 0
         self.category_count = len(categories)
         self.pair_count = pair_count
@@ -2350,10 +2372,27 @@ class VirtualCatalog:
         if match is None:
             return None
         n = int(match.group(1))
-        return n if n < self.total_skus else None
+        if n < self.total_skus:
+            return n
+        if (
+            EXTRA_SKU_START
+            <= n
+            < EXTRA_SKU_START + self.pair_count * EXTRA_MODELS_PER_PAIR * VARIANTS_PER_MODEL
+        ):
+            pair, _, _ = self.decompose(n)
+            if self._supports_extra_models(self._category_of_pair(pair)):
+                return n
+        return None
 
     def decompose(self, n: int) -> tuple[int, int, int]:
         """Return ``(pair_index, model_index, variant_index)`` for a valid n."""
+
+        if n >= EXTRA_SKU_START:
+            pair_index, rest = divmod(
+                n - EXTRA_SKU_START, EXTRA_MODELS_PER_PAIR * VARIANTS_PER_MODEL
+            )
+            model_index, variant_index = divmod(rest, VARIANTS_PER_MODEL)
+            return pair_index, self.models_per_pair + model_index, variant_index
 
         pair_index, rest = divmod(n, self.models_per_pair * VARIANTS_PER_MODEL)
         model_index, variant_index = divmod(rest, VARIANTS_PER_MODEL)
@@ -2422,6 +2461,10 @@ class VirtualCatalog:
         if self.find_category_by_name(category.name) is not None:
             raise ProviderRejectedError(f"类目名称已存在: {category.name}")
         pairs_added = 1 if category.brand_styles else BRAND_COUNT
+        if (
+            self.pair_count + pairs_added
+        ) * self.models_per_pair * VARIANTS_PER_MODEL > EXTRA_SKU_START:
+            raise ProviderRejectedError("动态类目已达到保留商品编号范围")
         new_index = len(self._categories)
         self._categories = [*self._categories, category]
         self._category_pair_start.append(self.pair_count)
@@ -2447,6 +2490,38 @@ class VirtualCatalog:
         if category.base_price_minor is not None:
             return category.base_price_minor
         return 4_900 + _stable_hash(abs(hash(category.category_id)), "category-price") % 196_000
+
+    @staticmethod
+    def _supports_extra_models(category: RegistryCategory) -> bool:
+        attributes = {
+            attribute.name: set(attribute.allowed_values) for attribute in category.attributes
+        }
+        variants = EXTRA_MODEL_ATTRIBUTES.get(category.category_id, ())
+        return (
+            category.brand_styles is None
+            and len(variants) == EXTRA_MODELS_PER_PAIR
+            and all(
+                value in attributes.get(key, set())
+                for variant in variants
+                for key, value in variant.items()
+            )
+        )
+
+    def _attribute_value(
+        self,
+        category: RegistryCategory,
+        model_index: int,
+        ordinal: int,
+        key: str,
+        vocab: tuple[str, ...],
+    ) -> str:
+        if model_index >= self.models_per_pair:
+            extra = EXTRA_MODEL_ATTRIBUTES.get(category.category_id, ())
+            if model_index - self.models_per_pair < len(extra):
+                override = extra[model_index - self.models_per_pair].get(key)
+                if override is not None:
+                    return override
+        return vocab[(model_index + 3 * ordinal) % len(vocab)]
 
     def _unit_price(self, pair_index: int, model_index: int) -> int:
         category = self._category_of_pair(pair_index)
@@ -2496,7 +2571,7 @@ class VirtualCatalog:
         }
         attr_text: list[str] = []
         for ordinal, (key, vocab) in enumerate(self._category_attributes(category)):
-            value = vocab[(model_index + 3 * ordinal) % len(vocab)]
+            value = self._attribute_value(category, model_index, ordinal, key, vocab)
             attributes[key] = value
             attr_text.append(f"{key}{value}")
         description = (
@@ -2508,7 +2583,7 @@ class VirtualCatalog:
     def materialize(self, n: int, stock_delta: int = 0) -> CatalogItem:
         """Project the full catalog item for a SKU index."""
 
-        if not 0 <= n < self.total_skus:
+        if self.parse_sku_id(self.sku_id(n)) is None:
             raise ProviderRejectedError("模拟商品编号越界")
         pair_index, model_index, variant_index = self.decompose(n)
         name, description, attributes = self._describe(pair_index, model_index, variant_index)
@@ -2522,6 +2597,10 @@ class VirtualCatalog:
             unit_price_minor=self._unit_price(pair_index, model_index),
             available_quantity=available,
             max_order_quantity=self._max_order_quantity(n),
+            catalog_origin=(
+                "generated_category"
+                if self._pair_category_index[pair_index] >= self._initial_category_count else None
+            ),
         )
 
     # --- search -------------------------------------------------------------
@@ -2747,6 +2826,19 @@ def _search(
             else:
                 models = iter(range(catalog.models_per_pair))
 
+            # Preserve the existing default browse order; surface the extra
+            # models when shoppers request a specific product attribute.
+            if catalog._supports_extra_models(category) and cat_checks:
+                extras = range(
+                    catalog.models_per_pair, catalog.models_per_pair + EXTRA_MODELS_PER_PAIR
+                )
+                if series_residues:
+                    models = itertools.chain(
+                        models, (m for m in extras if m % SERIES_COUNT in series_residues)
+                    )
+                else:
+                    models = itertools.chain(models, extras)
+
         for model_index in models:
             if styles is not None:
                 style = styles[model_index]
@@ -2759,7 +2851,10 @@ def _search(
                 budget_exhausted = True
                 break
             if any(
-                vocab[(model_index + 3 * ordinal) % len(vocab)] not in allowed
+                catalog._attribute_value(
+                    category, model_index, ordinal, category.attributes[ordinal].name, vocab
+                )
+                not in allowed
                 for ordinal, vocab, allowed in cat_checks
             ):
                 continue
@@ -2774,8 +2869,14 @@ def _search(
                     and category.variant_values[variant_index] not in variant_allowed
                 ):
                     continue
-                n = (pair_index * catalog.models_per_pair + model_index) * VARIANTS_PER_MODEL
-                n += variant_index
+                if model_index >= catalog.models_per_pair:
+                    n = EXTRA_SKU_START + pair_index * EXTRA_MODELS_PER_PAIR * VARIANTS_PER_MODEL
+                    n += (
+                        model_index - catalog.models_per_pair
+                    ) * VARIANTS_PER_MODEL + variant_index
+                else:
+                    n = (pair_index * catalog.models_per_pair + model_index) * VARIANTS_PER_MODEL
+                    n += variant_index
                 sku = catalog.sku_id(n)
                 available = catalog._base_availability(n) + stock_deltas.get(sku, 0)
                 if filters.in_stock and available <= 0:

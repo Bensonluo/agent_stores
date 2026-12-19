@@ -570,6 +570,10 @@ async def chat(
             if isinstance(chat_service, ChatService)
             else {}
         )
+        if isinstance(chat_service, ChatService) and getattr(
+            http_req.state, "guest_support", False
+        ):
+            identity_options["guest_support"] = True
         response = await chat_service.process_message(
             session_id=request.session_id,
             message=request.message,
@@ -712,6 +716,8 @@ async def chat_stream(
             if isinstance(chat_service, ChatService):
                 stream_options["authenticated_user_id"] = current_user.id if current_user else None
                 stream_options["expected_session_key"] = request.expected_session_key
+                if getattr(http_req.state, "guest_support", False):
+                    stream_options["guest_support"] = True
             async with aclosing(
                 chat_service.process_message_stream(
                     session_id=request.session_id,

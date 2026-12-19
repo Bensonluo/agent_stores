@@ -4,6 +4,12 @@
 
 2026-10-28 核实：根据 [README](../../README.md) 在 `6e3bede` 中明确的企业级 Agentic RAG 客服定位及本轮产品目标，更新目标用户与当前交付形态的区分。本文保留原始整理日期、指标口径和已验证范围；定位更新不代表新增生产验证。
 
+## Current public demo
+
+The public experience is primarily a portfolio demo. Visitors can enter shopping or support independently and continue both in the same visit. Product, inventory, order, payment, and refund services are simulated, with no real charges. The store supports full-order refunds; item-level refunds and actual shipping are outside the current implementation. Browser sessions identify individual visitors. The shared demo identity described below is retained as historical context.
+
+Assess this experience by whether visitors understand their options, adjust requirements, verify orders, and see accurate operation outcomes. Enterprise integration, staff workspaces, and operational metrics remain capabilities and directions for future development.
+
 ## 服务谁、交付什么价值
 
 目标产品是面向企业的 Agentic RAG 智能客服系统，连接多轮业务办理、版本化知识、可追溯回答与人工交接。最终服务四类用户：

@@ -44,6 +44,18 @@ class _StubSource:
 
 
 class TestDispatcher:
+    async def test_excluded_price_watch_leaves_other_notifications_available(self) -> None:
+        watch = _StubSource("price_watch", [_card()])
+        other_card = _card("SKU-00000002")
+        other = _StubSource("other", [other_card])
+        dispatcher = NotificationDispatcher([watch, other])
+        assert (
+            await dispatcher.claim_next("v", exclude_sources=frozenset({"price_watch"}))
+            is other_card
+        )
+        assert watch.calls == 0
+        assert other.calls == 1
+
     async def test_first_source_with_a_card_wins(self) -> None:
         card = _card()
         first = _StubSource("first", [None])

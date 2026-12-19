@@ -44,7 +44,7 @@ class TestCatalogStatsHandler:
     def test_numbers_match_provider_constants(self):
         stats = mock_catalog_stats({})
         assert stats["category_count"] == 151
-        assert stats["total_skus"] == 154_624
+        assert stats["total_skus"] == 155_392
         assert stats["brand_count"] == 32
         assert stats["skus_per_category"] == 1_024
         assert stats["models_per_brand"] == 8
@@ -78,7 +78,7 @@ class TestCatalogStatsRegistration:
         result = await registry.execute("catalog_stats", {}, user_id=None)
         assert result.success is True
         assert result.data["category_count"] == 151
-        assert result.data["total_skus"] == 154_624
+        assert result.data["total_skus"] == 155_392
 
 
 class TestCatalogStatsInAgentLoop:

@@ -45,7 +45,8 @@ OTHER_VISITOR = "22222222-2222-4222-8222-222222222222"
 
 
 class Clock:
-    now = datetime(2026, 11, 11, tzinfo=UTC)
+    # ORM creation timestamps use wall time; keep the injected clock aligned.
+    now = datetime.now(UTC)
 
     def __call__(self) -> datetime:
         return self.now

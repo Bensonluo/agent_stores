@@ -296,6 +296,40 @@ class TestVariantIntegration:
 
     QUESTION = "退换货有什么规定"  # reaches RAG generation (not the FAQ fast path)
 
+    @pytest.mark.parametrize("stream", [False, True])
+    async def test_guest_boundary_after_variant_selection_does_not_affect_private(
+        self, stream: bool
+    ) -> None:
+        registry = _registry(Variant("exp", "你是实验客服。", share=1.0))
+        llm = _PersonaCaptureLLM()
+        chat, _ = _graph_with_registry(llm, registry)
+        if stream:
+            async for _ in chat.process_message_stream(1, self.QUESTION, 1, guest_support=True):
+                pass
+        else:
+            await chat.process_message(1, self.QUESTION, 1, guest_support=True)
+        await chat.process_message(2, self.QUESTION, 2)
+        assert llm.personas[0].startswith("你是实验客服。")
+        assert "不要主动推荐" in llm.personas[0]
+        assert "价格提醒" not in llm.personas[1]
+
+    async def test_guest_boundary_follows_custom_persona(self) -> None:
+        from unittest.mock import Mock
+
+        from app.services.dialogue.nodes import NodeFactory
+
+        llm = _PersonaCaptureLLM()
+        node = NodeFactory(
+            intent_detector=Mock(),
+            slot_filler=None,
+            tool_registry=Mock(),
+            llm_service=llm,
+            system_prompt="自定义客服",
+        )
+        await node._call_llm("你好", {"configurable": {"guest_support": True}})
+        assert llm.personas[0].startswith("自定义客服")
+        assert "不要主动推荐" in llm.personas[0]
+
     async def _persona_for_session(self, registry: VariantRegistry | None, session: int) -> str:
         llm = _PersonaCaptureLLM()
         chat, _ = _graph_with_registry(llm, registry)

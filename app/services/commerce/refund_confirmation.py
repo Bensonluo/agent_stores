@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.exceptions import ValidationError
 from app.models.database.session import ChatSession
-from app.models.schemas.commerce import CommerceView, PaymentBlock
+from app.models.schemas.commerce import CommerceView, PaymentBlock, QuoteBlock
 from app.services.chat.coordination import ConversationAccessError
 from app.services.dialogue.i18n import CONFIRMATION_EXPIRED, LANG_EN, LANG_ZH
 
@@ -38,9 +38,12 @@ class PendingRefund:
     payment_id: str
     total_minor: int
     staged_at: float
+    explicit_target: bool = False
 
     @classmethod
-    def for_view(cls, view: CommerceView, *, now: float) -> "PendingRefund":
+    def for_view(
+        cls, view: CommerceView, *, now: float, explicit_target: bool = False
+    ) -> "PendingRefund":
         payment = _payment(view)
         if (
             view.stage != "paid"
@@ -57,6 +60,7 @@ class PendingRefund:
             payment_id=payment.payment_id,
             total_minor=payment.total_minor,
             staged_at=now,
+            explicit_target=explicit_target,
         )
 
     @classmethod
@@ -85,6 +89,7 @@ class PendingRefund:
             payment_id=cast(str, strings[3]),
             total_minor=total,
             staged_at=float(staged_at),
+            explicit_target=value.get("explicit_target") is True,
         )
 
     def as_metadata(self) -> dict[str, str | int | float]:
@@ -96,6 +101,7 @@ class PendingRefund:
             "payment_id": self.payment_id,
             "total_minor": self.total_minor,
             "staged_at": self.staged_at,
+            "explicit_target": self.explicit_target,
         }
 
     def matches(self, view: CommerceView) -> bool:
@@ -175,16 +181,26 @@ class RefundConfirmationStore:
             return int(getattr(result, "rowcount", 0) or 0) == 1
 
 
-def confirmation_prompt(pending: PendingRefund, *, english: bool) -> str:
+def confirmation_prompt(
+    pending: PendingRefund, *, english: bool, view: CommerceView | None = None
+) -> str:
     amount = f"¥{pending.total_minor // 100}.{pending.total_minor % 100:02d}"
+    quote = next((b for b in view.blocks if isinstance(b, QuoteBlock)), None) if view else None
+    lines = quote.quote.lines if quote and quote.quote.total_minor == pending.total_minor else []
+    items = "、".join(f"{line.name} × {line.quantity}" for line in lines[:3])
+    if len(lines) > 3:
+        items += "…"
     if english:
+        item_copy = f"\nItems: {items}" if items else ""
         return (
-            f"Please confirm the refund: order {pending.order_id} will be refunded "
-            f"in full ({amount}). This action cannot be undone.\n"
+            f"Please confirm the simulated refund: order {pending.order_id} will be refunded "
+            f"in full ({amount}). No real funds move.{item_copy}\n"
             'Reply "confirm refund" to proceed, or "cancel" to abandon.'
         )
+    item_copy = f"\n商品：{items}" if items else ""
     return (
-        f"请确认退款：订单 {pending.order_id} 将全额退款 {amount}，该操作不可撤销。\n"
+        f"请确认模拟退款：订单 {pending.order_id} 将全额退款 {amount}，不会发生真实资金流动。"
+        f"{item_copy}\n"
         "回复“确认退款”执行，或回复“取消”放弃。"
     )
 

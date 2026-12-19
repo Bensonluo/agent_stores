@@ -13,6 +13,7 @@ from unittest.mock import Mock
 import pytest
 from prometheus_client import REGISTRY
 
+from app.core.exceptions import ExternalServiceError
 from app.models.enums.intent import Intent
 from app.services.intent.base import (
     CoDetectedIntent,
@@ -340,3 +341,69 @@ class TestNegationVetoOnRecall:
         result = await detector.detect_with_confidence("我不打算退款了")
         # The vector layer must not have produced a verdict for a negated query.
         assert (result.metadata or {}).get("method") != "vector_recall"
+
+
+# ---------------------------------------------------------------------------
+# Intent sample log: every terminal branch of detect_multi is recorded
+# ---------------------------------------------------------------------------
+
+
+def _enable_sample_log(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> Any:
+    import json
+
+    from app.config.settings import settings
+
+    path = tmp_path / "intent_samples.jsonl"
+    monkeypatch.setattr(settings, "INTENT_SAMPLE_LOG_FILE", str(path))
+
+    def read() -> list[dict[str, Any]]:
+        return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+    return read
+
+
+async def test_multi_sample_log_records_co_intents_on_llm_verdict(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    read = _enable_sample_log(monkeypatch, tmp_path)
+    llm = FakeLLMDetector(
+        multi=IntentDetection(
+            primary=IntentResult(Intent.QUERY_ORDER, 0.9),
+            co_detected=[CoDetectedIntent(intent=Intent.REFUND, query="另外退款")],
+        )
+    )
+    await _detector(FakeRuleDetector(), llm).detect_multi("订单到哪了？另外盯着帐篷")
+    records = read()
+    assert len(records) == 1
+    assert records[0]["layer"] == "llm_fallback"
+    assert records[0]["intent"] == Intent.QUERY_ORDER.value
+    assert records[0]["co_intents"] == [Intent.REFUND.value]
+
+
+async def test_multi_sample_log_records_rule_fallback(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    read = _enable_sample_log(monkeypatch, tmp_path)
+    llm = FakeLLMDetector(error=ExternalServiceError("down"))
+    await _detector(FakeRuleDetector(IntentResult(Intent.REFUND, 0.4)), llm).detect_multi(
+        "退款咋弄"
+    )
+    records = read()
+    assert len(records) == 1
+    assert records[0]["layer"] == "rule_based"
+    assert records[0]["fallback"] == "llm_unavailable"
+    assert records[0]["intent"] == Intent.REFUND.value
+    assert "co_intents" not in records[0]
+
+
+async def test_multi_sample_log_rule_confident_and_single_recall_line(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    read = _enable_sample_log(monkeypatch, tmp_path)
+    await _detector(
+        FakeRuleDetector(IntentResult(Intent.REFUND, 0.9)), FakeLLMDetector()
+    ).detect_multi("我要退款")
+    await _detector(
+        FakeRuleDetector(), FakeLLMDetector(), FakeExemplarStore(RECALL_HIT)
+    ).detect_multi("退货咋整")
+    assert [record["layer"] for record in read()] == ["rule_based", "vector_recall"]

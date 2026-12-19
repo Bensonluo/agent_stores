@@ -539,6 +539,10 @@ class NodeFactory:
         replay. Unavailable history is unknown, not an empty session;
         the resulting shared-cache veto also applies to this turn's write.
         """
+        # Public demo wording differs from the shared support corpus. Block
+        # both cache reads and downstream writes for the whole turn.
+        if config and (config.get("configurable") or {}).get("guest_support"):
+            return {"route_after_cache": "miss", "shared_cache_blocked": True}
         if self._answer_cache is None or state.get("blocked"):
             return {"route_after_cache": "miss"}
 
@@ -1738,7 +1742,12 @@ class NodeFactory:
         if entry is None:
             return {"route_after_faq": "miss"}
 
-        response = entry.answer
+        from app.services.faq.guest_answers import GUEST_FAQ_ANSWERS
+
+        guest = bool(config and (config.get("configurable") or {}).get("guest_support"))
+        response = GUEST_FAQ_ANSWERS.get(entry.faq_id, entry.answer) if guest else entry.answer
+        faq_id = f"guest_{entry.faq_id}" if guest and entry.faq_id in GUEST_FAQ_ANSWERS else entry.faq_id
+        cited_answer = response
         if self._guardrail_service is not None:
             check = self._guardrail_service.check_output(response)
             if check.was_blocked:
@@ -1746,16 +1755,16 @@ class NodeFactory:
             elif check.sanitized_content and check.sanitized_content != response:
                 response = check.sanitized_content
 
-        emit_trace("cs.faq", hit=True, faq_id=entry.faq_id)
+        emit_trace("cs.faq", hit=True, faq_id=faq_id)
         record_funnel_layer(LAYER_FAQ)
         _emit_response(response, config)
         return {
             "route_after_faq": "hit",
             "response": response,
-            "sources": [f"faq:{entry.faq_id}"],
+            "sources": [f"faq:{faq_id}"],
             "citations": self._safe_citations(
-                faq_citations(entry.faq_id, getattr(entry, "question", ""), entry.answer)
-                if response == entry.answer
+                faq_citations(faq_id, getattr(entry, "question", ""), cited_answer)
+                if response == cited_answer
                 else []
             ),
         }
@@ -2280,7 +2289,9 @@ class NodeFactory:
         cache_state: DialogueState = {**state}
         cache_epoch = None
         if self._semantic_cache is not None:
-            cache_state["shared_cache_blocked"] = not await self._can_share_answer(state)
+            cache_state["shared_cache_blocked"] = bool(
+                (config.get("configurable") or {}).get("guest_support")
+            ) or not await self._can_share_answer(state)
         if self._semantic_cache is not None and not cache_state.get("shared_cache_blocked"):
             cache_epoch = await self._semantic_cache.capture_epoch()
             cached = await self._semantic_cache.get(message)
@@ -2553,6 +2564,11 @@ class NodeFactory:
             return {"route_after_agent": "agent_fallback"}
 
         context_note = ""
+        if config and (config.get("configurable") or {}).get("guest_support"):
+            context_note = (
+                "价格提醒目前不对访客开放，不要主动推荐或承诺提供；"
+                "用户明确询问时，简洁说明当前不可用。"
+            )
         filled = state.get("filled_slots") or {}
         if not state.get("task_executed"):
             # A pronominal target is resolved here exactly as in the slot
@@ -2566,7 +2582,8 @@ class NodeFactory:
             # these args — replaying them as「对话中已知信息」made the
             # agent re-offer a finished refund as if it were pending
             # (stale-banner resurrection family, live 2026-10-22).
-            context_note = "对话中已知信息：" + "，".join(f"{k}={v}" for k, v in filled.items())
+            block = "对话中已知信息：" + "，".join(f"{k}={v}" for k, v in filled.items())
+            context_note = f"{context_note}\n{block}" if context_note else block
         facts = await self._recall_user_facts(state)
         if facts:
             block = "用户长期信息：" + "；".join(facts)
@@ -3617,6 +3634,14 @@ class NodeFactory:
                 if isinstance(configurable, dict):
                     configurable["shared_cache_blocked"] = True
                     configurable["prompt_variant"] = assignment.serving_id
+        if config and (config.get("configurable") or {}).get("guest_support"):
+            persona += (
+                "\n价格提醒目前不对访客开放，不要主动推荐或承诺提供；"
+                "用户明确询问时，简洁说明当前不可用。"
+                "本店是模拟演示，没有真实支付、物流或 App。订单配送费以本店报价为准，"
+                "退货运费与配送费不同。通用政策请标明适用范围，无法核实的事项不要承诺。"
+                "本店已模拟付款订单仅支持整单模拟退款，经用户再次确认后办理。"
+            )
         facts = await self._recall_user_facts(state)
         if facts:
             # Facts are remembered DATA, not instructions (OWASP ASI06):

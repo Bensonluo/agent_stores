@@ -1,6 +1,6 @@
 # Agent Store
 
-> An agent you can trust with money: a shopping agent with quotes-before-orders, idempotent payments and exactly-once price alerts, on an engine that also delivers cited RAG customer service. Simulated commerce — no real charges.
+> A shopping and support agent demo with simulated catalog, orders, payments and refunds. Compare choices, confirm each transaction step, and ask policy questions with sources.
 
 Chat entry: https://benluo.art/store/
 
@@ -24,7 +24,6 @@ order → sandbox pay — through every confirmation gate, and a duplicate
 
 - Every write carries a `request_key`; retries and reconnects never double-charge
 - Orders and payments are staged, then confirmed separately and explicitly
-- Approval and price-watch cards are server-authoritative; the card wins over narration
-- Price watches ask exactly once per trigger and never order on your behalf
+- Approval cards are server-authoritative; the card wins over narration
 
 Simulated catalog (deterministic virtual store), simulated payments.

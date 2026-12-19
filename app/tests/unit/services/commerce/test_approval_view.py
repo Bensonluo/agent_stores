@@ -14,7 +14,7 @@ import pytest
 from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
-from app.core.exceptions import NotFoundError
+from app.core.exceptions import ConflictError, NotFoundError
 from app.models.database.base import Base
 from app.models.database.commerce import PurchaseConfirmation
 from app.models.database.user import User
@@ -152,6 +152,28 @@ async def test_approval_disappears_after_quote_expiry(shop):
     later = await service.status(1, view.purchase_id)
     assert later.stage == "quoted"
     assert approval_of(later) is None
+
+
+async def test_expired_reservation_cannot_be_confirmed_during_provider_status_failure(shop, monkeypatch):
+    service, _, clock = shop
+    view = await quoted(service)
+    view = await service.commit_checkout(1, view.purchase_id, view.version)
+    assert view.approval and view.approval.reservation_expires_at
+    clock.now = as_utc(view.approval.reservation_expires_at) + timedelta(seconds=1)
+
+    async def unavailable(*args, **kwargs):
+        raise RuntimeError("status temporarily unavailable")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(service.port, "get_status", unavailable)
+        pending = await service.status(1, view.purchase_id)
+        assert pending.stage == "awaiting_payment"  # not verified as expired yet
+        assert pending.approval is None
+        with pytest.raises(ConflictError):
+            await service.mock_pay(1, view.purchase_id, view.version)
+    refreshed = await service.status(1, view.purchase_id)
+    assert refreshed.stage == "expired"
+    assert refreshed.approval is None
 
 
 async def test_stages_outside_confirmation_windows_have_no_approval(shop):

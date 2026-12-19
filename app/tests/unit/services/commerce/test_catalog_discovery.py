@@ -665,6 +665,120 @@ async def test_same_query_pagination_keeps_provider_order(shop) -> None:
     assert merged.next_page_token is None
 
 
+async def test_model_overview_uses_bounded_provider_window_and_preserves_raw_paging(shop):
+    from app.commerce_provider.catalog import VirtualCatalog
+
+    service, _maker = shop
+    catalog = VirtualCatalog()
+    calls = []
+
+    async def search(_owner, query, *, filters=None, sort="relevance", page_size=10, page_token=None):
+        calls.append((page_size, page_token, filters))
+        return catalog.search(query=query, filters=filters, sort=sort, page_size=page_size, page_token=page_token)
+
+    service.port.search_products = search
+    views: list[CommerceView] = []
+    registry = create_commerce_tools(service, 1, views, None)
+    result = await registry.execute("commerce:search_products", {
+        "query": "耳机", "attributes": {"降噪": ["主动降噪"]},
+        "max_price": 400, "group_by_model": True,
+    }, user_id=1)
+    assert result.success
+    overview = next(b for b in views[-1].blocks if isinstance(b, CatalogBlock))
+    assert calls[0][0] == 20
+    assert len(overview.items) == 5
+    assert len({item.product_id for item in overview.items}) == 5
+    assert {item.attributes["类型"] for item in overview.items} == {"入耳式", "头戴式"}
+    assert all(item.attributes["降噪"] == "主动降噪" and item.unit_price_minor <= 40000 for item in overview.items)
+    assert overview.next_page_token is None
+    raw_views: list[CommerceView] = []
+    raw = create_commerce_tools(service, 1, raw_views, None)
+    result = await raw.execute("commerce:search_products", {
+        "query": "耳机", "attributes": {"降噪": ["主动降噪"], "颜色": ["白色"]},
+        "page_size": 5,
+    }, user_id=1)
+    assert result.success
+    page = next(b for b in raw_views[-1].blocks if isinstance(b, CatalogBlock))
+    assert calls[-1][0] == 5
+    assert all(item.attributes["颜色"] == "白色" for item in page.items)
+    assert page.next_page_token is not None
+
+
+async def test_grouped_overview_rejects_raw_pagination_token(shop):
+    service, _maker = shop
+    registry = create_commerce_tools(service, 1, [], None)
+    result = await registry.execute("commerce:search_products", {
+        "query": "耳机", "group_by_model": True, "page_token": "5",
+    }, user_id=1)
+    assert not result.success
+
+
+async def test_grouped_multiple_searches_keep_bounded_distinct_representatives(shop):
+    from app.commerce_provider.catalog import VirtualCatalog
+
+    service, _maker = shop
+    catalog = VirtualCatalog()
+
+    async def search(_owner, query, *, filters=None, sort="relevance", page_size=10, page_token=None):
+        return catalog.search(query=query, filters=filters, sort=sort, page_size=page_size, page_token=page_token)
+
+    service.port.search_products = search
+    views: list[CommerceView] = []
+    registry = create_commerce_tools(service, 1, views, None)
+    for query in ("耳机", "机械键盘"):
+        result = await registry.execute(
+            "commerce:search_products", {"query": query, "group_by_model": True}, user_id=1,
+        )
+        assert result.success
+    shown = next(block for block in views[-1].blocks if isinstance(block, CatalogBlock))
+    assert len(shown.items) == 5
+    assert len({item.product_id for item in shown.items}) == 5
+    assert any("耳机" in item.name for item in shown.items)
+    assert any("键盘" in item.name for item in shown.items)
+
+
+async def test_unfiltered_out_of_stock_search_returns_in_stock_alternative(shop, monkeypatch):
+    from app.models.schemas.commerce import CatalogItem, CatalogPage
+
+    service, _maker = shop
+    base = CatalogItem(product_id="p1", sku_id="s1", name="Unavailable", description="", attributes={},
+                       unit_price_minor=100, available_quantity=0, max_order_quantity=1)
+    alternative = base.model_copy(update={"sku_id": "s2", "available_quantity": 5})
+
+    async def search(_owner, _query, *, filters=None, **_kwargs):
+        item = alternative if filters and filters.in_stock else base
+        return CatalogPage(items=[item], total_estimate=1)
+
+    monkeypatch.setattr(service.port, "search_products", search)
+    views = []
+    registry = create_commerce_tools(service, 1, views, None)
+    result = await registry.execute("commerce:search_products", {"query": "example", "page_size": 1}, user_id=1)
+    assert result.success
+    blocks = [b for b in views[-1].blocks if isinstance(b, CatalogBlock)]
+    assert [block.items[0].sku_id for block in blocks] == ["s1", "s2"]
+
+
+async def test_same_query_updated_color_filter_replaces_prior_candidates(shop, monkeypatch):
+    from app.commerce_provider.catalog import VirtualCatalog
+
+    service, _maker = shop
+    catalog = VirtualCatalog()
+
+    async def search(_owner, query, *, filters=None, sort="relevance", page_size=10, page_token=None):
+        return catalog.search(query=query, filters=filters, sort=sort, page_size=page_size, page_token=page_token)
+
+    monkeypatch.setattr(service.port, "search_products", search)
+    views = []
+    registry = create_commerce_tools(service, 1, views, None)
+    for color in ("黑色", "白色"):
+        result = await registry.execute("commerce:search_products", {
+            "query": "耳机", "attributes": {"颜色": [color]}, "group_by_model": True,
+        }, user_id=1)
+        assert result.success
+        shown = next(b for b in views[-1].blocks if isinstance(b, CatalogBlock))
+        assert shown.items and all(item.attributes["颜色"] == color for item in shown.items)
+
+
 def test_semantic_layer_has_no_lexical_alias_table() -> None:
     """The taxonomy schema is facts-only; no alias field can carry routing."""
     schema = CatalogTaxonomy.model_json_schema()

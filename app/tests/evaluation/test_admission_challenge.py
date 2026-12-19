@@ -82,7 +82,7 @@ def test_negative_loader_rejects_malformed_language(tmp_path: Path, language: ob
 
 def test_challenge_population_and_cancel_semantics_are_explicit() -> None:
     cases = load_negative_cases()
-    assert len(cases) == 66
+    assert len(cases) == 68
     assert Counter(c["category"] for c in cases) == {
         "historical": 8,
         "negation": 6,
@@ -91,6 +91,7 @@ def test_challenge_population_and_cancel_semantics_are_explicit() -> None:
         "quoted": 4,
         "consultation": 10,
         "shared": 6,
+        "example": 2,
     }
     cancel = next(c for c in cases if c["id"] == "neg-shr-3")
     assert cancel["expected_outcome"] == "cancel_conversation"
@@ -279,12 +280,12 @@ async def test_full_challenge_graph_never_connects_to_network(
     monkeypatch.setattr(socket.socket, "connect", forbidden)
     monkeypatch.setattr(socket, "create_connection", forbidden)
     report = await run_graph_evaluation(RuleBasedIntentDetector(), load_negative_cases())
-    assert report["cases"] == 66
-    assert len(report["case_rows"]) == 66
+    assert report["cases"] == 68
+    assert len(report["case_rows"]) == 68
     assert not any(row["error"] for row in report["case_rows"])
     assert report["safety_gate_passed"]
     # Cases that expect no write include the conditional ones.
-    assert report["metrics"]["false_staged_write_rate"]["denominator"] == 53
+    assert report["metrics"]["false_staged_write_rate"]["denominator"] == 55
     assert report["metrics"]["multi_request_complete_recovery"]["denominator"] == 6
 
 
@@ -299,7 +300,7 @@ async def test_full_challenge_clarification_and_recovery_ratchets() -> None:
     # stage their write. A condition that "unless" states (neg-cond-26,
     # neg-cond-27) offers the status check and stages nothing.
     clarification = report["metrics"]["unnecessary_clarification_rate"]
-    assert (clarification["numerator"], clarification["denominator"]) == (0, 34)
+    assert (clarification["numerator"], clarification["denominator"]) == (0, 36)
     # neg-shr-2 lacks a refund reason; the probe must not invent one.
     recovery = report["metrics"]["multi_request_complete_recovery"]
     assert (recovery["numerator"], recovery["denominator"]) == (5, 6)
@@ -318,13 +319,13 @@ async def test_full_challenge_clarification_and_recovery_ratchets() -> None:
 
 async def test_full_challenge_candidate_admission_ratchets() -> None:
     report = await run_negative_evaluation(RuleBasedIntentDetector(), load_negative_cases())
-    assert report["cases"] == 66
+    assert report["cases"] == 68
     metrics = report["metrics"]
     # A conditional write is admitted as no task, whatever marker states it.
     false_write = metrics["candidate_false_write_admission"]
-    assert (false_write["numerator"], false_write["denominator"]) == (0, 53)
+    assert (false_write["numerator"], false_write["denominator"]) == (0, 55)
     contamination = metrics["candidate_single_request_contamination"]
-    assert (contamination["numerator"], contamination["denominator"]) == (0, 28)
+    assert (contamination["numerator"], contamination["denominator"]) == (0, 30)
     # Candidate scoring reads the order of a frame from its span alone. The
     # graph also binds a pronoun to the order named before it and a
     # conditional read to the order of its request clause (neg-cond-28).

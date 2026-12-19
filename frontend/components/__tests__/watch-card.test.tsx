@@ -1,11 +1,4 @@
-/** Price-watch ask cards: server-owned prices, ask-only, chat-channel buttons.
-
-Real React and guest transport (only fetch is controlled). The card must
-render exactly what the server's structured watch payload says — when the
-model's reply text disagrees, the card wins — and its order button must
-reuse the ordinary chat send channel instead of any new endpoint. Dismissal
-is local-only: the server already recorded the ask, so no request leaves.
- */
+/** The retained watch component and its hidden public-chat integration. */
 import { act, StrictMode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { ReadableStream as NativeReadableStream } from 'node:stream/web';
@@ -69,7 +62,6 @@ beforeEach(() => {
 });
 afterEach(async () => { await act(async () => root?.unmount()); container.remove(); globalThis.fetch = originalFetch; });
 async function mount() { await act(async () => { root = createRoot(container); root.render(<StrictMode><LanguageProvider><ChatInterfaceUpdated /></LanguageProvider></StrictMode>); }); }
-const calls = (path: string) => transport.mock.calls.filter(([input]) => new URL(String(input), 'http://localhost').pathname === path);
 async function send(text: string) {
   const input = container.querySelector<HTMLInputElement>('input[aria-label="消息"]')!;
   await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, text); input.dispatchEvent(new Event('input', { bubbles: true })); });
@@ -126,53 +118,16 @@ test('a dismissed or ordered card disables both buttons', () => {
 
 // ── Chat integration ───────────────────────────────────────────────────────
 
-test('a completion with a watch renders one card whose prices follow the card, not the reply text', async () => {
+test('the public chat hides even a valid watch card from an older server', async () => {
   historyRows = []; let nextId = 102;
   override = url => url.pathname.endsWith('/chat/stream')
-    ? streamReply(nextId++, '模型口头说现在 ¥199.00，很划算。', priceWatch())
+    ? streamReply(nextId++, '这里是普通回复。', priceWatch())
     : undefined;
   await mount();
-  await send('看看降价');
-  expect(card()).not.toBeNull();
-  expect(container.querySelector('[data-watch-current]')?.textContent).toBe('¥304.00');
-  expect(container.textContent).toContain('以本卡为准');
-  // The same watch delivered again (defensive re-delivery) adds no card.
-  await send('还有吗');
-  expect(container.querySelectorAll('[data-watch-card]')).toHaveLength(1);
-});
-
-test('the order button sends a card-derived phrase through the chat stream channel', async () => {
-  historyRows = []; let nextId = 102;
-  override = url => url.pathname.endsWith('/chat/stream')
-    ? streamReply(nextId++, '已收到。', priceWatch())
-    : undefined;
-  await mount();
-  await send('看看降价');
-  await act(async () => orderButton().click());
-  const sent = calls('/api/v1/guest/chat/stream');
-  expect(sent).toHaveLength(2);
-  const message = JSON.parse(String(sent[1][1]!.body)).message;
-  expect(message).toContain('ANC-02');
-  expect(message).toContain('¥304.00');
-  expect(message).toContain('报价确认');
-  expect(sent[1][1]!.credentials).toBe('include');
-  // No commerce endpoint exists for the card: everything rides the chat stream.
-  expect(calls('/api/v1/guest/chat')).toHaveLength(0);
-  expect(card()?.getAttribute('data-watch-status')).toBe('ordered');
-});
-
-test('dismiss is local-only: no request leaves and the card greys out', async () => {
-  historyRows = []; let nextId = 102;
-  override = url => url.pathname.endsWith('/chat/stream')
-    ? streamReply(nextId++, '已收到。', priceWatch())
-    : undefined;
-  await mount();
-  await send('看看降价');
-  const before = transport.mock.calls.length;
-  await act(async () => dismissButton().click());
-  expect(transport.mock.calls.length).toBe(before);
-  expect(card()?.getAttribute('data-watch-status')).toBe('dismissed');
-  expect(card()?.textContent).toContain('已忽略');
+  await send('你好');
+  expect(container.textContent).toContain('这里是普通回复。');
+  expect(container.querySelector('[data-watch-section]')).toBeNull();
+  expect(card()).toBeNull();
 });
 
 test('a malformed watch payload never becomes a card', async () => {

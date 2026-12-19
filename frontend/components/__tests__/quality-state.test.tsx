@@ -204,8 +204,11 @@ test("welcome text follows locale without a state-sync effect", async () => {
   });
   await mount(<ChatInterfaceUpdated />);
   expect(container.textContent).toContain("欢迎来到 Agent Store");
+  expect(container.textContent).not.toContain("降价提醒");
+  expect(container.textContent).not.toContain("盯价格");
   await changeLocale();
   expect(container.textContent).toContain("Welcome to Agent Store");
+  expect(container.textContent).not.toMatch(/price watch|watch prices|price alert/i);
   expect(container.textContent).not.toContain("欢迎来到 Agent Store");
   await sendMessage("New question");
   expect(container.textContent).toContain("Current reply");

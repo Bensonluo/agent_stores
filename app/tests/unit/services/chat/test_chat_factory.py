@@ -226,6 +226,13 @@ async def test_bound_context_history_distinguishes_unavailable_storage(
                     content="uncompressed recent answer",
                     created_at=datetime(2026, 10, 28, 10, 0, 2),
                 ),
+                Message(
+                    session_id=7,
+                    role=MessageRole.ASSISTANT,
+                    content="购物车：耳机 × 1",
+                    message_metadata={"commerce_ui": {"mode": "mock"}},
+                    created_at=datetime(2026, 10, 28, 10, 0, 3),
+                ),
             ]
         )
         await db_session.commit()
@@ -267,6 +274,7 @@ async def test_bound_context_history_distinguishes_unavailable_storage(
             [
                 ("system", "Previous conversation: The customer has Premium coverage."),
                 ("assistant", "uncompressed recent answer"),
+                ("assistant", "<catalog_data>\n购物车：耳机 × 1\n</catalog_data>"),
             ]
             if history_state == "summary"
             else []

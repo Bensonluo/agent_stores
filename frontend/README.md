@@ -55,6 +55,6 @@ also copy `out/404/` to the prefix root so `error_page` can find it.
   cards, service, hard bounds, footer), bilingual via
   `lib/i18n/store-copy.ts` (zh/en dictionary) and the shared locale context
 - `components/ChatInterfaceUpdated.tsx` — the guest chat (server-authoritative
-  approval/price-watch cards, execution chain, citations)
+  approval cards, execution chain, citations)
 - `lib/api.ts`, `lib/guest-api.ts` — typed API clients (`NEXT_PUBLIC_API_URL`)
 - `lib/i18n/` — zh/en language context

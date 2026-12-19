@@ -16,7 +16,7 @@ repository-code: https://github.com/Bensonluo/rag_chatbot
 url: https://benluo.art/store/
 abstract: >-
   An open-source agent you can trust with money: agentic commerce with
-  quotes before orders, idempotent payments and exactly-once price alerts,
+  quotes before orders and idempotent payments,
   on an engine that also delivers cited RAG customer service. Simulated
   commerce — no real charges.
 keywords:

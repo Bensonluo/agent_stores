@@ -19,17 +19,17 @@ test('renders the product hero with the open-source kicker', () => {
 
 test('keeps the trust, service and hard-bounds sections', () => {
   expect(html).toContain('关键操作，由你确认');
-  expect(html).toContain('Price alerts, not automatic orders');
+  expect(html).toContain('Compare before deciding');
+  expect(html).not.toContain('Price alerts');
+  expect(html).not.toContain('价格提醒');
   expect(html).toContain('异常时先核对，不重复执行');
   expect(html).toContain('从订单查询到人工协助');
   expect(html).toContain('实现约束与验证结果');
 });
 
-test('hard bounds carry the current measured baseline, not stale counts', () => {
-  expect(html).toContain('8,347');
-  expect(html).toContain('94.61%');
-  expect(html).not.toContain('4,170');
-  expect(html).not.toContain('93.71%');
+test('verification copy describes the tested flows', () => {
+  expect(html).toContain('本地回归');
+  expect(html).toContain('覆盖选购、确认与售后流程');
 });
 
 test('every engineering link points at the repository, never the portfolio', () => {
@@ -105,5 +105,5 @@ function shape(value: unknown): string {
 test('zh and en copy trees are structurally identical', () => {
   expect(shape(storeCopy.en)).toBe(shape(storeCopy.zh));
   expect(storeCopy.en.hero.sub).toBe('Shopping and support, in one conversation');
-  expect(storeCopy.en.bounds.items[0].v).toBe('8,347');
+  expect(storeCopy.en.bounds.items[0].v).toBe('Local tests');
 });

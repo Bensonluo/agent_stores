@@ -8,10 +8,12 @@ intent are represented as the model's chosen tool calls.
 import asyncio
 import json
 import logging
+import os
 import socket
 from collections.abc import AsyncGenerator, Generator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any, cast
 from uuid import uuid4
 
@@ -31,7 +33,7 @@ from app.models.database.commerce import (
     PurchaseSession,
 )
 from app.models.database.session import ChatSession
-from app.models.schemas.commerce import CommerceView
+from app.models.schemas.commerce import CartLineSelection, CommerceView
 from app.services.commerce.conversation import CommerceConversation, CommercePlanner
 from app.services.commerce.mock_port import MockCommercePort
 from app.services.commerce.service import PurchaseService
@@ -450,6 +452,262 @@ async def test_provider_agent_completes_purchase_with_tools_only(
 
 
 @pytest.mark.parametrize("stream", [False, True])
+async def test_structured_card_confirms_only_the_displayed_purchase(shop: ShopHttp, stream: bool) -> None:
+    client = shop.browsers.first
+    browser = await _boot(client)
+    quoted = await _quoted(shop, client, browser)
+    fields = ("action", "purchase_id", "purchase_version", "generation", "quote_hash", "total_minor", "currency")
+    action = {key: quoted["approval"][key] for key in fields}
+
+    async def click(card: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        response = await client.post(
+            "/api/v1/guest/chat" + ("/stream" if stream else ""),
+            headers=_BROWSER,
+            json={**_scope(browser), "message": "Confirm the displayed card", "include_completion": True, "approval_action": card},
+        )
+        payload, _ = _turn_payload(response, stream=stream)
+        traces = _stream_parse(response.text)[2] if stream else []
+        return _ui(payload), traces
+
+    wrong = {**action, "total_minor": action["total_minor"] + 1}
+    unchanged, _ = await click(wrong)
+    assert unchanged["stage"] == "quoted"
+    assert await _counts(shop) == {"order": 0, "payment": 0}
+    ordered, traces = await click(action)
+    assert ordered["stage"] == "awaiting_payment"
+    if stream:
+        assert any(t["stage"] == "cs.confirm" and t["status"] == "end" for t in traces)
+        assert any(t["stage"] == "cs.persistence" and t["status"] == "end" for t in traces)
+    repeated, _ = await click(action)
+    assert repeated["stage"] == "awaiting_payment"
+    payment = {key: ordered["approval"][key] for key in fields}
+    # The order's reservation lasts longer than the original quote.
+    shop.clock.advance(301)
+    paid, _ = await click(payment)
+    assert paid["stage"] == "paid"
+    repeated_payment, _ = await click(payment)
+    assert repeated_payment["stage"] == "paid"
+    assert await _counts(shop) == {"order": 1, "payment": 1}
+    assert await _operations(shop, "mock_pay") == 1
+
+
+def test_guest_approval_action_rejects_invalid_fields() -> None:
+    from pydantic import ValidationError
+
+    from app.api.v1.guest import GuestApprovalAction
+
+    valid = {"action": "confirm_order", "purchase_id": "11111111-1111-4111-8111-111111111111", "purchase_version": 1, "generation": 0, "quote_hash": "abc", "total_minor": 100, "currency": "CNY"}
+    GuestApprovalAction.model_validate(valid)
+    for changes in ({"purchase_version": True}, {"total_minor": -1}, {"action": "refund"}, {"unexpected": 1}):
+        with pytest.raises(ValidationError):
+            GuestApprovalAction.model_validate({**valid, **changes})
+
+
+async def test_structured_card_expiry_and_visitor_scope(shop: ShopHttp) -> None:
+    first, second = shop.browsers.first, shop.browsers.second
+    own, other = await _boot(first), await _boot(second)
+    quoted = await _quoted(shop, first, own)
+    fields = ("action", "purchase_id", "purchase_version", "generation", "quote_hash", "total_minor", "currency")
+    action = {key: quoted["approval"][key] for key in fields}
+    foreign = await second.post(
+        "/api/v1/guest/chat", headers=_BROWSER,
+        json={**_scope(other), "message": "Confirm order", "approval_action": action},
+    )
+    assert foreign.status_code in (403, 404)
+    assert await _counts(shop) == {"order": 0, "payment": 0}
+    shop.clock.advance(301)
+    stale = await first.post(
+        "/api/v1/guest/chat", headers=_BROWSER,
+        json={**_scope(own), "message": "Confirm order", "approval_action": action},
+    )
+    assert stale.status_code == 200
+    assert _ui(stale.json())["stage"] == "quoted"
+    assert await _counts(shop) == {"order": 0, "payment": 0}
+
+
+@pytest.mark.parametrize("stream", [False, True])
+async def test_order_assistance_prepares_refund_without_executing(shop: ShopHttp, stream: bool) -> None:
+    client = shop.browsers.first
+    browser = await _boot(client)
+    quoted = await _quoted(shop, client, browser)
+    paid = await _pay(shop, client, browser, await _order(shop, client, browser, quoted))
+    action = {"action": "request_full_refund", "purchase_id": paid["purchase_id"]}
+    response = await client.post(
+        "/api/v1/guest/chat" + ("/stream" if stream else ""), headers=_BROWSER,
+        json={**_scope(browser), "message": "Request full-order refund", "include_completion": True, "order_action": action},
+    )
+    payload, content = _turn_payload(response, stream=stream)
+    assert _ui(payload)["purchase_id"] == paid["purchase_id"]
+    assert _ui(payload)["stage"] == "paid"
+    assert "refund" in content.lower()
+    assert await _operations(shop, "refund") == 0
+    cancelled = await _chat(client, browser, "取消", stream=stream)
+    cancelled_payload, _ = _turn_payload(cancelled, stream=stream)
+    assert _ui(cancelled_payload)["stage"] == "paid"
+    assert await _operations(shop, "refund") == 0
+
+
+async def test_order_assistance_conflicts_with_confirmation_action(shop: ShopHttp) -> None:
+    client = shop.browsers.first
+    browser = await _boot(client)
+    quoted = await _quoted(shop, client, browser)
+    keys = ("action", "purchase_id", "purchase_version", "generation", "quote_hash", "total_minor", "currency")
+    approval = {key: quoted["approval"][key] for key in keys}
+    response = await client.post(
+        "/api/v1/guest/chat", headers=_BROWSER,
+        json={**_scope(browser), "message": "Confirm", "approval_action": approval,
+              "order_action": {"action": "request_full_refund", "purchase_id": quoted["purchase_id"]}},
+    )
+    assert response.status_code == 422
+    assert await _counts(shop) == {"order": 0, "payment": 0}
+
+
+async def test_policy_for_specified_order_does_not_consume_pending_refund(shop: ShopHttp, monkeypatch: pytest.MonkeyPatch) -> None:
+    client = shop.browsers.first
+    browser = await _boot(client)
+    quoted = await _quoted(shop, client, browser)
+    paid = await _pay(shop, client, browser, await _order(shop, client, browser, quoted))
+
+    async def answer_policy(*args: Any, **kwargs: Any) -> tuple[str, list[dict[str, Any]]]:
+        return "商品完好时支持退货。", []
+
+    monkeypatch.setattr(shop.browsers.case.chat, "answer_policy_question", answer_policy)
+    body = {**_scope(browser), "message": "申请整单退款", "order_action": {"action": "request_full_refund", "purchase_id": paid["purchase_id"]}}
+    staged = await client.post("/api/v1/guest/chat", headers=_BROWSER, json=body)
+    assert staged.status_code == 200 and "确认退款" in staged.json()["content"]
+    body["order_action"] = {"action": "view_return_policy", "purchase_id": paid["purchase_id"]}
+    body["message"] = "查看退货政策"
+    policy = await client.post("/api/v1/guest/chat", headers=_BROWSER, json=body)
+    assert policy.status_code == 200
+    assert "尚未确认本单商品" in policy.json()["content"]
+    assert await _operations(shop, "refund") == 0
+    confirmed = await _chat(client, browser, "确认退款")
+    assert _ui(confirmed.json())["stage"] == "refunded"
+    assert await _operations(shop, "refund") == 1
+
+
+@pytest.mark.parametrize("stream", [False, True])
+async def test_order_action_targets_older_order_without_fallback(shop: ShopHttp, stream: bool) -> None:
+    client, other_client = shop.browsers.first, shop.browsers.second
+    browser, other = await _boot(client), await _boot(other_client)
+    quote1 = await _quoted(shop, client, browser)
+    first = await _pay(shop, client, browser, await _order(shop, client, browser, quote1))
+    async with shop.browsers.case.maker() as db:
+        owner = await db.scalar(select(ChatSession.user_id).where(ChatSession.id == browser["session"]["id"]))
+    second_start = await shop.service.start(owner)
+    second_cart = await shop.service.update_cart_lines(owner, second_start.purchase_id, [CartLineSelection(sku_id="ANC-02", quantity=1)], second_start.version)
+    second_quote = await shop.service.prepare_checkout(owner, second_cart.purchase_id, second_cart.version)
+    second_order = await shop.service.commit_checkout(owner, second_quote.purchase_id, second_quote.version)
+    second = await shop.service.mock_pay(owner, second_order.purchase_id, second_order.version)
+    assert first["purchase_id"] != second.purchase_id
+    url = "/api/v1/guest/chat" + ("/stream" if stream else "")
+
+    async def send(c: AsyncClient, who: dict[str, Any], purchase_id: str) -> Response:
+        return await c.post(url, headers=_BROWSER, json={**_scope(who), "message": "申请整单退款", "include_completion": True,
+            "order_action": {"action": "request_full_refund", "purchase_id": purchase_id}})
+
+    foreign = await send(other_client, other, first["purchase_id"])
+    foreign_payload, _ = _turn_payload(foreign, stream=stream)
+    assert foreign_payload.get("ui") is None
+    missing = await send(client, browser, str(uuid4()))
+    missing_payload, _ = _turn_payload(missing, stream=stream)
+    assert missing_payload.get("ui") is None
+    selected = await send(client, browser, first["purchase_id"])
+    selected_payload, _ = _turn_payload(selected, stream=stream)
+    assert _ui(selected_payload)["purchase_id"] == first["purchase_id"]
+    assert await _operations(shop, "refund") == 0
+    confirmed = await _chat(client, browser, "确认退款", stream=stream)
+    result, _ = _turn_payload(confirmed, stream=stream)
+    assert _ui(result)["purchase_id"] == first["purchase_id"]
+    assert _ui(result)["stage"] == "refunded"
+    assert _ui((await _status(client, browser, second.purchase_id)).json())["stage"] == "paid"
+    assert await _operations(shop, "refund") == 1
+
+
+@pytest.mark.parametrize("stream", [False, True])
+async def test_order_refund_not_staged_if_confirmation_cannot_be_persisted(shop: ShopHttp, stream: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+    client = shop.browsers.first
+    browser = await _boot(client)
+    quoted = await _quoted(shop, client, browser)
+    paid = await _pay(shop, client, browser, await _order(shop, client, browser, quoted))
+
+    async def no_receipt(*args: Any, **kwargs: Any) -> None:
+        return None
+
+    monkeypatch.setattr(shop.conversation.persister, "persist_turn", no_receipt)
+    response = await client.post(
+        "/api/v1/guest/chat" + ("/stream" if stream else ""), headers=_BROWSER,
+        json={**_scope(browser), "message": "申请整单退款", "include_completion": True,
+              "order_action": {"action": "request_full_refund", "purchase_id": paid["purchase_id"]}},
+    )
+    assert response.status_code == 200
+    async with shop.browsers.case.maker() as db:
+        owner = await db.scalar(select(ChatSession.user_id).where(ChatSession.id == browser["session"]["id"]))
+    assert await shop.conversation.refund_confirmations.load(owner, browser["session"]["id"]) is None
+    assert await _operations(shop, "refund") == 0
+
+
+@pytest.mark.skipif(os.getenv("RUN_COMMERCE_BRIDGE") != "1", reason="opt-in React to ASGI bridge")
+@pytest.mark.parametrize(("language", "scenario"), [("zh", "normal"), ("en", "normal"), ("zh", "double"), ("zh", "stale"), ("zh", "disconnect")])
+async def test_react_confirmation_clicks_reach_guest_asgi(shop: ShopHttp, tmp_path: Path, language: str, scenario: str) -> None:
+    client = shop.browsers.first
+    browser = await _boot(client)
+    quoted = await _quoted(shop, client, browser)
+    scope = _scope(browser)
+    if scenario == "stale":
+        async with shop.browsers.case.maker() as db:
+            owner = await db.scalar(select(ChatSession.user_id).where(ChatSession.id == scope["session_id"]))
+        lines = next(block["cart"]["lines"] for block in quoted["blocks"] if block["type"] == "cart")
+        selections = [CartLineSelection(sku_id=line["sku_id"], quantity=line["quantity"]) for line in lines]
+        cart = await shop.service.update_cart_lines(owner, quoted["purchase_id"], selections, quoted["version"])
+        await shop.service.prepare_checkout(owner, cart.purchase_id, cart.version)
+    completion = {"message_id": 10001, "session_id": scope["session_id"], "session_key": scope["expected_session_key"], "status": "completed", "ui": quoted}
+    initial = "data: 请确认订单。\n\nevent: completion\ndata: " + json.dumps(completion, ensure_ascii=False) + "\n\ndata: [DONE]\n\n"
+    (tmp_path / "fixture.json").write_text(json.dumps({"visitor": browser, "scope": scope, "initial": initial}, ensure_ascii=False))
+    root = Path(__file__).resolve().parents[3]
+    frontend = root.parent / "portfolio-fe" if os.getenv("COMMERCE_BRIDGE_PORTFOLIO") == "1" else root / "frontend"
+    env = {**os.environ, "COMMERCE_BRIDGE_DIR": str(tmp_path), "COMMERCE_BRIDGE_LANG": language, "COMMERCE_BRIDGE_SCENARIO": scenario}
+    process = await asyncio.create_subprocess_exec(
+        str(frontend / "node_modules/.bin/jest"), "--watchman=false", "--runInBand", "--runTestsByPath", "components/__tests__/commerce-bridge.test.tsx",
+        cwd=frontend, env=env, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+    )
+    observed = []
+    try:
+        for index in ((1,) if scenario in {"stale", "disconnect"} else (1, 2)):
+            request_path = tmp_path / f"request-{index}.json"
+            async with asyncio.timeout(20):
+                while not request_path.exists():
+                    if process.returncode is not None:
+                        output, _ = await process.communicate()
+                        pytest.fail(f"React bridge exited early: {output.decode()}")
+                    await asyncio.sleep(0.02)
+            request = json.loads(request_path.read_text())
+            observed.append(request)
+            response = await client.post("/api/v1/guest/chat/stream", headers=_BROWSER, json=request)
+            assert response.status_code == 200, response.text
+            _, completions, traces = _stream_parse(response.text)
+            assert len(completions) == 1
+            assert _ui(completions[0])["stage"] == ("quoted" if scenario == "stale" else "awaiting_payment" if index == 1 else "paid")
+            assert any(t["stage"] == "cs.confirm" and t["status"] == ("error" if scenario == "stale" else "end") for t in traces)
+            assert any(t["stage"] == "cs.persistence" and t["status"] == "end" for t in traces)
+            # Simulate a stream cut after the service committed but before its completion receipt.
+            (tmp_path / f"response-{index}.txt").write_text("data: processing\n\n" if scenario == "disconnect" else response.text)
+        output, _ = await asyncio.wait_for(process.communicate(), 20)
+        assert process.returncode == 0, output.decode()
+    finally:
+        if process.returncode is None:
+            process.kill()
+            await process.wait()
+    assert [x["approval_action"]["action"] for x in observed] == (["confirm_order"] if scenario in {"stale", "disconnect"} else ["confirm_order", "confirm_payment"])
+    assert await _operations(shop, "order") == (0 if scenario == "stale" else 1)
+    assert await _operations(shop, "mock_pay") == (1 if scenario in {"normal", "double"} else 0)
+    if scenario == "disconnect":
+        recovered = await _status(client, browser, quoted["purchase_id"])
+        assert _ui(recovered.json())["stage"] == "awaiting_payment"
+        assert await _operations(shop, "order") == 1
+
+
+@pytest.mark.parametrize("stream", [False, True])
 async def test_paid_order_refund_requires_a_fresh_confirmation_over_guest_http(
     shop: ShopHttp, stream: bool
 ) -> None:
@@ -463,7 +721,15 @@ async def test_paid_order_refund_requires_a_fresh_confirmation_over_guest_http(
 
     # No scripted router or planner decision: the durable server gate owns both
     # turns, and the request must not reach the provider's refund operation.
-    requested = await _chat(client, browser, "我要退款", stream=stream)
+    # The fixture contains several items, so the requested scope is explicit.
+    shop.provider.plans.clear()
+    shop.provider.routes.clear()
+    requested = await _chat(
+        client, browser, "我要退整单", stream=stream, shop=shop,
+        plan={"tool": "refund_order", "arguments": {
+            "purchase_id": paid["purchase_id"], "refund_scope": "full",
+        }},
+    )
     staged_payload, staged_content = _turn_payload(requested, stream=stream)
     assert _ui(staged_payload)["stage"] == "paid"
     assert payment["order_id"] in staged_content
@@ -629,6 +895,26 @@ async def test_stream_exposes_provider_router_before_support_graph(shop: ShopHtt
     ]
     assert traces[2]["detail"]["intent"] == "support"
     assert traces[2]["detail"]["confidence"] == 0.97
+
+
+@pytest.mark.parametrize("stream", [False, True])
+async def test_guest_support_request_marks_graph_config(
+    shop: ShopHttp, monkeypatch: pytest.MonkeyPatch, stream: bool
+) -> None:
+    client = shop.browsers.first
+    browser = await _boot(client)
+    graph = shop.browsers.case.chat.graph
+    original = graph.ainvoke
+    configs: list[dict[str, Any]] = []
+
+    async def capture(state: Any, config: Any, **kwargs: Any) -> Any:
+        configs.append(dict(config["configurable"]))
+        return await original(state, config, **kwargs)
+
+    monkeypatch.setattr(graph, "ainvoke", capture)
+    response = await _chat(client, browser, "你好", stream=stream, shop=shop, route="support")
+    assert response.status_code == 200, response.text
+    assert configs and configs[0]["guest_support"] is True
 
 
 async def test_support_in_band_failure_emits_pipeline_error_and_done(

@@ -231,3 +231,17 @@ test('a reply without a server completion stays unconfirmed instead of claiming 
   await send('查一下状态');
   expect(container.textContent).toContain('已核实：模拟订单 mock-order-two 待付款。');
 });
+
+test('example prompts fill an empty draft without sending or replacing a draft', async () => {
+  historyRows = [];
+  await mount();
+  const input = container.querySelector<HTMLInputElement>('input[aria-label="Message"]')!;
+  const example = Array.from(container.querySelectorAll('button')).find(el => el.textContent?.includes('Who pays return shipping'))!;
+  await act(async () => example.click());
+  expect(input.value).toContain('return shipping');
+  expect(calls('/api/v1/guest/chat/stream')).toHaveLength(0);
+  await write('input[aria-label="Message"]', 'My own draft');
+  const other = Array.from(container.querySelectorAll('button')).find(el => el.textContent?.includes('monitor and keyboard'))!;
+  await act(async () => other.click());
+  expect(input.value).toBe('My own draft');
+});

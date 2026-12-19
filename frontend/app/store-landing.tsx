@@ -148,7 +148,7 @@ export function StoreLanding() {
           <Bi as="div" className={styles.ctaRow}>
             {(copy) => (
               <>
-                <a className={`${styles.btn} ${styles.btnPrimary}`} href="#demo">
+                <a className={`${styles.btn} ${styles.btnPrimary}`} href="#chat-start">
                   {copy.hero.ctaPrimary}
                 </a>
                 <a
@@ -219,7 +219,7 @@ export function StoreLanding() {
             {(copy) => copy.demo.p}
           </Bi>
 
-          <div className={styles.chatPanel}>
+          <div id="chat-start" className={styles.chatPanel} style={{ scrollMarginTop: 80 }}>
             <div className={styles.chatHead}>
               <Bi as="div" className={styles.who}>
                 {(copy) => (
@@ -306,7 +306,7 @@ export function StoreLanding() {
           </Bi>
           <Bi as="div" className={styles.loopCtas}>
             {(copy) => (
-              <a className={`${styles.btn} ${styles.btnPrimary}`} href="#demo">
+              <a className={`${styles.btn} ${styles.btnPrimary}`} href="#chat-examples">
                 {copy.service.cta}
               </a>
             )}

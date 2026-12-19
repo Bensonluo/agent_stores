@@ -184,6 +184,32 @@ class ChatService:
         self.graph_retrieval_service = graph_retrieval_service
         self.commerce_graph_service = commerce_graph_service
 
+    async def answer_policy_question(
+        self, question: str, session_id: int, user_id: int
+    ) -> tuple[str, list[dict[str, Any]]]:
+        """Answer a policy-only subquestion using the existing read-only RAG nodes."""
+        from app.services.dialogue.state import DialogueState
+
+        factory = getattr(self.graph, "_policy_node_factory", None)
+        if factory is None:
+            raise GraphUnavailableError("policy retrieval is unavailable")
+        state: DialogueState = {"message": question, "session_id": session_id, "user_id": user_id}
+        guard = await factory.guardrail_node(state)
+        state.update(guard)
+        if state.get("blocked"):
+            return str(state.get("response") or ""), []
+        faq = await factory.faq_lookup_node(state, {"configurable": {"guest_support": True}})
+        if faq.get("route_after_faq") == "hit":
+            return str(faq.get("response") or ""), normalize_citations(faq.get("citations"))
+        state.update(await factory.rag_lookup_node(state))
+        # No configured retriever is unavailable, not license to fabricate an answer.
+        if not state.get("retrieval_ran"):
+            raise GraphUnavailableError("policy retrieval is unavailable")
+        result = await factory.generate_response_node(
+            state, {"configurable": {"guest_support": True}}
+        )
+        return str(result.get("response") or ""), normalize_citations(result.get("citations"))
+
     async def _automation_thread(
         self,
         session_id: int,
@@ -225,16 +251,23 @@ class ChatService:
         *,
         authenticated_user_id: int | None = None,
         expected_session_key: str | None = None,
+        guest_support: bool = False,
     ) -> ChatResponse:
+        options: dict[str, Any] = {"guest_support": True} if guest_support else {}
         if self.coordinator is None:
-            return await self._process_message(session_id, message, user_id, max_tokens)
+            return await self._process_message(session_id, message, user_id, max_tokens, **options)
         async with self.coordinator.hold(session_id):
             async with asyncio.timeout(settings.CHAT_STREAM_MAX_SECONDS):
                 thread_id = await self._automation_thread(
                     session_id, authenticated_user_id, expected_session_key
                 )
                 return await self._process_message(
-                    session_id, message, user_id, max_tokens, thread_id=thread_id
+                    session_id,
+                    message,
+                    user_id,
+                    max_tokens,
+                    thread_id=thread_id,
+                    **options,
                 )
 
     async def _process_message(
@@ -245,6 +278,7 @@ class ChatService:
         max_tokens: int | None = None,  # noqa: ARG002 - reserved for LLM budget wiring
         *,
         thread_id: str | None = None,
+        guest_support: bool = False,
     ) -> ChatResponse:
         """
         Process a user message through the LangGraph dialogue graph.
@@ -261,7 +295,9 @@ class ChatService:
         if self.graph is None:
             raise GraphUnavailableError("dialogue graph is not initialized")
         cache_epoch = await self.answer_cache.capture_epoch() if self.answer_cache else None
-        config = {"configurable": {"thread_id": thread_id or str(session_id)}}
+        config: dict[str, Any] = {"configurable": {"thread_id": thread_id or str(session_id)}}
+        if guest_support:
+            config["configurable"]["guest_support"] = True
         budget: BudgetState | None = None
         async with enter_llm_budget(settings.CHAT_LLM_CALL_BUDGET) as budget_state:
             budget = budget_state
@@ -347,6 +383,7 @@ class ChatService:
         *,
         authenticated_user_id: int | None = None,
         expected_session_key: str | None = None,
+        guest_support: bool = False,
     ) -> AsyncGenerator[str | TraceEvent | CitationEvent | CompletionEvent, None]:
         options: dict[str, Any] = {
             "heartbeat_seconds": heartbeat_seconds,
@@ -354,6 +391,8 @@ class ChatService:
             "include_citations": include_citations,
             "include_completion": include_completion,
         }
+        if guest_support:
+            options["guest_support"] = True
         if self.coordinator is None:
             async with aclosing(
                 self._process_message_stream(session_id, message, user_id, **options)
@@ -406,6 +445,7 @@ class ChatService:
         include_completion: bool = False,
         *,
         thread_id: str | None = None,
+        guest_support: bool = False,
     ) -> AsyncGenerator[str | TraceEvent | CitationEvent | CompletionEvent, None]:
         """
         Process a user message with true token streaming.
@@ -452,6 +492,8 @@ class ChatService:
         config = {
             "configurable": {"thread_id": thread_id or str(session_id), "stream_queue": queue}
         }
+        if guest_support:
+            config["configurable"]["guest_support"] = True
         # The sentinel is enqueued only after the graph task settles, so
         # the consumer can never exit before the task is observed done.
         # Budget scope wraps the whole stream: the graph task inherits
@@ -741,13 +783,25 @@ class ChatService:
             state = await self.coordinator.state(session_id)
             from uuid import uuid4
 
-            from sqlalchemy import update
+            from sqlalchemy import select, update
 
             from app.models.database.session import ChatSession
 
             # Invalidate old commands before any destructive history/checkpoint work.
             # The new epoch cannot read a partially cleared old checkpoint on failure.
             async with self.coordinator.sessions() as db, db.begin():
+                row = await db.scalar(
+                    select(ChatSession)
+                    .where(
+                        ChatSession.id == session_id,
+                        ChatSession.session_key == state.session_key,
+                    )
+                    .with_for_update()
+                )
+                if row is None:
+                    raise ConversationChangedError("Conversation changed")
+                metadata = dict(row.session_metadata or {})
+                metadata.pop("shopping_context", None)
                 changed = await db.execute(
                     update(ChatSession)
                     .where(
@@ -755,7 +809,9 @@ class ChatService:
                         ChatSession.session_key == state.session_key,
                     )
                     .values(
-                        session_key=str(uuid4()), automation_epoch=ChatSession.automation_epoch + 1
+                        session_key=str(uuid4()),
+                        automation_epoch=ChatSession.automation_epoch + 1,
+                        session_metadata=metadata if row.session_metadata is not None else None,
                     )
                     .returning(ChatSession.id)
                 )

@@ -971,3 +971,72 @@ async def test_real_advice_after_a_refused_write_is_answered(query: str) -> None
     faq.match.assert_awaited()
     assert not result.get("pending_slots") and not result.get("pending_confirmation")
     assert not calls
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "这个系统用知识图谱吗? 比如我想退货上周买的外套",
+        "Does this assistant use a knowledge graph? For example I want to return a jacket I purchased last week",
+    ],
+)
+async def test_real_example_inside_a_question_is_not_a_write_request(query: str) -> None:
+    # The example illustrates the question; it is not a request of its own.
+    # Read as an action, it reached admission as a second request whenever
+    # the rule verdict stood (LLM leg down or not stronger than the rules).
+    result = await RuleBasedIntentDetector().detect_multi(query)
+    labels = [result.primary.intent.value, *(item.intent.value for item in result.co_detected)]
+    assert labels == ["faq"]
+    assert (result.primary_query or query) == query
+
+
+@pytest.mark.parametrize(
+    "query, expected",
+    [
+        # Beside a task request the example is an informational frame of its own.
+        (
+            "查一下 ORD1001，比如我想退货",
+            [("query_order", "查一下 ORD1001"), ("faq", "比如我想退货")],
+        ),
+        # After a request, an example that states no request names its object.
+        ("我想退货，比如昨天买的那双鞋", [("return", "我想退货，比如昨天买的那双鞋")]),
+    ],
+)
+async def test_real_example_beside_a_request(query: str, expected: list[tuple[str, str]]) -> None:
+    result = await RuleBasedIntentDetector().detect_multi(query)
+    assert (result.primary.intent.value, result.primary_query or query) == expected[0]
+    assert [(item.intent.value, item.query) for item in result.co_detected] == expected[1:]
+    example = [item for item in result.co_detected if item.query.startswith("比如")]
+    assert [item.speech_act for item in example] == ["informational"] * len(example)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "这个系统用知识图谱吗? 比如我想退货上周买的外套",
+        "Does this assistant use a knowledge graph? For example I want to return a jacket I purchased last week",
+    ],
+)
+async def test_real_example_inside_a_question_never_stages_the_write_on_rule_fallback(
+    query: str,
+) -> None:
+    from unittest.mock import AsyncMock, Mock
+
+    from app.core.exceptions import ExternalServiceError
+    from app.services.intent.hybrid import HybridIntentDetector
+
+    rule = RuleBasedIntentDetector()
+    llm = Mock()
+    llm.detect_multi = AsyncMock(side_effect=ExternalServiceError(service="llm", message="outage"))
+    detector = HybridIntentDetector(rule, llm, confidence_threshold=0.7)
+    graph, calls, _, _ = setup_graph(intent_detector=detector)
+    result = await invoke(graph, query)
+    assert not calls and not result.get("pending_confirmation")
+    assert not result.get("state_stack")
+
+
+async def test_real_example_marker_does_not_suppress_a_real_request() -> None:
+    # The marker opens the example, not the request that follows it.
+    result = await RuleBasedIntentDetector().detect_multi("我想退货，另外查一下订单")
+    assert result.primary.intent.value == "return" and result.speech_act == "action"
+    assert [item.intent.value for item in result.co_detected] == ["query_order"]

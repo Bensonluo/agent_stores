@@ -560,6 +560,57 @@ def after_way_of_asking(text: str) -> str:
     return text
 
 
+# An example clause illustrates what was asked before it. The write it names
+# is the user's illustration ("是否有用到知识图谱? 比如我要退货…"), not a request.
+_EXAMPLE_OPENER = re.compile(
+    r"(?:比如|例如|比如说|举例来说|打个比方|举个例子|譬如|"
+    r"\b(?:for\s+example|for\s+instance|e\.g\.)\b)",
+    re.IGNORECASE,
+)
+_CLAUSE_OPEN_BEFORE = (" ", "\t", "\n", ",", "，", ";", "；", ".", "。", "!", "！", "?", "？")
+_REQUEST_SEPARATORS = " ,，;；\n\t"
+
+
+def example_offset(text: str) -> int:
+    """Offset of the example of ``text`` in it; -1 when it holds none.
+
+    An example illustrates what stands before it, so the write it names is
+    not a request ("是否有用到知识图谱? 比如我要退货…"). The word must open a
+    clause. After a request, the same words name the request's object
+    unless the example states a request of its own ("我想退货，比如昨天买
+    的那双鞋" asks for the return; "查一下 ORD1001，比如我想退货" does not).
+    """
+    visible = visible_text(text)
+    for opener in _EXAMPLE_OPENER.finditer(visible):
+        before = visible[: opener.start()]
+        if before and not before.rstrip().endswith(_CLAUSE_OPEN_BEFORE):
+            continue
+        if states_request(before) and not states_request(visible[opener.start() :]):
+            return -1
+        return opener.start()
+    return -1
+
+
+def request_pieces(query: str) -> list[tuple[int, int]]:
+    """Request ranges, with an example beside a request made a range of its own.
+
+    "查一下 ORD1001，比如我想退货" is one range by the request cues alone.
+    The example is no request: it is cut off, and the request before it
+    keeps its own reading.
+    """
+    pieces: list[tuple[int, int]] = []
+    for left, right in request_ranges(query):
+        offset = example_offset(query[left:right])
+        if offset > 0:
+            split = left + offset
+            while split > left and query[split - 1] in _REQUEST_SEPARATORS:
+                split -= 1
+            if split > left:
+                pieces.append((left, split))
+        pieces.append((left + max(offset, 0), right))
+    return pieces
+
+
 def is_informational_action(text: str) -> bool:
     """Exclude policy/how-to language from executable refund/return/cancel spans."""
     return bool(

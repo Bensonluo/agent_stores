@@ -34,6 +34,7 @@ tools are zero-arg; the planner chose them from their descriptions alone.
 """
 
 import json
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -306,6 +307,36 @@ class TestRouteShortCircuit:
 
 
 class TestRespondInterception:
+    @pytest.mark.parametrize("stage", ["quoted", "awaiting_payment"])
+    @pytest.mark.parametrize("expired", [False, True])
+    @pytest.mark.asyncio
+    async def test_status_recovery_returns_only_current_actionable_approval(
+        self, shop, stage: str, expired: bool
+    ) -> None:
+        service, maker = shop
+        await _quoted(service)
+        current = await service.active(OWNER)
+        assert current is not None
+        if stage == "awaiting_payment":
+            current = await service.commit_checkout(OWNER, current.purchase_id, current.version)
+        assert current.approval is not None
+        if expired:
+            future = datetime.now(UTC) + timedelta(days=1)
+            service.clock = lambda: future
+            service.port.clock = lambda: future
+        key = await _session_key(maker, 90)
+        talk = _conversation(service, maker, CountingPlanner())
+        reply = await talk.respond(OWNER, 90, key, "请查看我当前的购买和订单状态。")
+        assert reply.ui is not None
+        if expired:
+            assert reply.ui.approval is None
+        else:
+            assert reply.ui.approval is not None
+            assert reply.ui.approval.purchase_id == current.purchase_id
+            assert reply.ui.approval.action == (
+                "confirm_order" if stage == "quoted" else "confirm_payment"
+            )
+
     @pytest.mark.asyncio
     async def test_bare_confirmation_creates_the_order_without_the_planner(self, shop) -> None:
         """The live defect: "确认" after a quote wobbled between a status
@@ -321,6 +352,8 @@ class TestRespondInterception:
 
         assert planner.calls == 0
         assert "尚未付款" in reply.content  # the stage's own next-step guidance
+        assert "订单：" in reply.content and "<catalog_data>" not in reply.content
+        assert without_data_channels(reply.content) == reply.content
         assert reply.ui is not None and reply.ui.stage == "awaiting_payment"
         active = await service.active(OWNER)
         assert active is not None and active.stage == "awaiting_payment"
@@ -700,8 +733,12 @@ class TestModelProseChannels:
         assert reply.content.startswith("推荐建议")
         assert "这款很合适。" in reply.content and "需要几个颜色？" in reply.content
         assert "模型编的库存" not in reply.content
-        assert reply.content.count("<catalog_data>") == 1  # describe() only
+        assert "<catalog_data>" not in reply.content
         assert "购物事实来自独立内部虚拟商城API" in reply.content
+        history = await talk._bounded_history(22)
+        assert history[-1].content.startswith("<catalog_data>")
+        assert "购物事实来自独立内部虚拟商城API" in history[-1].content
+        assert history[-1].content.endswith("</catalog_data>")
 
 
 # ── The tool-layer gate: the planner cannot advance the tail on its own ───
@@ -711,7 +748,9 @@ class ToolLayerGatePlanner:
     """Planner stub: one scripted tool call, then a prose turn."""
 
     def __init__(self, tool: str, arguments: dict[str, Any] | None = None) -> None:
-        self.tool, self.arguments, self.calls, self.tool_results = tool, arguments or {}, 0, []
+        self.tool, self.arguments, self.calls, self.tool_results = tool, dict(arguments or {}), 0, []
+        if tool == "refund_order":
+            self.arguments.setdefault("refund_scope", "full")
 
     async def generate_with_tools(
         self, messages: list[LLMMessage], tools: list[dict[str, Any]]

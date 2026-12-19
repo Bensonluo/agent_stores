@@ -5,7 +5,7 @@
 ## 目标与边界
 
 - 项目目标是验证 **Agent 自动导购编排链路**：多轮理解、工具选择、参数绑定、多商品购物车、交易状态推进、插问恢复和故障后原操作恢复。
-- 商品、库存、限购、多行购物车、报价、订单和支付事实由独立 `commerce-provider` 服务拥有；它用确定性生成的 154,624 个可寻址 SKU（151 个类目 × 32 品牌 × 8 型号 × 4 变体；类目广度优先、每类刻意浅层）和 SQLite 事务模拟成熟外部 API，不把目录全量枚举进内存或聊天库。每个类目有自己的变体轴（数码→颜色、服饰→尺码、生鲜→规格等，恰好 4 个变体值），该轴是 registry 内部寻址元数据，不出现在公共目录 wire 上。
+- The independent `commerce-provider` owns product, inventory, purchase-limit, cart, quote, order, and payment facts. Its base catalog contains 154,624 deterministic SKUs (151 categories × 32 brands × 8 models × 4 variants), with 768 additional specification combinations for monitors, headphones, and keyboards. The additions use a separate address range and preserve existing SKU facts. The catalog and SQLite transactions simulate an external API without enumerating all products into memory or the chat database. Each category has its own four-value variant axis, retained as internal registry addressing metadata.
 - 每个购物事实回复都向访客声明：商品与交易事实来自独立内部虚拟商城 API，下单与付款仅模拟，不产生真实订单或扣款；不把“模拟交易”表述成“商品数据由模型编造”。
 - 下单与付款是两次独立、明确、新鲜的文字授权；模型不能自行绕过服务端授权门。
 - `COMMERCE_PROVIDER_MODE=external` 是显式组合选择。HTTP provider 超时、拒绝或不可用时，购物显式失败/提示稍后查询，不会静默退回本地 planner 或本地 mock。
@@ -79,7 +79,7 @@ flowchart LR
 
 外部 provider 独立拥有：
 
-- 154,624 个稳定可寻址 SKU、价格、库存、限购和属性（151 类目 × 32 品牌 × 8 型号 × 4 变体的浅层组合）；
+- 154,624 stable base SKUs and 768 additional specification combinations; the provider projects price, stock, purchase limits, and attributes;
 - 结构化搜索、过滤、排序和有界分页；
 - 多行购物车和乐观版本；
 - 报价、有效期、报价/购物车版本一致性；

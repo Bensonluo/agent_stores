@@ -17,11 +17,14 @@ from app.api.v1 import chat as chat_api
 from app.config.settings import settings
 from app.models.database.base import Base
 from app.models.database.message import Message
+from app.models.database.session import ChatSession
 from app.models.database.ticket import HandoffTicket
 from app.models.database.user_fact import UserFactRecord
 from app.models.enums.message import MessageRole
 from app.services.chat.chat_service import ChatService
+from app.services.chat.coordination import SessionCoordinator
 from app.services.chat.persistence import ChatMessagePersister
+from app.services.chat.session_identity import ConversationChangedError
 
 pytestmark = pytest.mark.usefixtures("forbid_external_sockets")
 
@@ -78,6 +81,43 @@ async def test_delete_clears_durable_messages_and_summaries_only_for_target_sess
         assert (await db.execute(select(UserFactRecord))).scalar_one().fact == "Prefers email"
         assert (await db.execute(select(HandoffTicket))).scalar_one().status == "open"
     checkpoint.adelete_thread.assert_awaited_once_with("1")
+
+
+async def test_clear_removes_only_current_shopping_context_under_session_gate(clear_stack):
+    _, service, persister, sessions, _ = clear_stack
+    for session_id in (1, 2):
+        await persister.persist_turn(session_id, 0, "Question", "Answer")
+    async with sessions() as db:
+        first = await db.get(ChatSession, 1)
+        second = await db.get(ChatSession, 2)
+        first.session_metadata = {
+            "access_mode": "private",
+            "shopping_context": {"fields": {"budget": {"value": "400"}}},
+            "other_metadata": {"kept": True},
+        }
+        second.session_metadata = {"shopping_context": {"fields": {"goal": {"value": "gift"}}}}
+        owner, old_key = first.user_id, first.session_key
+        await db.commit()
+    service.coordinator = SessionCoordinator(sessions)
+    with pytest.raises(ConversationChangedError):
+        await service.clear_chat_history(1, authenticated_user_id=owner, expected_session_key="bad")
+    async with sessions() as db:
+        assert "shopping_context" in (await db.get(ChatSession, 1)).session_metadata
+
+    await service.clear_chat_history(1, authenticated_user_id=owner, expected_session_key=old_key)
+
+    async with sessions() as db:
+        first = await db.get(ChatSession, 1)
+        second = await db.get(ChatSession, 2)
+        assert first.session_metadata == {
+            "access_mode": "private",
+            "other_metadata": {"kept": True},
+        }
+        assert first.session_key != old_key
+        assert first.automation_epoch == 1
+        assert second.session_metadata == {
+            "shopping_context": {"fields": {"goal": {"value": "gift"}}}
+        }
 
 
 @pytest.mark.parametrize("failure", ["database_commit", "checkpoint"])

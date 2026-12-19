@@ -1,3 +1,5 @@
+import { parseShoppingView, type ShoppingView } from './shopping-ui';
+
 // API configuration for RAG Chatbot.
 // NEXT_PUBLIC_API_URL is inlined at build time. An explicit string (including
 // "") means relative same-origin requests; only local .env.local overrides it.
@@ -99,7 +101,7 @@ function minorUnits(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 }
 
-function parseCommerceApproval(value: unknown): CommerceApproval | null {
+export function parseCommerceApproval(value: unknown): CommerceApproval | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const card = value as Record<string, unknown>;
   if (typeof card.purchase_id !== 'string' || !card.purchase_id) return null;
@@ -172,7 +174,11 @@ function parseCompletion(value: unknown, sessionId: number, sessionKey?: string)
   const watch = ui && typeof ui === 'object' && !Array.isArray(ui)
     ? parseCommerceWatch((ui as Record<string, unknown>).watch)
     : null;
-  return { message_id: receipt.message_id, session_id: sessionId, status: 'completed', ...(sessionKey ? { session_key: sessionKey } : {}), ...(approval ? { approval } : {}), ...(watch ? { watch } : {}) };
+  const shopping = parseShoppingView(ui);
+  // The confirmation and view must describe the same server snapshot.
+  const matchingApproval = approval && shopping && approval.purchase_id === shopping.purchase_id &&
+    approval.purchase_version === shopping.version && approval.stage === shopping.stage ? approval : null;
+  return { message_id: receipt.message_id, session_id: sessionId, status: 'completed', ...(sessionKey ? { session_key: sessionKey } : {}), ...(matchingApproval ? { approval: matchingApproval } : {}), ...(watch ? { watch } : {}), ...(shopping ? { shopping } : {}) };
 }
 
 interface SseFrame { event: string; data: string }
@@ -224,7 +230,23 @@ export interface ChatStreamTransport {
   headers: Record<string, string>;
   credentials: RequestCredentials;
   expectedSessionKey: string;
+  approvalAction?: ApprovalAction;
+  shoppingAction?: ShoppingAction;
+  orderAction?: OrderAction;
 }
+
+export type OrderAction = { purchase_id: string } & (
+  { action: 'view_return_policy' | 'request_full_refund' } | { action: 'refresh_quote'; purchase_version: number }
+);
+
+export type ShoppingAction = {
+  purchase_id: string; version: number; message_id: number;
+} & ({ action: 'preview_single'; sku_id: string; quantity: number } |
+     { action: 'add_bundle'; bundle_index: number } |
+     { action: 'compare_items'; sku_ids: string[] } |
+     { action: 'preview_replacement'; old_sku_id: string; new_sku_id: string; quantity: number } |
+     { action: 'preview_bundle_replacement'; bundle_index: number; old_sku_id: string; new_sku_id: string; quantity: number } |
+     { action: 'apply_replacement' });
 
 // API client helper functions
 export class ApiClient {
@@ -321,7 +343,7 @@ export class ApiClient {
       response = await fetch(transport?.endpoint ?? API_ENDPOINTS.CHAT_STREAM, {
         method: 'POST',
         headers: { ...(transport?.headers ?? this.getHeaders()), Accept: 'text/event-stream' },
-        body: JSON.stringify({ message, session_id: sessionId, include_citations: Boolean(onCitations), include_completion: Boolean(onCompletion), ...(transport ? { expected_session_key: transport.expectedSessionKey } : {}) }),
+        body: JSON.stringify({ message, session_id: sessionId, include_citations: Boolean(onCitations), include_completion: Boolean(onCompletion), ...(transport ? { expected_session_key: transport.expectedSessionKey, ...(transport.approvalAction ? { approval_action: transport.approvalAction } : {}), ...(transport.shoppingAction ? { shopping_action: transport.shoppingAction } : {}), ...(transport.orderAction ? { order_action: transport.orderAction } : {}) } : {}) }),
         ...(transport ? { credentials: transport.credentials } : {}),
         signal,
         cache: 'no-store',
@@ -530,6 +552,7 @@ export interface ChatMessage {
   message_id?: number;
   status?: 'pending' | 'processing' | 'completed' | 'failed';
   user_rating?: -1 | 0 | 1;
+  shopping?: ShoppingView;
 }
 
 /** One orderable line of the server's structured confirmation card. */
@@ -546,6 +569,8 @@ export interface CommerceApprovalLine {
  * Every field is copied server-side from the durable quote confirmation;
  * when the model's reply text disagrees with the card, the card wins.
  */
+export type ApprovalAction = Pick<CommerceApproval, 'action' | 'purchase_id' | 'purchase_version' | 'generation' | 'quote_hash' | 'total_minor' | 'currency'>;
+
 export interface CommerceApproval {
   purchase_id: string;
   stage: 'quoted' | 'awaiting_payment';
@@ -589,6 +614,7 @@ export interface ChatCompletion {
   session_key?: string;
   approval?: CommerceApproval;
   watch?: CommerceWatch;
+  shopping?: ShoppingView;
 }
 
 export interface FeedbackResponse {

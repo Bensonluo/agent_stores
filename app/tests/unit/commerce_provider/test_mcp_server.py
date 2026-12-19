@@ -134,6 +134,25 @@ async def test_search_products_returns_structured_catalog_page(mcp) -> None:
     assert first["unit_price_minor"] >= 0
 
 
+async def test_extended_product_available_through_mcp(mcp) -> None:
+    async with Client(mcp) as client:
+        result = await client.call_tool(
+            "search_products",
+            {
+                "query": "显示器",
+                "owner_user_id": 1,
+                "filters": {"attributes": {"分辨率": ["4K"], "面板": ["IPS"]}},
+            },
+        )
+        assert not result.is_error
+        item = result.structured_content["items"][0]
+        found = await client.call_tool(
+            "get_product", {"owner_user_id": 1, "sku_id": item["sku_id"]}
+        )
+        assert not found.is_error
+        assert found.structured_content == item
+
+
 async def test_search_products_caps_page_size_at_five(mcp) -> None:
     async with Client(mcp) as client:
         result = await client.call_tool(

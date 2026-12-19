@@ -122,6 +122,30 @@ async def test_support_language_stays_support_under_fallback(purchases, message)
 @pytest.mark.parametrize(
     "message",
     [
+        "请帮我盯着这款台灯，降到 90 元就提醒我",  # synthetic scenario: price watch alone
+        "这个显示器什么时候降价",
+        "Watch the price on the tent and tell me when it drops",
+    ],
+)
+async def test_price_watch_language_reaches_shopping_under_fallback(purchases, message):
+    # A price watch names no buy/order word. Under keyword fallback it went
+    # to support, where nothing can set a watch, and the request was dropped.
+    decision = await _route(RouterStub(error=RuntimeError("down")), purchases, message)
+    assert decision.route == "shopping"
+    assert decision.fallback is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("message", ["降价了能退差价吗", "盯着退款进度"])
+async def test_watch_words_do_not_pull_support_language_into_shopping(purchases, message):
+    decision = await _route(RouterStub(error=RuntimeError("down")), purchases, message)
+    assert decision.route == "support"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "message",
+    [
         "你好",
         "今天天气怎么样",
         "买的东西坏了要退",  # 1 shopping term vs 1 support term: tie -> support

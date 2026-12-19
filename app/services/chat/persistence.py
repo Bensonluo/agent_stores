@@ -44,6 +44,30 @@ def _stored_processing_status(value: object) -> str | None:
     return None
 
 
+def _legacy_commerce_history(content: str, ui: object) -> str:
+    """Rebuild legacy hidden facts from the saved structured snapshot only."""
+    if "<catalog_data>" not in content or not isinstance(ui, dict):
+        return content
+    # Import lazily: commerce orchestration also imports the persister.
+    from app.models.schemas.commerce import CommerceView
+    from app.services.commerce.conversation import describe, is_english, without_data_channels
+
+    try:
+        view = CommerceView.model_validate(ui)
+        english = is_english(content)
+        facts = describe(view, english=english)
+    except (ValueError, TypeError, KeyError):
+        # Invalid/missing structured evidence keeps the existing display rules.
+        return content
+    prefix = without_data_channels(content)
+    notice = (
+        "Historical snapshot; check the current status before continuing."
+        if english
+        else "历史快照，状态可能已变化，请查询当前状态。"
+    )
+    return "\n\n".join(part for part in (prefix, notice, facts) if part)
+
+
 async def ensure_demo_session_row(session_maker: Callable[[], Any], session_id: int) -> None:
     """DEMO_MODE: get-or-create the chat_sessions row for this id.
 
@@ -301,10 +325,15 @@ class ChatMessagePersister:
                 for msg in rows:
                     metadata = msg.message_metadata or {}
                     sources = metadata.get("sources")
+                    content = (
+                        _legacy_commerce_history(msg.content, metadata.get("commerce_ui"))
+                        if msg.role == MessageRole.ASSISTANT
+                        else msg.content
+                    )
                     turns.append(
                         ChatMessage(
                             role=msg.role.value,
-                            content=msg.content,
+                            content=content,
                             timestamp=msg.created_at.isoformat(),
                             message_id=msg.id,
                             status=_stored_processing_status(msg.status),

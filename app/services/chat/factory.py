@@ -308,6 +308,7 @@ class ChatServiceFactory:
                 bound_persister = persister
 
                 async def _session_history(session_id: int) -> list[Any]:
+                    from app.services.commerce.tools import CATALOG_DATA_TAGS, delimited
                     from app.services.llm.base import LLMMessage
 
                     turns = await bound_persister.get_history(
@@ -316,7 +317,17 @@ class ChatServiceFactory:
                         include_summary=True,
                         raise_on_error=True,
                     )
-                    history = [LLMMessage(role=t.role, content=t.content) for t in turns]
+                    history = [
+                        LLMMessage(
+                            role=t.role,
+                            content=(
+                                delimited(CATALOG_DATA_TAGS, t.content)
+                                if t.role == "assistant" and t.ui is not None
+                                else t.content
+                            ),
+                        )
+                        for t in turns
+                    ]
                     if coordinator is not None:
                         human_turns = await handoff_service.get_recent_context(session_id, limit=20)
                         if human_turns:

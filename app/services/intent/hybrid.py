@@ -35,6 +35,8 @@ def _log_intent_sample(
     intent: Intent,
     confidence: float,
     rule_intent: Intent | None,
+    co_intents: list[Intent] | None = None,
+    fallback: str | None = None,
 ) -> None:
     """Append one terminal verdict to the JSONL distillation sink (best effort).
 
@@ -54,6 +56,10 @@ def _log_intent_sample(
             "confidence": round(confidence, 4),
             "rule_intent": rule_intent.value if rule_intent is not None else None,
         }
+        if co_intents:
+            record["co_intents"] = [intent.value for intent in co_intents]
+        if fallback:
+            record["fallback"] = fallback
         with open(path, "a", encoding="utf-8") as handle:
             handle.write(json.dumps(record, ensure_ascii=False) + "\n")
     except OSError:
@@ -253,6 +259,31 @@ class HybridIntentDetector(IntentDetector):
         query: str,
         context: dict[str, Any] | None = None,
     ) -> IntentDetection:
+        """Arbitrate complete request-scoped verdicts, then record the verdict.
+
+        Every terminal branch lands in the intent sample log with its
+        method and co-detected intents, so the log can serve as a
+        multi-request evaluation set.
+        """
+        detection = await self._detect_multi(query, context)
+        metadata = detection.primary.metadata or {}
+        rule_intent = metadata.get("rule_intent")
+        _log_intent_sample(
+            query,
+            str(metadata.get("method", "rule_based")),
+            detection.primary.intent,
+            detection.primary.confidence,
+            Intent(rule_intent) if isinstance(rule_intent, str) else None,
+            co_intents=[item.intent for item in detection.co_detected],
+            fallback=metadata.get("fallback"),
+        )
+        return detection
+
+    async def _detect_multi(
+        self,
+        query: str,
+        context: dict[str, Any] | None = None,
+    ) -> IntentDetection:
         """Arbitrate complete request-scoped verdicts, never union lexical labels.
 
         A strong primary does not short-circuit a plausibly mixed message.
@@ -282,7 +313,12 @@ class HybridIntentDetector(IntentDetector):
             query
         ):
             INTENT_LAYER_TOTAL.labels(layer="rule_based").inc()
-            return annotate(rules, method="rule_based", threshold=self.confidence_threshold)
+            return annotate(
+                rules,
+                method="rule_based",
+                threshold=self.confidence_threshold,
+                rule_intent=rules.primary.intent.value,
+            )
 
         # Layer 2 for multi: recall never overrides span structure. A
         # plausibly mixed message or a message the rules already split
@@ -299,9 +335,6 @@ class HybridIntentDetector(IntentDetector):
                 recall = None
         if recall is not None:
             INTENT_LAYER_TOTAL.labels(layer="vector_recall").inc()
-            _log_intent_sample(
-                query, "vector_recall", recall.intent, recall.confidence, rules.primary.intent
-            )
             return IntentDetection(
                 primary=IntentResult(
                     recall.intent,
@@ -323,11 +356,21 @@ class HybridIntentDetector(IntentDetector):
             llm = await self.llm_based.detect_multi(query, context)
         except ExternalServiceError:
             INTENT_LAYER_TOTAL.labels(layer="rule_fallback").inc()
-            return annotate(rules, method="rule_based", fallback="llm_unavailable")
+            return annotate(
+                rules,
+                method="rule_based",
+                fallback="llm_unavailable",
+                rule_intent=rules.primary.intent.value,
+            )
 
         if (llm.primary.metadata or {}).get("invalid_response"):
             INTENT_LAYER_TOTAL.labels(layer="rule_fallback").inc()
-            return annotate(rules, method="rule_based", fallback="llm_invalid_response")
+            return annotate(
+                rules,
+                method="rule_based",
+                fallback="llm_invalid_response",
+                rule_intent=rules.primary.intent.value,
+            )
         mixed_upgrade = (
             plausible_mixed_request(query)
             and bool(llm.co_detected)
@@ -335,6 +378,16 @@ class HybridIntentDetector(IntentDetector):
         )
         if llm.primary.confidence < rules.primary.confidence and not mixed_upgrade:
             INTENT_LAYER_TOTAL.labels(layer="rule_fallback").inc()
-            return annotate(rules, method="rule_based", fallback="llm_below_rule_confidence")
+            return annotate(
+                rules,
+                method="rule_based",
+                fallback="llm_below_rule_confidence",
+                rule_intent=rules.primary.intent.value,
+            )
         INTENT_LAYER_TOTAL.labels(layer="llm_fallback").inc()
-        return annotate(llm, method="llm_fallback", rule_confidence=rules.primary.confidence)
+        return annotate(
+            llm,
+            method="llm_fallback",
+            rule_confidence=rules.primary.confidence,
+            rule_intent=rules.primary.intent.value,
+        )

@@ -1,0 +1,72 @@
+/** Live React click to an in-process ASGI test through a temporary file bridge. */
+import { act } from 'react';
+import { createRoot } from 'react-dom/client';
+import { ReadableStream as NativeReadableStream } from 'node:stream/web';
+import { TextDecoder, TextEncoder } from 'node:util';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { LanguageProvider } from '@/lib/i18n/context';
+import { ChatInterfaceUpdated } from '@/components/ChatInterfaceUpdated';
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true, TextDecoder, TextEncoder });
+const dir = process.env.COMMERCE_BRIDGE_DIR;
+const bridgeTest = dir ? test : test.skip;
+
+bridgeTest('actual order and payment clicks advance the ASGI purchase', async () => {
+  const path = dir!;
+  const fixture = JSON.parse(readFileSync(join(path, 'fixture.json'), 'utf8'));
+  localStorage.clear();
+  sessionStorage.clear();
+  const english = process.env.COMMERCE_BRIDGE_LANG === 'en';
+  const scenario = process.env.COMMERCE_BRIDGE_SCENARIO || 'normal';
+  localStorage.setItem('portfolio-locale', english ? 'en' : 'zh');
+  const json = (value: unknown) => ({ ok: true, status: 200, json: async () => value }) as Response;
+  const stream = (body: string) => ({ ok: true, status: 200, headers: { get: () => 'text/event-stream' }, body: new NativeReadableStream({ start(c) { c.enqueue(new TextEncoder().encode(body)); c.close(); } }) }) as unknown as Response;
+  let n = 0;
+  const previousFetch = globalThis.fetch;
+  globalThis.fetch = jest.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+    const url = new URL(String(input), 'http://localhost');
+    if (url.pathname === '/health') return json({ status: 'healthy' });
+    if (url.pathname.endsWith('/bootstrap')) return json(fixture.visitor);
+    if (url.pathname.endsWith('/history')) return json({ session_id: fixture.scope.session_id, session_key: fixture.scope.expected_session_key, messages: [] });
+    if (url.pathname.endsWith('/chat/stream')) {
+      n += 1;
+      if (n === 1) return stream(fixture.initial);
+      const index = n - 1;
+      writeFileSync(join(path, `request-${index}.json`), String(init.body));
+      const response = join(path, `response-${index}.txt`);
+      for (let i = 0; i < 300; i++) {
+        if (existsSync(response)) return stream(readFileSync(response, 'utf8'));
+        await new Promise(resolve => setTimeout(resolve, 20));
+      }
+      throw new Error('ASGI bridge timed out');
+    }
+    throw new Error(`Unexpected request ${url.pathname}`);
+  }) as typeof fetch;
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => { root.render(<LanguageProvider><ChatInterfaceUpdated /></LanguageProvider>); });
+    const input = container.querySelector<HTMLInputElement>(`input[aria-label="${english ? 'Message' : '消息'}"]`)!;
+    await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, '结算'); input.dispatchEvent(new Event('input', { bubbles: true })); });
+    await act(async () => container.querySelector<HTMLButtonElement>(`button[aria-label="${english ? 'Send message' : '发送消息'}"]`)!.click());
+    let button = container.querySelector<HTMLButtonElement>('[data-approval-confirm]')!;
+    expect(button.disabled).toBe(false);
+    await act(async () => { button.click(); if (scenario === 'double') button.click(); await new Promise(resolve => setTimeout(resolve, 500)); });
+    if (scenario === 'stale' || scenario === 'disconnect') {
+      expect(n).toBe(2);
+      if (scenario === 'disconnect') expect(container.querySelector('[data-message-status="failed"]')).toBeTruthy();
+      return;
+    }
+    const active = container.querySelector<HTMLElement>('[data-approval-status="active"]')!;
+    button = active.querySelector<HTMLButtonElement>('[data-approval-confirm]')!;
+    expect(button).toBeTruthy();
+    await act(async () => { button.click(); await new Promise(resolve => setTimeout(resolve, 500)); });
+    expect(n).toBe(3);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    globalThis.fetch = previousFetch;
+  }
+}, 20000);

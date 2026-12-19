@@ -130,11 +130,11 @@ const zh: StoreCopy = {
         ],
       },
       {
-        title: '价格提醒，不会自动下单',
+        title: '先比较，再决定',
         body: [
-          { t: '设定目标价格，符合条件时收到一次提醒。' },
-          { t: '是否购买由你决定', b: true },
-          { t: '，提醒到期后自动失效。' },
+          { t: '按需求查看商品推荐和价格，' },
+          { t: '调整选择后再决定是否购买', b: true },
+          { t: '。' },
         ],
       },
       {
@@ -161,23 +161,22 @@ const zh: StoreCopy = {
       },
       {
         title: '退款申请，确认后办理',
-        body: '「我要退款」只是提出申请。系统会列出订单和金额，等你再次确认；订单状态变化或确认过期后，需要重新申请。',
+        body: '本店支持已付款订单的整单模拟退款。系统会列出订单和金额，等你再次确认；状态变化或确认过期后，需要重新申请。',
       },
       {
         title: '需要人工时，顺畅交接',
         body: '复杂问题可生成工单，并保留当前对话和订单背景，减少重复描述。',
       },
     ],
-    cta: '试试「退货政策是什么」或「我要退款」↓',
+    cta: '试试「退货运费谁承担」↓',
   },
   bounds: {
     h: '实现约束与验证结果',
     items: [
-      { v: '8,347', k: '本地测试通过 · 94.61% 覆盖率' },
+      { v: '本地回归', k: '覆盖选购、确认与售后流程' },
       { v: '≤ 5', k: '每轮商品候选上限' },
       { v: '20 / 30', k: '单轮步骤 / 模型调用上限' },
       { v: '300s', k: '报价有效期' },
-      { v: '5 / 30d', k: '降价提醒数量 / 有效期' },
     ],
   },
   footer: {
@@ -246,11 +245,11 @@ const en: StoreCopy = {
         ],
       },
       {
-        title: 'Price alerts, not automatic orders',
+        title: 'Compare before deciding',
         body: [
-          { t: 'Set a target price and receive one notification when it is met. ' },
-          { t: 'You decide whether to buy', b: true },
-          { t: '; expired alerts simply stop.' },
+          { t: 'Review product recommendations and prices for your needs, ' },
+          { t: 'then adjust your selection before deciding whether to buy', b: true },
+          { t: '.' },
         ],
       },
       {
@@ -277,23 +276,22 @@ const en: StoreCopy = {
       },
       {
         title: 'Request first, confirm to proceed',
-        body: '“I want a refund” only creates a request. You review the order and amount before confirming. If the order changes or the confirmation expires, you start again.',
+        body: 'Paid orders in this demo support simulated full-order refunds. Review the order and amount before confirming. If the order changes or confirmation expires, request again.',
       },
       {
         title: 'A smooth handoff to a person',
         body: 'Complex issues can open a support ticket with the conversation and order context attached, so there is less to explain again.',
       },
     ],
-    cta: 'Try “what is the return policy” or “I want a refund” ↓',
+    cta: 'Try “who pays return shipping” ↓',
   },
   bounds: {
     h: 'Implementation limits and verification',
     items: [
-      { v: '8,347', k: 'tests passed locally · 94.61% coverage' },
+      { v: 'Local tests', k: 'cover shopping, confirmations and support' },
       { v: '≤ 5', k: 'product candidates per turn' },
       { v: '20 / 30', k: 'steps / model calls per turn' },
       { v: '300s', k: 'quote validity' },
-      { v: '5 / 30d', k: 'price alerts / validity' },
     ],
   },
   footer: {

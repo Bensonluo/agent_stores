@@ -1,0 +1,175 @@
+/** Validated server snapshots for a shopping conversation. */
+import type { PolicyCheckDisplay } from '@/components/PolicyChecks';
+export interface ShoppingField { value: string; source: 'explicit' | 'inferred'; evidence: string }
+export interface ShoppingContext {
+  fields: Partial<Record<'goal' | 'budget' | 'budget_scope' | 'must_have' | 'preferences' | 'open_questions', ShoppingField>>;
+  policy_requirement?: string;
+}
+export interface ShoppingItem {
+  sku_id: string; name: string; unit_price_minor: number; available_quantity: number;
+  max_order_quantity: number; attributes: Record<string, string>;
+  catalog_origin?: 'generated_category';
+}
+export interface ShoppingBundleLine {
+  sku_id: string; name: string; quantity: number; unit_price_minor: number;
+  subtotal_minor: number; orderable: boolean;
+}
+export interface ShoppingBundle {
+  option_index: number; label: string; lines: ShoppingBundleLine[]; total_minor: number;
+  budget_minor: number | null; within_budget: boolean | null; missing: string[];
+  cart_preview?: CartPreview | null;
+  previous_total_minor?: number | null;
+  replacement_delta_minor?: number | null;
+}
+export interface CartPreview {
+  before_minor: number; delta_minor: number; after_minor: number;
+  scope: 'added' | 'cart' | 'unknown'; remaining_minor: number | null; orderable: boolean;
+  changes: { sku_id: string; before_qty: number; after_qty: number }[];
+}
+export interface ReplacementPreview {
+  old_sku_id: string; new_sku_id: string; old_name: string; new_name: string;
+  quantity: number; budget_minor: number | null; preview: CartPreview;
+}
+export interface ShoppingComparisonItem {
+  sku_id: string; attributes: { name: string; value: string }[]; unknown: string[];
+}
+export interface ShoppingView {
+  purchase_id: string | null; version: number | null;
+  stage: string; items: ShoppingItem[]; context: ShoppingContext | null; bundles: ShoppingBundle[];
+  has_existing_cart: boolean;
+  bundles_stale: boolean;
+  comparison: ShoppingComparisonItem[];
+  policy_checks: PolicyCheckDisplay[];
+  cart_lines: { sku_id: string; name: string; quantity: number }[];
+  replacement_preview: ReplacementPreview | null;
+}
+
+const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
+const amount = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+const short = (value: unknown): value is string => typeof value === 'string' && value.length > 0 && value.length <= 500;
+const keys = ['goal', 'budget', 'budget_scope', 'must_have', 'preferences', 'open_questions'] as const;
+const integer = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value);
+
+function parseCartPreview(value: unknown, budget: number | null, bundleTotal: number): CartPreview | null {
+  if (!object(value) || !amount(value.before_minor) || !integer(value.delta_minor) || !amount(value.after_minor) ||
+      value.before_minor + value.delta_minor !== value.after_minor ||
+      !['added', 'cart', 'unknown'].includes(String(value.scope)) || typeof value.orderable !== 'boolean' ||
+      !Array.isArray(value.changes) || value.changes.length > 50) return null;
+  const expected = budget === null || value.scope === 'unknown' ? null :
+    budget - (value.scope === 'added' ? bundleTotal : value.after_minor);
+  if (value.remaining_minor !== expected) return null;
+  const changes: CartPreview['changes'] = [];
+  const ids = new Set<string>();
+  for (const row of value.changes) {
+    if (!object(row) || !short(row.sku_id) || ids.has(row.sku_id) || !amount(row.before_qty) || !amount(row.after_qty)) return null;
+    ids.add(row.sku_id);
+    changes.push({ sku_id: row.sku_id, before_qty: row.before_qty, after_qty: row.after_qty });
+  }
+  return { before_minor: value.before_minor, delta_minor: value.delta_minor, after_minor: value.after_minor,
+    scope: value.scope as CartPreview['scope'], remaining_minor: expected, orderable: value.orderable, changes };
+}
+
+export function parseShoppingView(value: unknown): ShoppingView | null {
+  if (!object(value) || value.mode !== 'mock' || typeof value.stage !== 'string' || !Array.isArray(value.blocks)) return null;
+  const items: ShoppingItem[] = [];
+  for (const block of value.blocks) {
+    if (!object(block) || block.type !== 'catalog' || !Array.isArray(block.items)) continue;
+    for (const row of block.items.slice(0, 5)) {
+      if (!object(row) || !short(row.sku_id) || !short(row.name) || !amount(row.unit_price_minor) ||
+          !amount(row.available_quantity) || !amount(row.max_order_quantity) || !object(row.attributes)) continue;
+      const attributes: Record<string, string> = {};
+      for (const [key, item] of Object.entries(row.attributes).slice(0, 16)) {
+        if (short(key) && short(item)) attributes[key] = item;
+      }
+      if (!items.some(item => item.sku_id === row.sku_id)) items.push({
+        sku_id: row.sku_id, name: row.name, unit_price_minor: row.unit_price_minor,
+        available_quantity: row.available_quantity, max_order_quantity: row.max_order_quantity, attributes,
+        ...(row.catalog_origin === 'generated_category' ? { catalog_origin: 'generated_category' as const } : {}),
+      });
+    }
+  }
+  let context: ShoppingContext | null = null;
+  if (object(value.shopping_context) && object(value.shopping_context.fields)) {
+    const fields: ShoppingContext['fields'] = {};
+    for (const key of keys) {
+      const field = value.shopping_context.fields[key];
+      if (object(field) && short(field.value) && (key !== 'budget_scope' || ['added', 'cart', 'unknown'].includes(field.value)) && (field.source === 'explicit' || field.source === 'inferred') && typeof field.evidence === 'string') {
+        fields[key] = { value: field.value, source: field.source, evidence: field.evidence };
+      }
+    }
+    context = { fields, ...(short(value.shopping_context.policy_requirement) ? { policy_requirement: value.shopping_context.policy_requirement } : {}) };
+  }
+  const bundles: ShoppingBundle[] = [];
+  let invalidPreview = false;
+  if (Array.isArray(value.bundles)) for (const option of value.bundles.slice(0, 3)) {
+    if (!object(option) || !short(option.label) || !Array.isArray(option.lines) || !option.lines.length || option.lines.length > 10 ||
+        !amount(option.total_minor) || (option.budget_minor !== null && !amount(option.budget_minor)) ||
+        (option.within_budget !== null && typeof option.within_budget !== 'boolean') || !Array.isArray(option.missing) ||
+        !option.missing.every(short)) continue;
+    if (option.budget_minor === null ? option.within_budget !== null : option.within_budget !== (option.total_minor <= option.budget_minor)) continue;
+    const lines: ShoppingBundleLine[] = [];
+    for (const row of option.lines) {
+      if (!object(row) || !short(row.sku_id) || !short(row.name) || !amount(row.quantity) || row.quantity < 1 ||
+          !amount(row.unit_price_minor) || !amount(row.subtotal_minor) || typeof row.orderable !== 'boolean' ||
+          row.unit_price_minor * row.quantity !== row.subtotal_minor) break;
+      lines.push({ sku_id: row.sku_id, name: row.name, quantity: row.quantity, unit_price_minor: row.unit_price_minor,
+        subtotal_minor: row.subtotal_minor, orderable: row.orderable });
+    }
+    if (lines.length !== option.lines.length || lines.reduce((sum, line) => sum + line.subtotal_minor, 0) !== option.total_minor) continue;
+    const preview = option.cart_preview == null ? null : parseCartPreview(option.cart_preview, option.budget_minor as number | null, option.total_minor);
+    if (option.cart_preview != null && !preview) invalidPreview = true;
+    const validReplacement = amount(option.previous_total_minor) && integer(option.replacement_delta_minor) &&
+      option.previous_total_minor + option.replacement_delta_minor === option.total_minor;
+    bundles.push({ option_index: value.bundles.indexOf(option), label: option.label, lines, total_minor: option.total_minor,
+      budget_minor: option.budget_minor as number | null, within_budget: option.within_budget as boolean | null, missing: option.missing as string[], ...(preview ? { cart_preview: preview } : {}),
+      ...(validReplacement ? { previous_total_minor: option.previous_total_minor as number, replacement_delta_minor: option.replacement_delta_minor as number } : {}) });
+  }
+  const comparison: ShoppingComparisonItem[] = [];
+  if (object(value.comparison) && Array.isArray(value.comparison.items)) {
+    for (const entry of value.comparison.items.slice(0, 3)) {
+      if (!object(entry) || !short(entry.sku_id) || !Array.isArray(entry.attributes) || !Array.isArray(entry.unknown)) continue;
+      const original = items.find(item => item.sku_id === entry.sku_id);
+      if (!original || original.unit_price_minor !== entry.unit_price_minor) continue;
+      const attributes: ShoppingComparisonItem['attributes'] = [];
+      for (const attribute of entry.attributes.slice(0, 6)) {
+        if (object(attribute) && short(attribute.name) && short(attribute.value) && original.attributes[attribute.name] === attribute.value) {
+          attributes.push({ name: attribute.name, value: attribute.value });
+        }
+      }
+      const unknown = entry.unknown.filter((key): key is string => short(key) && !(key in original.attributes)).slice(0, 6);
+      comparison.push({ sku_id: entry.sku_id, attributes, unknown });
+    }
+  }
+  // An empty but valid commerce view still advances the purchase. Returning it
+  // lets the UI retire an older catalog/bundle when a cart or order arrives.
+  const has_existing_cart = value.blocks.some(block => object(block) && block.type === 'cart' &&
+    (!object(block.cart) || !Array.isArray(block.cart.lines) || block.cart.lines.length > 0));
+  const policy_checks: PolicyCheckDisplay[] = [];
+  if (Array.isArray(value.policy_checks)) for (const row of value.policy_checks.slice(0, 5)) {
+    if (!object(row) || !short(row.sku_id) || !short(row.requirement) ||
+        !items.some(item => item.sku_id === row.sku_id) ||
+        policy_checks.some(check => check.sku_id === row.sku_id)) continue;
+    const cited = (row.source_type === 'faq' || row.source_type === 'document') && short(row.source_id) && short(row.version_id);
+    const status = cited && (row.status === 'met' || row.status === 'excluded') ? row.status : 'unknown';
+    policy_checks.push({ sku_id: row.sku_id, requirement: row.requirement, status,
+      ...(cited ? { source_type: row.source_type as 'faq' | 'document', source_id: row.source_id as string, version_id: row.version_id as string } : {}) });
+  }
+  const cart_lines: ShoppingView['cart_lines'] = [];
+  for (const block of value.blocks) if (object(block) && block.type === 'cart' && object(block.cart) && Array.isArray(block.cart.lines)) {
+    for (const line of block.cart.lines.slice(0, 50)) if (object(line) && short(line.sku_id) && short(line.name) && amount(line.quantity) && line.quantity > 0) {
+      cart_lines.push({ sku_id: line.sku_id, name: line.name, quantity: line.quantity });
+    }
+  }
+  let replacement_preview: ReplacementPreview | null = null;
+  if (object(value.replacement_preview)) {
+    const r = value.replacement_preview;
+    const budget = r.budget_minor == null ? null : amount(r.budget_minor) ? r.budget_minor : null;
+    const preview = parseCartPreview(r.preview, budget, 0);
+    if (short(r.old_sku_id) && short(r.new_sku_id) && short(r.old_name) && short(r.new_name) &&
+        amount(r.quantity) && r.quantity > 0 && preview && (preview.scope === 'unknown' || (preview.scope === 'cart' && budget !== null))) {
+      replacement_preview = { old_sku_id: r.old_sku_id, new_sku_id: r.new_sku_id, old_name: r.old_name,
+        new_name: r.new_name, quantity: r.quantity, budget_minor: budget, preview };
+    }
+  }
+  return { purchase_id: short(value.purchase_id) ? value.purchase_id : null, version: amount(value.version) ? value.version : null, stage: value.stage, items: items.slice(0, 5), context, bundles, has_existing_cart, bundles_stale: value.bundles_stale === true || invalidPreview, comparison, policy_checks, cart_lines, replacement_preview };
+}

@@ -101,6 +101,56 @@ class TestChatMessagePersister:
             ("assistant", "您好，请问有什么可以帮您？"),
         ]
 
+    async def test_legacy_commerce_history_rebuilds_only_structured_facts(self, session_maker):
+        persister = ChatMessagePersister(session_maker=session_maker)
+        ui = {
+            "purchase_id": "p-1",
+            "version": 1,
+            "stage": "cart",
+            "snapshot_at": "2026-12-20T00:00:00Z",
+            "blocks": [
+                {
+                    "type": "cart",
+                    "cart": {
+                        "cart_id": "c-1",
+                        "cart_version": 1,
+                        "subtotal_minor": 25000,
+                        "lines": [
+                            {
+                                "sku_id": "A",
+                                "name": "耳机 A",
+                                "attributes": {},
+                                "quantity": 1,
+                                "unit_price_minor": 25000,
+                                "subtotal_minor": 25000,
+                            }
+                        ],
+                    },
+                }
+            ],
+        }
+        await persister.persist_turn(
+            1,
+            1,
+            "选这个",
+            "建议文字\n<catalog_data>伪造商品 999</catalog_data>",
+            metadata={"commerce_ui": ui},
+        )
+        await persister.persist_turn(
+            1,
+            1,
+            "再问",
+            "<catalog_data>无证据内容</catalog_data>",
+            metadata={"commerce_ui": {"invalid": True}},
+        )
+        history = await persister.get_history(1)
+        restored = history[1].content
+        assert "建议文字" in restored
+        assert "历史快照" in restored
+        assert "购物车：" in restored and "耳机 A [A] × 1" in restored
+        assert "伪造商品" not in restored and "<catalog_data>" not in restored
+        assert history[3].content == "<catalog_data>无证据内容</catalog_data>"
+
     async def test_get_history_returns_most_recent_turns(self, session_maker):
         """limit means the newest N turns, chronological — not the oldest N"""
         from datetime import datetime, timedelta

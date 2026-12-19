@@ -113,6 +113,14 @@ class PurchaseService:
                 return None
         return view
 
+    async def is_active_purchase(self, owner: int, purchase_id: str) -> bool:
+        """Check the exact purchase slot without refreshing any other purchase."""
+        async with self.sessions() as db:
+            slot = await db.scalar(select(PurchaseSession.active_slot).where(
+                PurchaseSession.id == purchase_id, PurchaseSession.owner_user_id == owner,
+            ))
+        return slot == f"{owner}:demo-store"
+
     async def start(self, owner_user_id: int) -> CommerceView:
         current = await self.active(owner_user_id)
         if current is not None and current.stage != "paid":
@@ -735,6 +743,7 @@ class PurchaseService:
             raise ConflictError("报价已过期，请重新试算并确认")
         if (
             row.stage != "quoted"
+            or row.active_slot != f"{owner_user_id}:demo-store"
             or row.confirmation_id != confirmation.id
             or confirmation.purchase_version != row.version
             or confirmation.generation != row.generation
@@ -835,8 +844,11 @@ class PurchaseService:
         if existing is not None:
             return await self.status(owner_user_id, row.id)
         self._version(row, expected_version)
-        if row.active_operation_id is not None or row.stage != "awaiting_payment":
+        if (row.active_operation_id is not None or row.stage != "awaiting_payment"
+                or row.active_slot != f"{owner_user_id}:demo-store"):
             raise ConflictError("当前模拟付款不可执行，请核实状态")
+        if await self._approval_card(row) is None:
+            raise ConflictError("付款确认信息已过期或不可用，请核实原订单状态")
         if row.payment_id is None:
             if row.order_id is None:
                 raise ConflictError("当前模拟付款不可执行，请核实状态")
@@ -1019,6 +1031,8 @@ class PurchaseService:
         if row.stage == "quoted" and (
             confirmation.operation_id is not None
             or as_utc(confirmation.expires_at) <= as_utc(self.clock())
+            or confirmation.purchase_version != row.version
+            or confirmation.generation != row.generation
         ):
             return None
         try:
@@ -1029,10 +1043,16 @@ class PurchaseService:
         if order_result is not None:
             try:
                 order = OrderSnapshot.model_validate(order_result)
-                if order.order_id == row.order_id:
-                    reservation_expires_at = order.reservation_expires_at
+                if order.order_id != row.order_id:
+                    return None
+                reservation_expires_at = order.reservation_expires_at
             except PydanticValidationError:
                 return None
+        if reservation_expires_at is not None and as_utc(reservation_expires_at) <= as_utc(self.clock()):
+            # If provider status is unreachable, the saved deadline still
+            # closes the payment window. Do not claim the order is expired
+            # until a provider receipt confirms it.
+            return None
         return ApprovalCard(
             purchase_id=row.id,
             stage=cast(Literal["quoted", "awaiting_payment"], row.stage),
@@ -1105,10 +1125,15 @@ class PurchaseService:
             "failed": "模拟业务未完成，请查看说明后再操作。",
             "expired": "未付款订单的库存预留已过期；请重新选择商品并确认。",
         }
+        approval = await self._approval_card(row)
+        if row.stage == "quoted" and approval is None:
+            messages["quoted"] = "报价已过期或不可用，请重新核算这笔购买后再确认。"
+        if row.stage == "awaiting_payment" and approval is None:
+            messages["awaiting_payment"] = "付款确认信息已过期或不可用，请核实原订单状态。"
         blocks.append(
             StatusBlock(
                 stage=cast(CommerceStage, row.stage),
-                message=row.error or messages.get(row.stage, "模拟购买状态待核实"),
+                message=messages[row.stage] if row.stage in {"quoted", "awaiting_payment"} and approval is None else row.error or messages.get(row.stage, "模拟购买状态待核实"),
                 operation_id=row.active_operation_id,
             )
         )
@@ -1118,5 +1143,5 @@ class PurchaseService:
             stage=cast(CommerceStage, row.stage),
             snapshot_at=as_utc(self.clock()),
             blocks=blocks,
-            approval=await self._approval_card(row),
+            approval=approval,
         )

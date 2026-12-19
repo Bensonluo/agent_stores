@@ -41,11 +41,11 @@
  * With no JS (no attribute) the zh tree shows, matching the server
  * render. display:none also drops the hidden tree from the a11y tree
  * and tab order. */
-html:not([data-locale='en']) [data-locale='en'] {
+:global(html:not([data-locale='en'])) .root :global([data-locale='en']) {
   display: none;
 }
 
-html[data-locale='en'] [data-locale='zh'] {
+:global(html[data-locale='en']) .root :global([data-locale='zh']) {
   display: none;
 }
 

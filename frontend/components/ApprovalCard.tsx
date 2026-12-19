@@ -10,7 +10,7 @@ import { type CommerceApproval } from '@/lib/api';
  * assistant's reply text disagrees with the card, the card wins — the
  * component never parses or trusts model prose.
  */
-export type ApprovalCardStatus = 'active' | 'done' | 'cancelled';
+export type ApprovalCardStatus = 'active' | 'done' | 'pending' | 'unavailable' | 'dismissed';
 
 export interface ApprovalCardProps {
   approval: CommerceApproval;
@@ -21,10 +21,11 @@ export interface ApprovalCardProps {
   isEn: boolean;
   onConfirm: (approval: CommerceApproval) => void;
   onCancel: (approval: CommerceApproval) => void;
+  onCheck?: (purchaseId: string) => void;
 }
 
 export function approvalKey(approval: CommerceApproval): string {
-  return `${approval.purchase_id}:${approval.action}`;
+  return `${approval.purchase_id}:${approval.action}:${approval.generation}:${approval.purchase_version}:${approval.quote_hash}`;
 }
 
 function formatMinor(minor: number): string {
@@ -41,7 +42,7 @@ function mmss(seconds: number): string {
   return `${String(minutes).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
 }
 
-export function ApprovalCard({ approval, status, busy, now, isEn, onConfirm, onCancel }: ApprovalCardProps) {
+export function ApprovalCard({ approval, status, busy, now, isEn, onConfirm, onCancel, onCheck }: ApprovalCardProps) {
   const orderCard = approval.action === 'confirm_order';
   const deadline = orderCard ? approval.expires_at : approval.reservation_expires_at;
   const remaining = deadline ? countdown(deadline, now) : 0;
@@ -84,7 +85,7 @@ export function ApprovalCard({ approval, status, busy, now, isEn, onConfirm, onC
         {isEn ? 'Total: ' : '合计：'}
         <span data-approval-total>{formatMinor(approval.total_minor)}</span>
       </p>
-      <p className="mt-1 text-xs text-muted-foreground" data-approval-meta>
+      {status === 'active' && <p className="mt-1 text-xs text-muted-foreground" data-approval-meta>
         {orderCard
           ? (expired
             ? (isEn ? 'Quote expired — request a new quote before ordering.' : '报价已过期，请重新试算后再下单。')
@@ -94,42 +95,59 @@ export function ApprovalCard({ approval, status, busy, now, isEn, onConfirm, onC
               ? (isEn ? 'Stock reservation expired — start a new purchase.' : '库存预留已过期，请重新购买。')
               : (isEn ? `Stock reserved for ${mmss(remaining)}` : `库存保留 ${mmss(remaining)}`))
             : (isEn ? 'Order created; awaiting payment.' : '订单已创建，等待支付。')}
-      </p>
+      </p>}
       <p className="mt-1 text-xs text-muted-foreground">
         {isEn
           ? 'Amounts come from the server-confirmed quote and prevail over the reply text.'
           : '金额来自服务端确认的报价，与回复文字不符时以本卡为准。'}
       </p>
-      <div className="mt-2 flex items-center gap-2">
+      <div className="mt-2 flex flex-wrap items-center gap-2">
         <button
           type="button"
           disabled={disabled}
           onClick={() => onConfirm(approval)}
-          aria-label={approval.action_label}
+          aria-label={orderCard ? (isEn ? "Confirm order" : "确认下单") : (isEn ? "Confirm payment" : "确认支付")}
           data-approval-confirm
           className="rounded-md bg-primary px-3 py-1.5 text-sm text-primary-foreground disabled:cursor-default disabled:opacity-50"
         >
-          {approval.action_label}
+          {orderCard ? (isEn ? "Confirm order" : "确认下单") : (isEn ? "Confirm payment" : "确认支付")}
         </button>
         <button
           type="button"
           disabled={disabled}
           onClick={() => onCancel(approval)}
-          aria-label={isEn ? 'Cancel' : '取消'}
+          aria-label={orderCard ? (isEn ? 'Not now' : '暂不下单') : (isEn ? 'Pay later' : '暂不支付')}
           data-approval-cancel
           className="rounded-md border px-3 py-1.5 text-sm disabled:cursor-default disabled:opacity-50"
         >
-          {isEn ? 'Cancel' : '取消'}
+          {orderCard ? (isEn ? 'Not now' : '暂不下单') : (isEn ? 'Pay later' : '暂不支付')}
         </button>
         {status === 'done' && (
           <span className="text-xs text-muted-foreground" data-approval-done>
             {isEn ? 'Completed' : '已完成'}
           </span>
         )}
-        {status === 'cancelled' && (
-          <span className="text-xs text-muted-foreground" data-approval-cancelled>
-            {isEn ? 'Cancelled' : '已取消'}
+        {status === 'pending' && (
+          <span className="text-xs text-muted-foreground" data-approval-pending>
+            {isEn ? 'Status unconfirmed. Check this purchase before continuing.' : '操作状态待核实，请查询这笔购买后再继续。'}
           </span>
+        )}
+        {status === 'unavailable' && (
+          <span className="text-xs text-muted-foreground" data-approval-unavailable>
+            {isEn ? 'This confirmation is no longer available. Check this purchase.' : '当前确认已失效，请查询这笔购买的状态。'}
+          </span>
+        )}
+        {status === 'dismissed' && (
+          <span className="text-xs text-muted-foreground" data-approval-cancelled>
+            {isEn ? 'Closed; check the conversation for the result.' : '已收起，请查看对话中的处理结果。'}
+          </span>
+        )}
+        {onCheck && (expired || status === 'pending' || status === 'unavailable') && (
+          <button type="button" disabled={busy} data-approval-check
+            onClick={() => onCheck(approval.purchase_id)}
+            className="rounded-md border px-3 py-1.5 text-sm disabled:opacity-50">
+            {isEn ? 'Check this purchase' : '查询这笔购买'}
+          </button>
         )}
       </div>
     </div>
