@@ -144,6 +144,42 @@ def _model_representatives(items: list[CatalogItem], limit: int) -> list[Catalog
     return result
 
 
+def _rank_required_attributes(
+    items: list[CatalogItem], requirement: Any, user_message: str | None, context: Any,
+) -> list[CatalogItem]:
+    """Stable ranking of known matches, unknowns and mismatches within one page."""
+    if not isinstance(requirement, dict) or not user_message:
+        return items
+    evidence = requirement.get("evidence")
+    attributes = requirement.get("attributes")
+    if not isinstance(evidence, str) or not evidence.strip() or evidence not in user_message:
+        return items
+    fields = context.get("fields", {}) if isinstance(context, dict) else {}
+    must_have = fields.get("must_have") if isinstance(fields, dict) else None
+    if not isinstance(must_have, dict) or must_have.get("source") != "explicit":
+        return items
+    context_evidence = must_have.get("evidence")
+    if not isinstance(context_evidence, str) or context_evidence not in user_message or evidence not in context_evidence:
+        return items
+    if not isinstance(attributes, dict) or not 1 <= len(attributes) <= 8:
+        return items
+    valid = {
+        key: values for key, values in attributes.items()
+        if isinstance(key, str) and isinstance(values, list) and 1 <= len(values) <= 8
+        and all(isinstance(value, str) and value for value in values)
+        and any(item.attributes.get(key) in values for item in items)
+    }
+    if not valid:
+        return items
+
+    def rank(item: CatalogItem) -> tuple[int, int]:
+        mismatches = sum(key in item.attributes and item.attributes[key] not in values for key, values in valid.items())
+        missing = sum(key not in item.attributes for key in valid)
+        return mismatches, missing
+
+    return sorted(items, key=rank)
+
+
 async def current_purchase(service: PurchaseService, owner: int) -> CommerceView | None:
     active = await service.active(owner)
     if active is not None:
@@ -484,6 +520,14 @@ def create_commerce_tools(
             page_size=_MODEL_SEARCH_WINDOW if group_by_model else page_size,
             page_token=page_token,
         )
+        if page_token is None and sort == "relevance" and args.get("required_attributes"):
+            context = await shopping_context_reader() if shopping_context_reader is not None else None
+            result = result.model_copy(update={"blocks": [
+                block.model_copy(update={"items": _rank_required_attributes(
+                    block.items, args.get("required_attributes"), user_message, context,
+                )}) if isinstance(block, CatalogBlock) else block
+                for block in result.blocks
+            ]})
         if group_by_model:
             # The provider cursor advances by the entire window, while the
             # overview only displays representatives. Do not expose a cursor
@@ -973,6 +1017,16 @@ def create_commerce_tools(
                         "maxItems": 8,
                     },
                     "description": "Exact catalog attribute filters from discovery or displayed items",
+                },
+                "required_attributes": {
+                    "type": "object",
+                    "description": "Optional ranking hint only for specifications the visitor explicitly requires, never soft preferences. Include verbatim evidence from their latest message and exact catalog attribute names/values. Candidates are reordered, not filtered.",
+                    "properties": {
+                        "evidence": {"type": "string", "minLength": 1, "maxLength": 300},
+                        "attributes": {"type": "object", "maxProperties": 8, "additionalProperties": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 8}},
+                    },
+                    "required": ["evidence", "attributes"],
+                    "additionalProperties": False,
                 },
                 "sort": {"type": "string", "enum": list(_SORTS)},
                 "page_size": {

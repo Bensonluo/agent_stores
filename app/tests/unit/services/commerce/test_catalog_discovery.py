@@ -720,6 +720,52 @@ async def test_model_overview_uses_bounded_provider_window_and_preserves_raw_pag
     assert page.next_page_token is not None
 
 
+async def test_explicit_required_attributes_rank_without_excluding_candidates(shop):
+    from app.commerce_provider.catalog import VirtualCatalog
+
+    service, _maker = shop
+    catalog = VirtualCatalog()
+
+    async def search(_owner, query, *, filters=None, sort="relevance", page_size=10, page_token=None):
+        return catalog.search(query=query, filters=filters, sort=sort, page_size=page_size, page_token=page_token)
+
+    service.port.search_products = search
+    views: list[CommerceView] = []
+    async def context():
+        return {"fields": {"must_have": {"source": "explicit", "evidence": "主动降噪"}}}
+
+    registry = create_commerce_tools(service, 1, views, None, user_message="请推荐主动降噪耳机", shopping_context_reader=context)
+    result = await registry.execute("commerce:search_products", {
+        "query": "耳机", "page_size": 5,
+        "required_attributes": {"evidence": "主动降噪", "attributes": {"降噪": ["主动降噪"]}},
+    }, user_id=1)
+    assert result.success
+    items = next(b for b in views[-1].blocks if isinstance(b, CatalogBlock)).items
+    original = catalog.search(query="耳机", page_size=5).items
+    assert {item.sku_id for item in items} == {item.sku_id for item in original}
+    assert [item.attributes["降噪"] for item in items] == sorted(
+        [item.attributes["降噪"] for item in original], key=lambda value: value != "主动降噪"
+    )
+
+
+def test_required_ranking_preserves_unknowns_and_requires_current_evidence():
+    from app.models.schemas.commerce import CatalogItem
+    from app.services.commerce.tools import _rank_required_attributes
+
+    def product(sku, attrs):
+        return CatalogItem(product_id=sku, sku_id=sku, name=sku, description="", attributes=attrs,
+                           unit_price_minor=100, available_quantity=1, max_order_quantity=1)
+
+    items = [product("mismatch", {"size": "L"}), product("unknown", {}), product("match", {"size": "M"})]
+    requirement = {"evidence": "中号", "attributes": {"size": ["M"]}}
+    context = {"fields": {"must_have": {"source": "explicit", "evidence": "中号"}}}
+    assert [item.sku_id for item in _rank_required_attributes(items, requirement, "我要中号", context)] == ["match", "unknown", "mismatch"]
+    assert _rank_required_attributes(items, requirement, "我要大号", context) == items
+    assert _rank_required_attributes(items, requirement, None, context) == items
+    assert _rank_required_attributes(items, requirement, "我要中号", {"fields": {"preferences": {"source": "explicit", "evidence": "中号"}}}) == items
+    assert _rank_required_attributes(items, requirement, "我要中号", {"fields": {"must_have": {"source": "inferred", "evidence": "中号"}}}) == items
+
+
 async def test_grouped_overview_rejects_raw_pagination_token(shop):
     service, _maker = shop
     registry = create_commerce_tools(service, 1, [], None)
