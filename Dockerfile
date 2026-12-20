@@ -23,7 +23,8 @@ RUN apt-get update && apt-get install -y \
     curl \
     build-essential \
     libpq-dev \
-    && rm -rf /var/lib/apt/lists/*
+    && apt-get clean \
+    && find /var/lib/apt/lists -maxdepth 1 -type f -delete
 
 # Create virtual environment
 RUN python -m venv /opt/venv
@@ -82,7 +83,8 @@ RUN apt-get update && apt-get install -y \
     tesseract-ocr \
     tesseract-ocr-eng \
     tesseract-ocr-chi-sim \
-    && rm -rf /var/lib/apt/lists/*
+    && apt-get clean \
+    && find /var/lib/apt/lists -maxdepth 1 -type f -delete
 
 # Copy virtual environment from builder
 COPY --from=builder /opt/venv /opt/venv
