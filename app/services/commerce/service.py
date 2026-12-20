@@ -1062,6 +1062,7 @@ class PurchaseService:
                 ApprovalLine(
                     sku_id=line.sku_id,
                     name=line.name,
+                    attributes=line.attributes,
                     quantity=line.quantity,
                     unit_price_minor=line.unit_price_minor,
                     subtotal_minor=line.subtotal_minor,

@@ -93,3 +93,11 @@ async def test_policy_rag_empty_and_failure_are_not_guessed(failed):
     assert answer == (RETRIEVAL_DEGRADED_RESPONSE if failed else NO_EVIDENCE_RESPONSE)
     assert citations == []
     llm.generate.assert_not_awaited()
+
+
+async def test_opened_product_question_falls_back_to_cited_general_returns_policy(monkeypatch):
+    monkeypatch.setattr("app.services.chat.chat_service.settings.FAQ_ENABLED", True)
+    search = SimpleNamespace(search=AsyncMock(return_value=[]))
+    answer, citations = await _service(search=search).answer_policy_question("耳机拆封试听后能退吗？", 1, 1)
+    assert "具体商品拆封后是否可退，请先核实" in answer
+    assert citations[0]["faq_id"] == "guest_returns_policy"

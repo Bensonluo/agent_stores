@@ -86,6 +86,61 @@ RECENT_ORDERS_TAGS = ("<recent_orders>", "</recent_orders>")
 RECENT_ORDERS_CAP = 10
 
 
+async def recent_order_summary(
+    service: Any, owner: int, *, english: bool
+) -> str:
+    """List durable orders and verify their current payment state."""
+    import asyncio
+
+    async with service.sessions() as db:
+        rows = (await db.scalars(
+            select(PurchaseSession)
+            .where(PurchaseSession.owner_user_id == owner, PurchaseSession.order_id.is_not(None))
+            .order_by(PurchaseSession.created_at.desc(), PurchaseSession.id.desc())
+            .limit(RECENT_ORDERS_CAP)
+        )).all()
+    labels = {
+        "awaiting_payment": ("awaiting payment", "待付款"),
+        "paid": ("paid", "已付款"),
+        "refunded": ("refunded", "已退款"),
+        "expired": ("expired", "已过期"),
+        "failed": ("failed", "失败"),
+        "processing": ("processing", "处理中"),
+    }
+    async def render(row: PurchaseSession) -> str:
+        snapshot = row.quote_snapshot if isinstance(row.quote_snapshot, dict) else {}
+        total = snapshot.get("total_minor")
+        amount = f"¥{total / 100:.2f}" if type(total) is int else "—"
+        names = "、".join(
+            f"{line.get('name', '')} × {line.get('quantity', '')}"
+            for line in snapshot.get("lines", [])[:3] if isinstance(line, dict)
+        )
+        status = "unverified"
+        try:
+            async with asyncio.timeout(3):
+                if row.payment_id:
+                    payment = await service.port.get_status(owner, row.payment_id)
+                    if payment.order_id == row.order_id and payment.total_minor == total:
+                        status = payment.status
+                else:
+                    order = await service.port.get_order(owner, row.order_id)
+                    if order.total_minor == total and order.quote_id == snapshot.get("quote_id"):
+                        status = order.status
+        except Exception:
+            pass
+        if status == "unverified":
+            status = "status unverified" if english else "状态未核实"
+        localized = labels.get(status, (status, status))[0 if english else 1]
+        return f"{row.order_id} · {names} · {amount} · {localized}"
+
+    details = await asyncio.gather(*(render(row) for row in rows))
+    lines = [f"{index}. {detail}" for index, detail in enumerate(details, 1)]
+    heading = ("Recent orders (up to 10):" if english else "最近订单（最多 10 笔）：")
+    return heading + "\n" + "\n".join(lines) if lines else (
+        "No orders found." if english else "当前没有订单。"
+    )
+
+
 class TimelineLine(BaseModel):
     """One authoritative cart/quote line copied from a durable snapshot."""
 

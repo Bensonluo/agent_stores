@@ -49,7 +49,7 @@ export const API_ENDPOINTS = {
 } as const;
 
 export type ChatStreamErrorKind =
-  | 'http' | 'network' | 'interrupted' | 'server_error' | 'invalid_response' | 'aborted';
+  | 'conversation_busy' | 'http' | 'network' | 'interrupted' | 'server_error' | 'invalid_response' | 'aborted';
 
 // Only fixed diagnostics cross the transport/UI boundary; never response bodies.
 export class ChatStreamError extends Error {
@@ -59,6 +59,7 @@ export class ChatStreamError extends Error {
     readonly retryAfterSeconds?: number
   ) {
     const messages: Record<ChatStreamErrorKind, string> = {
+      conversation_busy: 'Another page is processing this conversation.',
       http: `Chat request failed (HTTP ${status ?? 'unknown'}).`,
       network: 'Unable to connect to the chat service.',
       interrupted: 'Chat stream ended before completion.',
@@ -121,7 +122,7 @@ export function parseCommerceApproval(value: unknown): CommerceApproval | null {
       !minorUnits(line.quantity) || line.quantity < 1 ||
       !minorUnits(line.unit_price_minor) || !minorUnits(line.subtotal_minor)
     ) return null;
-    lines.push({ sku_id: line.sku_id, name: line.name, quantity: line.quantity, unit_price_minor: line.unit_price_minor, subtotal_minor: line.subtotal_minor });
+    lines.push({ sku_id: line.sku_id, name: line.name, quantity: line.quantity, unit_price_minor: line.unit_price_minor, subtotal_minor: line.subtotal_minor, ...(line.attributes && typeof line.attributes === "object" && !Array.isArray(line.attributes) ? { attributes: line.attributes as Record<string, string> } : {}) });
   }
   if (
     !minorUnits(card.total_minor) || card.currency !== 'CNY' ||
@@ -411,6 +412,7 @@ export class ApiClient {
             if (hasAnswer && completion && !invalidCompletion) onCompletion?.(completion);
             return;
           }
+          if (frame.data === '[CONVERSATION_BUSY]') throw new ChatStreamError('conversation_busy');
           if (frame.data === '[STREAM_ERROR]') throw new ChatStreamError('server_error');
           if (frame.data) {
             if (completion) invalidCompletion = true;
@@ -557,6 +559,7 @@ export interface ChatMessage {
 
 /** One orderable line of the server's structured confirmation card. */
 export interface CommerceApprovalLine {
+  attributes?: Record<string, string>;
   sku_id: string;
   name: string;
   quantity: number;

@@ -270,6 +270,7 @@ class ApprovalLine(CommerceModel):
 
     sku_id: str
     name: str
+    attributes: dict[str, str] = Field(default_factory=dict)
     quantity: int = Field(ge=1)
     unit_price_minor: int = Field(ge=0)
     subtotal_minor: int = Field(ge=0)
@@ -330,6 +331,7 @@ class WatchCard(CommerceModel):
 class BundleLine(CommerceModel):
     sku_id: str
     name: str
+    attributes: dict[str, str] = Field(default_factory=dict)
     quantity: int = Field(ge=1, le=50)
     unit_price_minor: int = Field(ge=0)
     subtotal_minor: int = Field(ge=0)

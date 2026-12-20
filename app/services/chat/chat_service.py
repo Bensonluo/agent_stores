@@ -58,6 +58,7 @@ HEARTBEAT = ""
 # budget exhausted) so the SSE layer can emit an explicit error frame
 # instead of dropping the connection.
 STREAM_ERROR = "[[STREAM_ERROR]]"
+CONVERSATION_BUSY = "[[CONVERSATION_BUSY]]"
 
 # Disconnects cancel Starlette's AnyIO scope. Finalization must finish
 # outside that cancellation while keeping a stalled writer bounded.
@@ -208,7 +209,29 @@ class ChatService:
         result = await factory.generate_response_node(
             state, {"configurable": {"guest_support": True}}
         )
-        return str(result.get("response") or ""), normalize_citations(result.get("citations"))
+        response = str(result.get("response") or "")
+        citations = normalize_citations(result.get("citations"))
+        # A question about an opened item can miss semantic FAQ matching even
+        # though the general return policy is relevant. Offer that policy with
+        # its actual citation and leave item-specific eligibility unconfirmed.
+        from app.services.dialogue.i18n import NO_EVIDENCE
+
+        lowered = question.lower()
+        opened_item = any(word in lowered for word in ("拆封", "开封", "opened", "unboxed"))
+        return_question = any(word in lowered for word in ("退", "return", "refund"))
+        if response in NO_EVIDENCE.values() and opened_item and return_question and settings.FAQ_ENABLED:
+            from app.services.chat.citations import faq_citations
+            from app.services.faq.guest_answers import GUEST_FAQ_ANSWERS
+            from app.services.faq.store import DEFAULT_FAQ_FILE, load_faq_entries
+
+            english = any(word in lowered for word in ("opened", "unboxed"))
+            key = "returns_policy_en" if english else "returns_policy"
+            entries = load_faq_entries(settings.FAQ_DATA_FILE or DEFAULT_FAQ_FILE)
+            entry = next((entry for entry in entries if entry.faq_id == key), None)
+            if entry is not None:
+                response = GUEST_FAQ_ANSWERS[key]
+                citations = faq_citations(f"guest_{key}", entry.question, response)
+        return response, citations
 
     async def _automation_thread(
         self,
@@ -419,8 +442,10 @@ class ChatService:
                                 final_events.append(chunk)
                             else:
                                 yield chunk
+        except ConversationBusyError:
+            yield CONVERSATION_BUSY
+            return
         except (
-            ConversationBusyError,
             CoordinationUnavailableError,
             HumanHandlingError,
             ConversationAccessError,

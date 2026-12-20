@@ -197,6 +197,27 @@ async def test_recent_orders_tool_lists_store_purchases(shop):
     assert "还没有任何购买记录" in empty["message"]
 
 
+async def test_recent_order_summary_includes_both_paid_and_refunded(shop):
+    from app.services.commerce.timeline import recent_order_summary
+
+    service, maker, _clock, _port = shop
+    first = await paid_journey(service)
+    first_id = await order_id_for(maker, first.purchase_id)
+    await service.refund(1, first.purchase_id, first.version)
+    second = await paid_journey(service)
+    second_id = await order_id_for(maker, second.purchase_id)
+    summary = await recent_order_summary(service, 1, english=False)
+    assert first_id in summary and second_id in summary
+    assert "已付款" in summary and "已退款" in summary
+    assert first_id not in await recent_order_summary(service, 2, english=False)
+
+    from unittest.mock import AsyncMock, patch
+    with patch.object(service.port, "get_status", new=AsyncMock(side_effect=TimeoutError)):
+        unavailable = await recent_order_summary(service, 1, english=False)
+    assert unavailable.count("状态未核实") == 2
+    assert "已付款" not in unavailable and "已退款" not in unavailable
+
+
 async def test_timeline_tool_accepts_order_ids(shop):
     service, maker, _clock, _port = shop
     view = await paid_journey(service)

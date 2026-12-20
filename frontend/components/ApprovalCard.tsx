@@ -1,6 +1,7 @@
 'use client';
 
 import { type CommerceApproval } from '@/lib/api';
+import { productVariant } from '@/lib/product-variant';
 
 /**
  * Structured purchase confirmation card.
@@ -73,7 +74,7 @@ export function ApprovalCard({ approval, status, busy, now, isEn, onConfirm, onC
         <tbody>
           {approval.lines.map(line => (
             <tr key={line.sku_id} data-approval-line={line.sku_id}>
-              <td className="py-0.5">{line.name || line.sku_id}</td>
+              <td className="py-0.5">{line.name || line.sku_id}<span className="block text-muted-foreground">{productVariant(line.attributes, line.sku_id)}</span></td>
               <td className="py-0.5 text-right">{line.quantity}</td>
               <td className="py-0.5 text-right">{formatMinor(line.unit_price_minor)}</td>
               <td className="py-0.5 text-right">{formatMinor(line.subtotal_minor)}</td>

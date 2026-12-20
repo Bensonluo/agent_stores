@@ -1,7 +1,7 @@
 import { parseCommerceApproval, type CommerceApproval } from './api';
 import { parseShoppingView, type ShoppingView } from './shopping-ui';
 
-export interface PurchaseLine { sku_id: string; name: string; quantity: number; unit_price_minor: number; subtotal_minor: number }
+export interface PurchaseLine { sku_id: string; name: string; quantity: number; unit_price_minor: number; subtotal_minor: number; attributes?: Record<string, string> }
 export interface PurchaseCart { lines: PurchaseLine[]; subtotal_minor: number }
 export interface PurchaseQuote extends PurchaseCart { shipping_minor: number; total_minor: number; expires_at: string }
 export interface PurchasePayment { order_id: string; payment_id: string | null; status: string; total_minor: number }
@@ -24,7 +24,7 @@ function parseLines(value: unknown): PurchaseLine[] | null {
     if (!object(line) || !str(line.sku_id) || !str(line.name) || !amount(line.quantity) || line.quantity < 1 ||
       !amount(line.unit_price_minor) || !amount(line.subtotal_minor) ||
       line.unit_price_minor * line.quantity !== line.subtotal_minor) return null;
-    lines.push({ sku_id: line.sku_id, name: line.name, quantity: line.quantity, unit_price_minor: line.unit_price_minor, subtotal_minor: line.subtotal_minor });
+    lines.push({ sku_id: line.sku_id, name: line.name, quantity: line.quantity, unit_price_minor: line.unit_price_minor, subtotal_minor: line.subtotal_minor, ...(object(line.attributes) ? { attributes: line.attributes as Record<string, string> } : {}) });
   }
   return lines;
 }

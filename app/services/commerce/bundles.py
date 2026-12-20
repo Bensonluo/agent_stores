@@ -124,6 +124,7 @@ def build_bundle_options(
                 BundleLine(
                     sku_id=sku,
                     name=item.name,
+                    attributes=item.attributes,
                     quantity=quantity,
                     unit_price_minor=item.unit_price_minor,
                     subtotal_minor=item.unit_price_minor * quantity,

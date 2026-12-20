@@ -123,6 +123,41 @@ class ShopHttp:
     provider: ScriptedShoppingLLM
 
 
+async def test_busy_session_is_reported_separately_in_shopping_stream(
+    shop: ShopHttp, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.services.chat.coordination import ConversationBusyError
+
+    client = shop.browsers.first
+    browser = await _boot(client)
+
+    async def busy(*args: Any, **kwargs: Any) -> None:
+        raise ConversationBusyError("busy")
+
+    monkeypatch.setattr(shop.conversation, "respond", busy)
+    response = await _chat(client, browser, "想买耳机", stream=True)
+    assert "data: [CONVERSATION_BUSY]" in response.text
+    assert "data: [STREAM_ERROR]" not in response.text
+    assert "data: [DONE]" in response.text
+
+
+@pytest.mark.parametrize("stream", [False, True])
+async def test_order_list_verdict_uses_read_only_summary(shop: ShopHttp, monkeypatch: pytest.MonkeyPatch, stream: bool) -> None:
+    from app.services.llm.base import LLMResponse
+
+    client = shop.browsers.first
+    browser = await _boot(client)
+
+    async def route(*args: Any, **kwargs: Any) -> LLMResponse:
+        return LLMResponse(content='{"route":"shopping","confidence":0.99,"order_list_only":true}', model="test")
+
+    monkeypatch.setattr(shop.provider, "generate", route)
+    response = await _chat(client, browser, "我的订单都是什么状态？", stream=stream)
+    _, content = _turn_payload(response, stream=stream)
+    assert "当前没有订单" in content
+    assert not shop.provider.tool_messages
+
+
 @dataclass
 class _InlineStreamResponse:
     body_iterator: AsyncGenerator[str, None]

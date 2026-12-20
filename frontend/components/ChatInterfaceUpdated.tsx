@@ -1,5 +1,7 @@
 "use client";
 
+import { productVariant } from "@/lib/product-variant";
+
 import { Fragment, useState, useEffect, useCallback, useRef } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -44,7 +46,7 @@ import {
   type TurnStatusKey,
 } from "@/lib/chat-display";
 import { SourceCitations } from "./SourceCitations";
-import { RichText } from "./RichText";
+import { ShoppingReply } from "./ShoppingReply";
 import { useLanguage } from "@/lib/i18n/context";
 import { VoiceButton, VoiceButtonMode } from "./VoiceButton";
 import {
@@ -66,6 +68,7 @@ import {
 
 type ReplyStatus = "unknown" | "streaming" | "completed" | "failed";
 type FailureReason =
+  | "conversation_busy"
   | "authentication"
   | "forbidden"
   | "session"
@@ -180,6 +183,7 @@ const PLACEHOLDER_ZH = {
 
 const FAILURE_TEXT: Record<"en" | "zh", Record<FailureReason, string>> = {
   en: {
+    conversation_busy: "This conversation is being handled in another page. Wait for it to finish, then refresh.",
     authentication: "Authentication failed. Sign in to continue.",
     forbidden: "You do not have permission to access this conversation.",
     session: "This conversation is unavailable.",
@@ -196,6 +200,7 @@ const FAILURE_TEXT: Record<"en" | "zh", Record<FailureReason, string>> = {
       "The request failed. Its processing status could not be confirmed.",
   },
   zh: {
+    conversation_busy: "此会话正在其他页面处理，请等待完成后刷新会话。",
     authentication: "身份验证失败，请登录后继续。",
     forbidden: "您无权访问此会话。",
     session: "当前会话不可用。",
@@ -227,6 +232,8 @@ function failureReason(error: unknown): FailureReason {
     return "server";
   }
   switch (error.kind) {
+    case "conversation_busy":
+      return "conversation_busy";
     case "server_error":
       return "server";
     case "network":
@@ -247,6 +254,7 @@ const FEEDBACK_FAILURE_TEXT: Record<
   Record<FailureReason, string>
 > = {
   en: {
+    conversation_busy: "This conversation is busy. Try again shortly.",
     authentication: "Your visitor session expired. Start again before rating.",
     forbidden: "You do not have permission to rate this reply.",
     session: "This reply is unavailable for feedback.",
@@ -263,6 +271,7 @@ const FEEDBACK_FAILURE_TEXT: Record<
     unknown: "Feedback could not be confirmed. Try again.",
   },
   zh: {
+    conversation_busy: "会话正在处理中，请稍后重试。",
     authentication: "访客会话已失效，请重新开始后评价。",
     forbidden: "您无权评价这条回复。",
     session: "当前回复无法提交评价。",
@@ -1284,7 +1293,7 @@ export function ChatInterfaceUpdated({
                           </div>
                         </div>
                       ) : message.role === "assistant" ? (
-                        <RichText text={stripDataChannels(message.content)} />
+                        <ShoppingReply text={stripDataChannels(message.content)} hasItems={Boolean(message.shopping?.items.length)} isEn={isEn} />
                       ) : (
                         <p className="whitespace-pre-wrap text-sm">{message.content.replace(/^(请将方案 [1-3] 加入购物车)（方案凭据 \d{1,16}，版本 \d{1,10}）$/, '$1').replace(/^(Add combination [1-3] to cart) \(snapshot \d{1,16}, version \d{1,10}\)$/, '$1')}</p>
                       )}
@@ -1372,11 +1381,11 @@ export function ChatInterfaceUpdated({
                                 message.failure ?? "unknown"
                               ]
                             )}{" "}
-                            {isEn
+                            {message.failure !== "conversation_busy" && (isEn
                               ? "Business processing status is unconfirmed. No automatic retry was made. Verify the status before resubmitting."
-                              : "业务处理状态尚未确认，本次未自动重试。请先核实处理状态，再决定是否重新提交。"}
+                              : "业务处理状态尚未确认，本次未自动重试。请先核实处理状态，再决定是否重新提交。")}
                           </p>
-                          {message.failure === "conflict" && (
+                          {(message.failure === "conflict" || message.failure === "conversation_busy") && (
                             <Button
                               variant="outline"
                               size="sm"
@@ -1502,6 +1511,7 @@ export function ChatInterfaceUpdated({
                     citations={message.citations}
                     isEn={isEn}
                     busy={isLoading}
+                    onCheckout={() => { void processMessage(isEn ? "Checkout" : "结算"); }}
                     onRefresh={(reason) => { void processMessage(reason === 'availability'
                       ? (isEn ? "Please adjust quantities or replace unavailable items, then refresh the combinations for my current needs." : "请调整数量或替换当前不可用的商品，根据我的需求重新核算组合方案。")
                       : (isEn ? "Please refresh the combinations for my current needs." : "请根据我当前的需求重新核算方案。")); }}
@@ -1566,7 +1576,7 @@ export function ChatInterfaceUpdated({
                       data-purchase-recovery={!["paid", "refunded"].includes(message.shopping.stage) ? true : undefined}
                       className="w-full rounded-lg border p-3 text-sm">
                       {!["paid", "refunded"].includes(message.shopping.stage) &&
-                        <p>{isEn ? "The previous purchase status could have changed. Check it before continuing." : "之前的购买状态可能已经变化，请先查询再继续。"}</p>}
+                        <p>{["shopping", "cart"].includes(message.shopping.stage) ? (isEn ? "Your saved cart may have changed. Check it before continuing." : "购物车状态可能已变化，请先查询后继续。") : (isEn ? "The previous purchase status could have changed. Check it before continuing." : "之前的购买状态可能已经变化，请先查询再继续。")}</p>}
                       <button type="button" disabled={isLoading}
                         data-purchase-recovery-check
                         className="rounded-md border px-3 py-1.5 disabled:opacity-50"
@@ -1588,7 +1598,7 @@ export function ChatInterfaceUpdated({
                     ? (isEn ? "This purchase is no longer the active purchase. Its saved details are available for review." : "这笔购买已不是当前购买，仍可查看保留的详情。")
                     : checkedPurchase.status_message || checkedPurchase.stage}</p>
                 {(checkedPurchase.quote?.lines ?? checkedPurchase.cart?.lines ?? []).map(line =>
-                  <p key={line.sku_id}>{line.name} × {line.quantity} · ¥{(line.subtotal_minor / 100).toFixed(2)}</p>)}
+                  <p key={line.sku_id}>{line.name} · {productVariant(line.attributes, line.sku_id)} × {line.quantity} · ¥{(line.subtotal_minor / 100).toFixed(2)}</p>)}
                 {checkedPurchase.quote && <p>{isEn ? "Shipping: " : "配送费："}¥{(checkedPurchase.quote.shipping_minor / 100).toFixed(2)} · {isEn ? "Total: " : "总计："}¥{(checkedPurchase.quote.total_minor / 100).toFixed(2)}</p>}
                 {checkedPurchase.payment && <p>{isEn ? "Order" : "订单"} {checkedPurchase.payment.order_id} · ¥{(checkedPurchase.payment.total_minor / 100).toFixed(2)}</p>}
                 {!checkedPurchase.payment && checkedPurchase.cart && !checkedPurchase.quote && <p>{isEn ? "Cart subtotal: " : "购物车小计："}¥{(checkedPurchase.cart.subtotal_minor / 100).toFixed(2)}</p>}
@@ -1677,6 +1687,7 @@ export function ChatInterfaceUpdated({
             }}>{isEn ? "Back to latest" : "回到最新"}</button>}
             {/* Input */}
             <div id="chat-input" className={`border-t ${embeddedInStore ? "p-3" : "p-4"}`} style={{ scrollMarginTop: 80 }}>
+              <button type="button" disabled={isLoading || guestLoading || !guest} onClick={() => void processMessage(isEn ? "Show my recent orders and their statuses." : "查看我的最近订单和各自状态。 ")} className="mb-2 rounded-md border px-2 py-1 text-xs disabled:opacity-50">{isEn ? "Recent orders" : "查看最近订单"}</button>
               <div className="flex items-center gap-2">
                 {/* Voice Button */}
                 <VoiceButton

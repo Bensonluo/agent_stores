@@ -12,7 +12,7 @@ export interface ShoppingItem {
 }
 export interface ShoppingBundleLine {
   sku_id: string; name: string; quantity: number; unit_price_minor: number;
-  subtotal_minor: number; orderable: boolean;
+  subtotal_minor: number; orderable: boolean; attributes?: Record<string, string>;
 }
 export interface ShoppingBundle {
   option_index: number; label: string; lines: ShoppingBundleLine[]; total_minor: number;
@@ -40,7 +40,7 @@ export interface ShoppingView {
   bundles_stale: boolean;
   comparison: ShoppingComparisonItem[];
   policy_checks: PolicyCheckDisplay[];
-  cart_lines: { sku_id: string; name: string; quantity: number }[];
+  cart_lines: { sku_id: string; name: string; quantity: number; attributes?: Record<string, string>; subtotal_minor?: number }[];
   replacement_preview: ReplacementPreview | null;
 }
 
@@ -113,7 +113,7 @@ export function parseShoppingView(value: unknown): ShoppingView | null {
           !amount(row.unit_price_minor) || !amount(row.subtotal_minor) || typeof row.orderable !== 'boolean' ||
           row.unit_price_minor * row.quantity !== row.subtotal_minor) break;
       lines.push({ sku_id: row.sku_id, name: row.name, quantity: row.quantity, unit_price_minor: row.unit_price_minor,
-        subtotal_minor: row.subtotal_minor, orderable: row.orderable });
+        subtotal_minor: row.subtotal_minor, orderable: row.orderable, ...(object(row.attributes) ? { attributes: row.attributes as Record<string, string> } : {}) });
     }
     if (lines.length !== option.lines.length || lines.reduce((sum, line) => sum + line.subtotal_minor, 0) !== option.total_minor) continue;
     const preview = option.cart_preview == null ? null : parseCartPreview(option.cart_preview, option.budget_minor as number | null, option.total_minor);
@@ -157,7 +157,7 @@ export function parseShoppingView(value: unknown): ShoppingView | null {
   const cart_lines: ShoppingView['cart_lines'] = [];
   for (const block of value.blocks) if (object(block) && block.type === 'cart' && object(block.cart) && Array.isArray(block.cart.lines)) {
     for (const line of block.cart.lines.slice(0, 50)) if (object(line) && short(line.sku_id) && short(line.name) && amount(line.quantity) && line.quantity > 0) {
-      cart_lines.push({ sku_id: line.sku_id, name: line.name, quantity: line.quantity });
+      cart_lines.push({ sku_id: line.sku_id, name: line.name, quantity: line.quantity, ...(object(line.attributes) ? { attributes: line.attributes as Record<string, string> } : {}), ...(amount(line.subtotal_minor) ? { subtotal_minor: line.subtotal_minor } : {}) });
     }
   }
   let replacement_preview: ReplacementPreview | null = null;

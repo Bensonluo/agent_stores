@@ -578,6 +578,7 @@ async def chat(
                 **({"refund_scope": routing_decision.refund_scope} if routing_decision.refund_scope else {}),
                 **({"price_watch_only": True} if routing_decision.price_watch_only else {}),
                 **({"capability_overview_only": True} if routing_decision.capability_overview_only else {}),
+                **({"order_list_only": True} if routing_decision.order_list_only else {}),
                 **({"approval_action": body.approval_action.model_dump()} if body.approval_action else {}),
                 **({"shopping_action": body.shopping_action.model_dump()} if body.shopping_action else {}),
                 **({"order_action": body.order_action, "policy_answer": answer_policy} if body.order_action else {}),
@@ -740,7 +741,7 @@ async def chat_stream(
                 ) as support_stream:
                     async for raw_chunk in support_stream:
                         chunk = raw_chunk.decode() if isinstance(raw_chunk, bytes) else raw_chunk
-                        if chunk == "data: [STREAM_ERROR]\n\n":
+                        if chunk in {"data: [STREAM_ERROR]\n\n", "data: [CONVERSATION_BUSY]\n\n"}:
                             support_failed = True
                             yield _pipeline_trace(
                                 pipeline_started, "error", {"error_type": "StreamError"}
@@ -794,6 +795,7 @@ async def chat_stream(
                     **({"refund_scope": decision.refund_scope} if decision.refund_scope else {}),
                     **({"price_watch_only": True} if decision.price_watch_only else {}),
                     **({"capability_overview_only": True} if decision.capability_overview_only else {}),
+                    **({"order_list_only": True} if decision.order_list_only else {}),
                     **({"approval_action": body.approval_action.model_dump()} if body.approval_action else {}),
                     **({"shopping_action": body.shopping_action.model_dump()} if body.shopping_action else {}),
                     **({"order_action": body.order_action, "policy_answer": answer_policy} if body.order_action else {}),
@@ -868,7 +870,7 @@ async def chat_stream(
                     detail={"error_type": type(exc).__name__},
                 )
             )
-            yield "data: [STREAM_ERROR]\n\n"
+            yield "data: [CONVERSATION_BUSY]\n\n" if isinstance(exc, ConversationBusyError) else "data: [STREAM_ERROR]\n\n"
         finally:
             if task is not None and not task.done():
                 task.cancel()

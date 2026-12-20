@@ -293,6 +293,22 @@ async def test_third_distinct_zero_result_category_is_bounded(shop) -> None:
     assert provider_queries == ["保健食品", "母婴食品"]
 
 
+async def test_empty_filtered_searches_do_not_exhaust_category_discovery(shop) -> None:
+    service, _maker = shop
+    registry = create_commerce_tools(service, 1, [], None)
+    for query in ("保健食品", "母婴食品"):
+        result = await registry.execute(
+            "commerce:search_products",
+            {"query": query, "attributes": {"颜色": ["不存在的颜色"]}},
+            user_id=1,
+        )
+        assert result.success
+    result = await registry.execute(
+        "commerce:search_products", {"query": "第三方保健食品"}, user_id=1
+    )
+    assert result.success
+
+
 async def _count(maker: async_sessionmaker[AsyncSession], model: Any) -> int:
     async with maker() as db:
         value = await db.scalar(select(func.count()).select_from(model))

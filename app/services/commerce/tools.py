@@ -474,11 +474,12 @@ def create_commerce_tools(
                 "ask one focused clarification or record the unsupported domain"
             )
         view = await service.start(owner)
+        filters = _catalog_filters(args)
         result = await service.search(
             owner,
             view.purchase_id,
             query,
-            filters=_catalog_filters(args),
+            filters=filters,
             sort=cast(CommerceSort, sort),
             page_size=_MODEL_SEARCH_WINDOW if group_by_model else page_size,
             page_token=page_token,
@@ -501,8 +502,10 @@ def create_commerce_tools(
         result_count = sum(
             len(block.items) for block in result.blocks if isinstance(block, CatalogBlock)
         )
-        if page_token is None and result_count == 0 and normalized_query:
+        if page_token is None and result_count == 0 and normalized_query and filters is None:
             zero_result_queries.add(normalized_query)
+        elif result_count and normalized_query:
+            zero_result_queries.discard(normalized_query)
         if coverage_recorder is not None and page_token is None:
             try:
                 await coverage_recorder.record_search(
@@ -921,6 +924,9 @@ def create_commerce_tools(
             "Search the mock catalog with a short product query plus structured filters, sort and "
             "paging; never places an order. Set group_by_model=true for an initial overview "
             "of distinct models; to browse variants or paginate, search without it. "
+            "Apply the visitor's explicit required specifications using exact catalog attributes "
+            "and values from discovery or previously returned products. Do not recommend "
+            "products that contradict required specifications. "
             "For an unknown brand/product name, possible typo or "
             "reference whose use category is unclear, ask one focused clarification before "
             "searching. For vague, novel or open-ended needs, and whenever a search returns "
@@ -962,7 +968,7 @@ def create_commerce_tools(
                         "minItems": 1,
                         "maxItems": 8,
                     },
-                    "description": "Exact catalog attribute filters from displayed items",
+                    "description": "Exact catalog attribute filters from discovery or displayed items",
                 },
                 "sort": {"type": "string", "enum": list(_SORTS)},
                 "page_size": {

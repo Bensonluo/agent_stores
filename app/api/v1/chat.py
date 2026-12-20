@@ -32,6 +32,7 @@ from app.models.enums.message import MessageStatus
 from app.models.schemas.citation import SourceCitation
 from app.models.schemas.session_key import SessionKey
 from app.services.chat.chat_service import (
+    CONVERSATION_BUSY,
     HEARTBEAT,
     STREAM_ERROR,
     ChatService,
@@ -758,6 +759,8 @@ async def chat_stream(
                         # Explicit failure frame so the client can surface an
                         # error instead of waiting on a dropped connection.
                         yield "data: [STREAM_ERROR]\n\n"
+                    elif chunk == CONVERSATION_BUSY:
+                        yield "data: [CONVERSATION_BUSY]\n\n"
                     else:
                         yield _sse_frame(chunk)
             yield "data: [DONE]\n\n"

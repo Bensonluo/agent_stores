@@ -403,3 +403,21 @@ test('an ambiguous budget scope asks for clarification before adding', () => {
   expect(container.textContent).toContain('请告诉助手预算只包含新增商品，还是包含整个购物车');
   act(() => root.unmount());
 });
+
+test('cart displays variant and subtotal with a checkout action', () => {
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  const cart = { ...raw, stage: 'cart', blocks: [{ type: 'cart', cart: { lines: [
+    { sku_id: 'A', name: '耳机', quantity: 1, subtotal_minor: 21200, attributes: { '颜色': '黑色' } },
+    { sku_id: 'B', name: '耳机', quantity: 1, subtotal_minor: 21200, attributes: { '颜色': '白色' } },
+  ] } }] };
+  const checkout = jest.fn();
+  act(() => root.render(<ShoppingPanel view={parseShoppingView(cart)!} isEn={false} stale={false} busy={false} onChoose={() => {}} onRefresh={() => {}} onCheckout={checkout} />));
+  expect(container.textContent).toContain('耳机 · 黑色');
+  expect(container.textContent).toContain('耳机 · 白色');
+  expect(container.textContent).toContain('小计：¥424.00');
+  const button = Array.from(container.querySelectorAll('button')).find(element => element.textContent === '去结算')!;
+  act(() => button.click());
+  expect(checkout).toHaveBeenCalledTimes(1);
+  act(() => root.unmount());
+});
