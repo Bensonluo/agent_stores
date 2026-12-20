@@ -22,6 +22,10 @@ The bundled `frontend/nginx.conf` serves the static export and proxies
 
 ## Development
 
+For the isolated Docker development stack, both frontend entry points, and
+browser feature-testing steps, see [LOCAL_DEV_SOP.md](../LOCAL_DEV_SOP.md).
+To run only this frontend against an available local API:
+
 ```bash
 cd frontend
 npm install
