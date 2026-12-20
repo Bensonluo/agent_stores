@@ -1,0 +1,27 @@
+# The local build needs source and migrations, never local credentials or backups.
+**
+!app/
+!app/**
+!migrations/
+!migrations/**
+!scripts/
+!scripts/entrypoint.sh
+!scripts/init_db.py
+!scripts/document_import.py
+!scripts/seed_visitor_demo.py
+!alembic.ini
+!pyproject.toml
+!requirements-lock.txt
+!README.md
+!LICENSE
+!Dockerfile.visitor-dev
+!Dockerfile.visitor-dev.dockerignore
+**/__pycache__/
+**/*.pyc
+**/.env*
+**/*.sqlite
+**/*.sqlite3
+**/*.db
+**/backups/
+**/*.pem
+**/*.key

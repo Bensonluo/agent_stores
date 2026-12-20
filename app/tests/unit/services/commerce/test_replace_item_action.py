@@ -56,6 +56,55 @@ async def test_preview_apply_replacement_preserves_other_items_and_rejects_repla
         await engine.dispose()
 
 
+async def test_apply_replacement_rejects_changed_specs_even_when_price_is_unchanged(monkeypatch):
+    talk, _, _, engine = await make_conversation(RecordingPlanner(script=[]))
+    try:
+        purchase = await talk.purchases.start(OWNER)
+        cart = await talk.purchases.update_cart_lines(OWNER, purchase.purchase_id, [
+            CartLineSelection(sku_id="ANC-02", quantity=1), CartLineSelection(sku_id="MAT-03", quantity=1),
+        ], purchase.version)
+        shown = await talk.purchases.search(OWNER, purchase.purchase_id, "键盘", page_size=3)
+        new_item = next(b for b in shown.blocks if isinstance(b, CatalogBlock)).items[0]
+        assert new_item.attributes
+        async with talk.coordinator.sessions() as db:
+            row = Message(session_id=SESSION_ID, role=MessageRole.ASSISTANT, content="候选",
+                          message_metadata={"commerce_ui": shown.model_dump(mode="json")})
+            db.add(row)
+            await db.commit()
+            message_id = row.id
+        action = {"message_id": message_id, "purchase_id": purchase.purchase_id, "version": cart.version,
+                  "old_sku_id": "ANC-02", "new_sku_id": new_item.sku_id, "quantity": 1}
+        preview = await preview_replacement(talk, OWNER, SESSION_ID, cart, action)
+        async with talk.coordinator.sessions() as db:
+            row = Message(session_id=SESSION_ID, role=MessageRole.ASSISTANT, content="预览",
+                          message_metadata={"commerce_ui": preview.model_dump(mode="json")})
+            db.add(row)
+            await db.commit()
+            preview_id = row.id
+
+        get_product = talk.purchases.port.get_product
+
+        async def changed_product(owner, sku_id):
+            product = await get_product(owner, sku_id)
+            if sku_id == new_item.sku_id:
+                attributes = dict(product.attributes)
+                attributes[next(iter(attributes))] = "changed specification"
+                return product.model_copy(update={"attributes": attributes})
+            return product
+
+        monkeypatch.setattr(talk.purchases.port, "get_product", changed_product)
+        with pytest.raises(ConflictError, match="规格已变化"):
+            await apply_replacement(talk, OWNER, SESSION_ID, cart, {
+                "message_id": preview_id, "purchase_id": purchase.purchase_id, "version": cart.version,
+            })
+        unchanged = await talk.purchases.status(OWNER, purchase.purchase_id)
+        assert unchanged.version == cart.version
+        lines = next(b.cart.lines for b in unchanged.blocks if isinstance(b, CartBlock))
+        assert {line.sku_id for line in lines} == {"ANC-02", "MAT-03"}
+    finally:
+        await engine.dispose()
+
+
 async def test_conversation_preview_then_apply_replacement_requires_two_actions():
     from app.services.chat.persistence import ChatMessagePersister
 
@@ -92,7 +141,8 @@ async def test_conversation_preview_then_apply_replacement_requires_two_actions(
         await engine.dispose()
 
 
-async def test_replace_unadded_bundle_preserves_other_lines_and_budget_without_cart_write():
+@pytest.mark.parametrize("english", [False, True])
+async def test_replace_unadded_bundle_preserves_other_lines_and_budget_without_cart_write(english):
     from app.services.chat.persistence import ChatMessagePersister
     from app.services.commerce.bundles import build_bundle_options
 
@@ -108,7 +158,7 @@ async def test_replace_unadded_bundle_preserves_other_lines_and_budget_without_c
         context = {"fields": {}}
         options = build_bundle_options(candidates, [{"label": "组合", "lines": [
             {"sku_id": old.sku_id, "quantity": 1}, {"sku_id": key.sku_id, "quantity": 1}
-        ]}], budget_minor=120000, include_cart_preview=True, budget_scope="added")
+        ], "missing": ["鼠标"]}], budget_minor=120000, include_cart_preview=True, budget_scope="added")
         shown = purchase.model_copy(update={"blocks": [CatalogBlock(items=candidates)], "bundles": options, "bundles_context": context})
         async with talk.coordinator.sessions() as db:
             row = Message(session_id=SESSION_ID, role=MessageRole.ASSISTANT, content="组合",
@@ -118,16 +168,31 @@ async def test_replace_unadded_bundle_preserves_other_lines_and_budget_without_c
             message_id = row.id
         action = {"message_id": message_id, "purchase_id": purchase.purchase_id, "version": purchase.version,
                   "old_sku_id": old.sku_id, "new_sku_id": new.sku_id, "quantity": 1, "bundle_index": 0}
-        result = await preview_bundle_replacement(talk, OWNER, SESSION_ID, purchase, action)
+        # Replacing the monitor/headphone with the already selected keyboard
+        # is permitted, but must not keep the old title or stale missing list.
+        different_category = await preview_bundle_replacement(
+            talk, OWNER, SESSION_ID, purchase, {**action, "new_sku_id": key.sku_id}, english=True,
+        )
+        changed_bundle = different_category.bundles[0]
+        assert changed_bundle.label == "Adjusted combination"
+        assert changed_bundle.missing == []
+        assert [(line.sku_id, line.quantity) for line in changed_bundle.lines] == [(key.sku_id, 2)]
+        assert changed_bundle.total_minor == key.unit_price_minor * 2
+        assert (await talk.purchases.status(OWNER, purchase.purchase_id)).version == purchase.version
+        result = await preview_bundle_replacement(talk, OWNER, SESSION_ID, purchase, action, english=english)
         option = result.bundles[0]
+        assert option.label == ("Adjusted combination" if english else "调整后的方案")
+        assert option.missing == []
         assert {line.sku_id for line in option.lines} == {new.sku_id, key.sku_id}
         assert option.previous_total_minor == old.unit_price_minor + key.unit_price_minor
         assert option.replacement_delta_minor == new.unit_price_minor - old.unit_price_minor
         assert option.cart_preview and option.cart_preview.remaining_minor == 120000 - option.total_minor
         assert (await talk.purchases.status(OWNER, purchase.purchase_id)).version == purchase.version
-        reply = await talk.respond(OWNER, SESSION_ID, SESSION_KEY, "方案换一件",
+        reply = await talk.respond(OWNER, SESSION_ID, SESSION_KEY, "Replace an item" if english else "方案换一件",
                                    shopping_action={"action": "preview_bundle_replacement", **action})
         assert reply.ui and reply.ui.bundles[0].replacement_delta_minor == new.unit_price_minor - old.unit_price_minor
+        assert reply.ui.bundles[0].label == ("Adjusted combination" if english else "调整后的方案")
+        assert ("missing items have not been reassessed" if english else "缺项尚未重新判断") in reply.content
         assert (await talk.purchases.status(OWNER, purchase.purchase_id)).version == purchase.version
         with pytest.raises(ConflictError):
             await preview_bundle_replacement(talk, OWNER, SESSION_ID, purchase, action)

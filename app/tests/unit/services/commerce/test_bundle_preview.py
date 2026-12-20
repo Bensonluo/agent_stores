@@ -410,6 +410,68 @@ async def test_bundle_cannot_be_added_if_price_changed_without_purchase_version_
         await engine.dispose()
 
 
+@pytest.mark.parametrize("legacy_snapshot", [False, True])
+async def test_bundle_specification_changes_and_legacy_snapshots(monkeypatch, legacy_snapshot) -> None:
+    from copy import deepcopy
+
+    from app.core.exceptions import ConflictError
+    from app.models.database.message import Message
+    from app.services.chat.persistence import ChatMessagePersister
+    from app.services.commerce.bundle_action import add_displayed_bundle
+    from app.tests.unit.services.commerce.test_watch_preference_wiring import (
+        OWNER,
+        SESSION_ID,
+        SESSION_KEY,
+        RecordingPlanner,
+        make_conversation,
+    )
+
+    planner = RecordingPlanner(script=[
+        ("search_products", {"query": "耳机"}),
+        ("build_bundles", {"options": [{"label": "组合", "lines": [{"sku_id": "ANC-02", "quantity": 1}]}]}),
+        None,
+    ])
+    conversation, _, _, engine = await make_conversation(planner, price_watches_enabled=False)
+    conversation.persister = ChatMessagePersister(conversation.coordinator.sessions)
+    try:
+        preview = await conversation.respond(OWNER, SESSION_ID, SESSION_KEY, "推荐耳机")
+        assert preview.ui and preview.ui.bundles and preview.receipt
+        if legacy_snapshot:
+            async with conversation.coordinator.sessions() as db, db.begin():
+                row = await db.get(Message, preview.receipt.message_id)
+                assert row and row.message_metadata
+                metadata = deepcopy(row.message_metadata)
+                metadata["commerce_ui"]["bundles"][0]["lines"][0]["attributes"] = {}
+                row.message_metadata = metadata
+        current = await conversation.purchases.active(OWNER)
+        assert current and current.version == preview.ui.version
+        original = conversation.purchases.port.get_product
+
+        async def changed(owner, sku):
+            item = await original(owner, sku)
+            assert item.attributes
+            key = next(iter(item.attributes))
+            return item.model_copy(update={"attributes": {**item.attributes, key: "规格已改变"}})
+
+        monkeypatch.setattr(conversation.purchases.port, "get_product", changed)
+        if legacy_snapshot:
+            result = await add_displayed_bundle(
+                conversation, OWNER, SESSION_ID, current,
+                (0, preview.receipt.message_id, preview.ui.version),
+            )
+            assert result.stage == "cart"
+        else:
+            with pytest.raises(ConflictError, match="规格已变化"):
+                await add_displayed_bundle(
+                    conversation, OWNER, SESSION_ID, current,
+                    (0, preview.receipt.message_id, preview.ui.version),
+                )
+            latest = await conversation.purchases.active(OWNER)
+            assert latest and latest.version == preview.ui.version
+    finally:
+        await engine.dispose()
+
+
 async def test_support_answer_without_a_shopping_snapshot_does_not_invalidate_bundle() -> None:
     from app.services.chat.persistence import ChatMessagePersister
     from app.tests.unit.services.commerce.test_watch_preference_wiring import (

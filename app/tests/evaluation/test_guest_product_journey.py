@@ -35,6 +35,137 @@ from app.tests.evaluation.test_human_conversation import case as case
 
 
 @pytest.mark.parametrize("stream", [False, True])
+async def test_existing_cart_does_not_hide_mixed_or_button_comparison(shop: Any, monkeypatch: Any, stream: bool) -> None:
+    client = shop.browsers.first
+    browser = await _boot(client)
+    async with shop.browsers.case.maker() as db:
+        owner = await db.scalar(select(ChatSession.user_id).where(ChatSession.id == _scope(browser)["session_id"]))
+    cart = await shop.service.start(owner)
+    cart = await shop.service.update_cart_lines(owner, cart.purchase_id, [CartLineSelection(sku_id="KEY-01", quantity=1)], cart.version)
+    # The built-in catalogue has only one headphone model with colour variants.
+    # Give the test provider two distinct models so recommendation deduplication
+    # still runs while the visitor can actually compare two models.
+    async with shop.port.sessions() as db, db.begin():
+        row = await db.get(MockCommerceObject, "stock:ANC-03")
+        assert row is not None
+        row.payload = {**row.payload, "product_id": "second-headphone-model"}
+
+    async def route(*args: Any, **kwargs: Any) -> LLMResponse:
+        return LLMResponse(content=json.dumps({"route": "mixed", "confidence": 0.99,
+            "policy_question": "拆封试听可以退货吗？"}, ensure_ascii=False), model="test")
+
+    async def policy(*args: Any, **kwargs: Any) -> tuple[str, list[dict[str, Any]]]:
+        return "商品需保持完好。", [{"source_type": "faq", "faq_id": "returns", "excerpt": "保持完好"}]
+
+    original = shop.provider.generate_with_tools
+    async def empty_final(messages: Any, tools: Any) -> LLMResponse:
+        result = await original(messages, tools)
+        return result if result.tool_calls else LLMResponse(content="", model="test")
+
+    monkeypatch.setattr(shop.provider, "generate", route)
+    monkeypatch.setattr(shop.provider, "generate_with_tools", empty_final)
+    monkeypatch.setattr(shop.browsers.case.chat, "answer_policy_question", policy)
+    shop.provider.plans.extend([
+        {"tool": "search_products", "arguments": {"query": "耳机"}},
+        {"tool": "compare_products", "arguments": {"sku_ids": ["ANC-02", "ANC-03"], "attribute_keys": ["color", "续航"]}},
+        None,
+    ])
+    message = "换个新需求：我想买一副400元以内的蓝牙耳机，必须是主动降噪，请推荐两款比较。拆封试听可以退货吗？"
+    first = await _chat(client, browser, message, stream=stream)
+    payload, text = _turn_payload(first, stream=stream)
+    view = _ui(payload)
+    assert "商品对比" in text and "ANC-02" in text and "ANC-03" in text
+    assert "color" in text and "续航: 未提供" in text
+    assert "售后政策" in text and "商品需保持完好" in text
+    assert view["version"] == cart.version
+    assert [line["sku_id"] for block in view["blocks"] if block["type"] == "cart" for line in block["cart"]["lines"]] == ["KEY-01"]
+
+    shop.provider.plans.extend([
+        {"tool": "compare_products", "arguments": {"sku_ids": ["ANC-02", "ANC-03"], "attribute_keys": ["color", "续航"]}}, None,
+    ])
+    response = await client.post(
+        "/api/v1/guest/chat" + ("/stream" if stream else ""), headers=_BROWSER,
+        json={**_scope(browser), "message": "比较选中的商品", "include_completion": True,
+              "shopping_action": {"action": "compare_items", "purchase_id": view["purchase_id"],
+                                  "version": view["version"], "message_id": payload["message_id"],
+                                  "sku_ids": ["ANC-02", "ANC-03"]}},
+    )
+    second, text = _turn_payload(response, stream=stream)
+    assert "商品对比" in text and "ANC-02" in text and "ANC-03" in text
+    assert "续航: 未提供" in text and "购物车保持不变" in text
+    assert "处理超时" not in text
+    assert _ui(second)["version"] == cart.version
+
+
+@pytest.mark.parametrize("stream", [False, True])
+async def test_search_with_existing_cart_projects_candidates_when_model_gives_no_prose(shop: Any, monkeypatch: Any, stream: bool) -> None:
+    client = shop.browsers.first
+    browser = await _boot(client)
+    async with shop.browsers.case.maker() as db:
+        owner = await db.scalar(select(ChatSession.user_id).where(ChatSession.id == _scope(browser)["session_id"]))
+    cart = await shop.service.start(owner)
+    cart = await shop.service.update_cart_lines(owner, cart.purchase_id, [CartLineSelection(sku_id="KEY-01", quantity=1)], cart.version)
+    original = shop.provider.generate_with_tools
+    async def empty_final(messages: Any, tools: Any) -> LLMResponse:
+        result = await original(messages, tools)
+        return result if result.tool_calls else LLMResponse(content="", model="test")
+    monkeypatch.setattr(shop.provider, "generate_with_tools", empty_final)
+    shop.provider.plans.extend([{"tool": "search_products", "arguments": {"query": "耳机"}}, None])
+    payload, text = _turn_payload(await _chat(client, browser, "推荐耳机", stream=stream), stream=stream)
+    assert "ANC-02" in text and "购物车保持不变" in text
+    assert "暂时无法生成推荐理由" in text and "继续寻找其他候选" in text
+    assert "模拟购物车已保存" not in text and "处理超时" not in text
+    assert _ui(payload)["version"] == cart.version
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("with_cart", [False, True])
+@pytest.mark.parametrize("english", [False, True])
+async def test_empty_shopping_prose_in_mixed_request_explains_candidates(
+    shop: Any, monkeypatch: Any, stream: bool, with_cart: bool, english: bool,
+) -> None:
+    client = shop.browsers.first
+    browser = await _boot(client)
+    async with shop.browsers.case.maker() as db:
+        owner = await db.scalar(select(ChatSession.user_id).where(ChatSession.id == _scope(browser)["session_id"]))
+    current = await shop.service.start(owner)
+    if with_cart:
+        current = await shop.service.update_cart_lines(owner, current.purchase_id,
+            [CartLineSelection(sku_id="KEY-01", quantity=1)], current.version)
+    await shop.port._seed()
+    async with shop.port.sessions() as db, db.begin():
+        row = await db.get(MockCommerceObject, "stock:ANC-03")
+        assert row is not None
+        row.payload = {**row.payload, "product_id": "second-headphone-model"}
+    question = "Can I return an opened item?" if english else "拆封试听可以退货吗？"
+    message = ("Recommend headphones. Can I return an opened item?" if english
+               else "推荐耳机。拆封试听可以退货吗？")
+    async def route(*args: Any, **kwargs: Any) -> LLMResponse:
+        return LLMResponse(content=json.dumps({"route": "mixed", "confidence": 0.99,
+            "policy_question": question}, ensure_ascii=False), model="test")
+    async def policy(*args: Any, **kwargs: Any) -> tuple[str, list[dict[str, Any]]]:
+        return "Return policy text." if english else "商品需保持完好。", []
+    original = shop.provider.generate_with_tools
+    async def empty_final(messages: Any, tools: Any) -> LLMResponse:
+        result = await original(messages, tools)
+        return result if result.tool_calls else LLMResponse(content="", model="test")
+    monkeypatch.setattr(shop.provider, "generate", route)
+    monkeypatch.setattr(shop.provider, "generate_with_tools", empty_final)
+    monkeypatch.setattr(shop.browsers.case.chat, "answer_policy_question", policy)
+    shop.provider.plans.extend([{"tool": "search_products", "arguments": {"query": "耳机"}}, None])
+    payload, text = _turn_payload(await _chat(client, browser, message, stream=stream), stream=stream)
+    assert ("couldn't generate recommendation reasons" if english else "暂时无法生成推荐理由") in text
+    assert ("select two to compare" if english else "选择两款进行比较") in text
+    assert ("Return policy text." if english else "商品需保持完好") in text
+    assert "ANC-02" in text and "ANC-03" in text
+    assert _ui(payload)["version"] == current.version
+    if with_cart:
+        assert ("Your cart is unchanged" if english else "购物车保持不变") in text
+        lines = [line for block in _ui(payload)["blocks"] if block["type"] == "cart" for line in block["cart"]["lines"]]
+        assert [line["sku_id"] for line in lines] == ["KEY-01"]
+
+
+@pytest.mark.parametrize("stream", [False, True])
 async def test_guest_office_bundle_checkout_and_refund_continuity(shop: Any, monkeypatch: Any, stream: bool) -> None:
     client = shop.browsers.first
     browser = await _boot(client)
@@ -231,7 +362,9 @@ async def test_react_guest_product_journey(shop: Any, monkeypatch: Any, tmp_path
     process = await asyncio.create_subprocess_exec(str(frontend / 'node_modules/.bin/jest'), '--watchman=false', '--runInBand', '--runTestsByPath', 'components/__tests__/product-journey-bridge.test.tsx', cwd=frontend, env=env, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
     requests: list[dict[str, Any]] = []
     try:
-        for index in range(18):
+        # The frontend now verifies the active purchase on mount. This is an
+        # additional read, not one of the 18 journey interactions below.
+        for index in range(19):
             request_path = tmp_path / f'journey-request-{index}.json'
             async with asyncio.timeout(20):
                 while not request_path.exists():
@@ -240,15 +373,26 @@ async def test_react_guest_product_journey(shop: Any, monkeypatch: Any, tmp_path
                         pytest.fail(f'React journey stopped at {index}: {output.decode()}')
                     await asyncio.sleep(0.02)
             request = json.loads(request_path.read_text())
+            if index == 0:
+                assert request['body'] is None and '/commerce/purchases/active?' in request['url']
+                response = await client.get(request['url'], headers=_BROWSER)
+                assert response.status_code == 200, response.text
+                assert _ui(response.json())['purchase_id'] == current.purchase_id
+                assert _ui(response.json())['stage'] == 'cart'
+                response_temp = tmp_path / f'journey-response-{index}.tmp'
+                response_temp.write_text(json.dumps({'stream': False, 'body': response.json()}, ensure_ascii=False))
+                response_temp.replace(tmp_path / f'journey-response-{index}.json')
+                continue
+            step = index - 1
             requests.append(request)
-            if index == 2:
+            if step == 2:
                 monkeypatch.setattr(shop.provider, 'generate', mixed_router)
-            elif index == 3:
+            elif step == 3:
                 monkeypatch.setattr(shop.provider, 'generate', original_router)
-            elif index == 8:
+            elif step == 8:
                 monkeypatch.setattr(shop.provider, 'generate', partial_router)
                 shop.provider.plans.extend([{'tool': 'refund_order', 'arguments': {'purchase_id': current.purchase_id, 'refund_scope': 'partial'}}, None])
-            elif index == 9:
+            elif step == 9:
                 monkeypatch.setattr(shop.provider, 'generate', original_router)
             if request['body'] is None:
                 response = await client.get(request['url'], headers=_BROWSER)
@@ -263,44 +407,46 @@ async def test_react_guest_product_journey(shop: Any, monkeypatch: Any, tmp_path
                 content, receipts, traces = _stream_parse(response.text)
                 assert len(receipts) == 1
                 view = _ui(receipts[0])
-                if index == 0:
+                if step == 0:
                     assert view['shopping_context']['fields']['budget_scope']['value'] == 'added'
                     assert view['bundles'][0]['total_minor'] == 118600
                     assert view['bundles'][0]['cart_preview']['before_minor'] == 21200
                     assert view['bundles'][0]['cart_preview']['after_minor'] == 139800
                     assert view['bundles'][0]['cart_preview']['remaining_minor'] == 11400
-                if index == 1:
+                if step == 1:
                     assert view['bundles'][0]['previous_total_minor'] == 118600
                     assert view['bundles'][0]['replacement_delta_minor'] == 7300
                     assert view['bundles'][0]['cart_preview']['after_minor'] == 147100
                     assert view['bundles'][0]['cart_preview']['scope'] == 'added'
                     assert view['bundles'][0]['cart_preview']['remaining_minor'] == 4100
-                if index == 2:
+                if step == 2:
                     assert ('return shipping' if language == 'en' else '运费') in content
                     assert view['bundles'][0]['total_minor'] == 125900
-                if index == 3:
+                if step == 3:
                     lines = next(b['cart']['lines'] for b in view['blocks'] if b['type'] == 'cart')
                     assert {line['sku_id']: line['quantity'] for line in lines} == {'ANC-02': 1, 'MON-02': 1, 'KEY-01': 1}
-                if index == 4:
+                if step == 4:
                     assert view['approval']['total_minor'] == 147100
-                if index in (5, 6):
-                    assert view['stage'] == ('awaiting_payment' if index == 5 else 'paid')
+                if step in (5, 6):
+                    assert view['stage'] == ('awaiting_payment' if step == 5 else 'paid')
                     assert any(t['stage'] == 'cs.confirm' and t['status'] == 'end' for t in traces)
-                if index == 6:
+                if step == 6:
                     assert await _counts(shop) == {'order': 1, 'payment': 1}
                     result = {'stream': True, 'body': 'data: processing\n\n'}
-                if index in (8, 10, 12, 13, 15):
+                if step in (8, 10, 12, 13, 15):
                     assert view['purchase_id'] == current.purchase_id and view['stage'] == 'paid'
                     assert await _operations(shop, 'refund') == 0
-                if index == 8:
+                if step == 8:
                     assert await shop.conversation.refund_confirmations.load(owner, scope['session_id']) is None
-                if index == 12:
+                if step == 12:
                     assert ('return shipping' if language == 'en' else '运费') in content
-                if index == 16:
+                if step == 16:
                     assert view['stage'] == 'refunded'
-                if index == 17:
+                if step == 17:
                     assert await _operations(shop, 'refund') == 1
-            (tmp_path / f'journey-response-{index}.json').write_text(json.dumps(result, ensure_ascii=False))
+            response_temp = tmp_path / f'journey-response-{index}.tmp'
+            response_temp.write_text(json.dumps(result, ensure_ascii=False))
+            response_temp.replace(tmp_path / f'journey-response-{index}.json')
         output, _ = await asyncio.wait_for(process.communicate(), 20)
         assert process.returncode == 0, output.decode()
     finally:

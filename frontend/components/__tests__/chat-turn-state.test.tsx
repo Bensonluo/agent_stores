@@ -89,6 +89,27 @@ function deferred() {
   return { promise, resolve };
 }
 
+test.each(["zh", "en"] as const)("%s shows and clears the long-wait hint", async (locale) => {
+  const done = deferred();
+  jest.spyOn(ApiClient, "streamChat").mockImplementation(async function* () {
+    await done.promise;
+    yield "Reply";
+  });
+  await mount(locale);
+  jest.useFakeTimers();
+  try {
+    await send("Help me choose headphones");
+    const hint = locale === "zh" ? "仍在处理中，可以继续等待" : "Still working. You can wait";
+    expect(container.textContent).not.toContain(hint);
+    await act(async () => { jest.advanceTimersByTime(12000); });
+    expect(container.textContent).toContain(hint);
+    await act(async () => { done.resolve(); await done.promise; });
+    expect(container.textContent).not.toContain(hint);
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
 function failure(kind: string, status?: number) {
   return Object.assign(new Error("SECRET_RAW_SERVER_ERROR"), { kind, status });
 }

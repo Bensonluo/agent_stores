@@ -278,6 +278,9 @@ Don't want to deploy? **[Try it online →](https://benluo.art/store/)** — no 
 
 ### Option 3: Local development
 
+For the isolated Docker development stack, both frontends, and browser-based
+feature testing, see [LOCAL_DEV_SOP.md](LOCAL_DEV_SOP.md).
+
 ```bash
 python3 -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"

@@ -101,6 +101,7 @@ def test_search_and_get_product(client: TestClient) -> None:
     assert set(item) == {
         "product_id",
         "sku_id",
+        "category_id",
         "name",
         "description",
         "attributes",
@@ -109,6 +110,7 @@ def test_search_and_get_product(client: TestClient) -> None:
         "available_quantity",
         "max_order_quantity",
     }
+    assert item["category_id"] == "monitor"
     fetched = client.get(
         f"/commerce/products/{item['sku_id']}", headers=AUTH_HEADERS, params={"owner_user_id": 1}
     )

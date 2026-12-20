@@ -14,6 +14,7 @@ from app.models.schemas.commerce import (
 from app.services.commerce.bundles import BudgetError, build_bundle_options, shopping_budget
 from app.services.commerce.cart_changes import CartEdit, calculate_cart_changes
 from app.services.commerce.single_item_action import (
+    carry_requirement_conflicts,
     latest_shopping_snapshot,
     validate_displayed_items,
 )
@@ -24,7 +25,7 @@ if TYPE_CHECKING:
 
 async def preview_bundle_replacement(
     conversation: "CommerceConversation", owner: int, session_id: int,
-    current: CommerceView | None, action: dict[str, Any],
+    current: CommerceView | None, action: dict[str, Any], *, english: bool = False,
 ) -> CommerceView:
     """Replace one line in a saved, unadded bundle without mutating the cart."""
     from app.services.commerce.conversation import _same_shopping_needs
@@ -54,13 +55,16 @@ async def preview_bundle_replacement(
     shown = [p for block in previous.blocks if isinstance(block, CatalogBlock) for p in block.items][:5]
     if not set(quantities).issubset({p.sku_id for p in shown}):
         raise ConflictError("方案商品已不在当前候选中，请重新核算。")
-    live = [item if original.sku_id == new_sku else await conversation.purchases.port.get_product(owner, original.sku_id)
-            for original in shown]
+    live = [item if original.sku_id == new_sku else carry_requirement_conflicts(
+        original, await conversation.purchases.port.get_product(owner, original.sku_id), context
+    ) for original in shown]
     cart = next((block.cart for block in current.blocks if isinstance(block, CartBlock)), None)
     scope = bundle.cart_preview.scope if bundle.cart_preview else "unknown"
-    updated = build_bundle_options(live, [{"label": bundle.label, "lines": [
+    # The visitor may replace an item with a different category. The original
+    # title and missing-items assessment no longer describe the revised set.
+    updated = build_bundle_options(live, [{"label": "Adjusted combination" if english else "调整后的方案", "lines": [
         {"sku_id": sku, "quantity": count} for sku, count in quantities.items()
-    ], "missing": bundle.missing}], bundle.budget_minor, cart=cart, include_cart_preview=True, budget_scope=scope)
+    ], "missing": []}], bundle.budget_minor, cart=cart, include_cart_preview=True, budget_scope=scope)
     updated[0] = updated[0].model_copy(update={
         "previous_total_minor": bundle.total_minor,
         "replacement_delta_minor": updated[0].total_minor - bundle.total_minor,
@@ -113,6 +117,8 @@ async def preview_replacement(
             old_sku_id=old_sku, new_sku_id=new_sku, old_name=old_item.name, new_name=new_item.name,
             quantity=quantity, budget_minor=budget if scope == "cart" else None, preview=preview,
         ),
+        "blocks": [CatalogBlock(items=[new_item], total_estimate=1),
+                   *[block for block in current.blocks if not isinstance(block, CatalogBlock)]],
         "bundles_context": context,
     })
 
@@ -137,6 +143,16 @@ async def apply_replacement(
     cart = next((block.cart for block in current.blocks if isinstance(block, CartBlock)), None)
     old_item = await conversation.purchases.port.get_product(owner, proposal.old_sku_id)
     new_item = await conversation.purchases.port.get_product(owner, proposal.new_sku_id)
+    shown_item = next((
+        item for block in previous.blocks if isinstance(block, CatalogBlock)
+        for item in block.items if item.sku_id == proposal.new_sku_id
+    ), None)
+    # Older previews may not contain a catalog snapshot. Where one exists,
+    # retain the customer's confirmation of the displayed specifications.
+    if shown_item and any(
+        new_item.attributes.get(key) != value for key, value in shown_item.attributes.items()
+    ):
+        raise ConflictError("替换商品规格已变化，请重新核算。")
     changes = calculate_cart_changes(
         cart, [CartEdit("replace", proposal.old_sku_id, proposal.quantity, proposal.new_sku_id)],
         {proposal.old_sku_id: old_item, proposal.new_sku_id: new_item},

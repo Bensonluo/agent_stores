@@ -32,9 +32,42 @@ class ItemPolicyEvidence(CommerceModel):
     version_id: str = Field(min_length=1, max_length=512)
 
 
+class RequirementConflict(CommerceModel):
+    attribute: str = Field(min_length=1, max_length=128)
+    expected: str = Field(min_length=1, max_length=128)
+    actual: str = Field(min_length=1, max_length=128)
+    evidence: str = Field(min_length=1, max_length=500)
+    allowed_values: list[str] = Field(min_length=1, max_length=8)
+    scope_sku_id: str | None = Field(default=None, max_length=128)
+    scope_category_id: str | None = Field(default=None, max_length=64)
+    scope_category_name: str | None = Field(default=None, max_length=128)
+    scope_goal_evidence: str | None = Field(default=None, max_length=500)
+
+    @model_serializer(mode="wrap")
+    def serialize_scope(self, handler: Any) -> dict[str, Any]:
+        return {key: value for key, value in handler(self).items() if value is not None}
+
+
+class RequirementCondition(CommerceModel):
+    attribute: str = Field(min_length=1, max_length=128)
+    expected: str = Field(min_length=1, max_length=128)
+    evidence: str = Field(min_length=1, max_length=500)
+    allowed_values: list[str] = Field(min_length=1, max_length=8)
+    scope_sku_id: str | None = Field(default=None, max_length=128)
+    scope_category_id: str | None = Field(default=None, max_length=64)
+    scope_category_name: str | None = Field(default=None, max_length=128)
+    scope_goal_evidence: str | None = Field(default=None, max_length=500)
+
+    @model_serializer(mode="wrap")
+    def serialize_scope(self, handler: Any) -> dict[str, Any]:
+        return {key: value for key, value in handler(self).items() if value is not None}
+
+
 class CatalogItem(CommerceModel):
     product_id: str
     sku_id: str
+    # Provider-owned category identity, absent for older or other providers.
+    category_id: str | None = Field(default=None, min_length=1, max_length=64)
     name: str
     description: str
     attributes: dict[str, str]
@@ -46,14 +79,22 @@ class CatalogItem(CommerceModel):
     # extensions appear only when the provider has an actual fact to expose.
     catalog_origin: Literal["generated_category"] | None = None
     policy_evidence: list[ItemPolicyEvidence] = Field(default_factory=list, max_length=8)
+    requirement_conflicts: list[RequirementConflict] = Field(default_factory=list, max_length=8)
+    requirement_conditions: list[RequirementCondition] = Field(default_factory=list, max_length=8)
 
     @model_serializer(mode="wrap")
     def serialize_with_optional_facts(self, handler: Any) -> dict[str, Any]:
         data = handler(self)
+        if self.category_id is None:
+            data.pop("category_id", None)
         if self.catalog_origin is None:
             data.pop("catalog_origin", None)
         if not self.policy_evidence:
             data.pop("policy_evidence", None)
+        if not self.requirement_conflicts:
+            data.pop("requirement_conflicts", None)
+        if not self.requirement_conditions:
+            data.pop("requirement_conditions", None)
         return data
 
 

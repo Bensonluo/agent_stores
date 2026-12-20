@@ -52,6 +52,17 @@ def test_variants_share_product_but_differ_in_sku(catalog: VirtualCatalog) -> No
     assert base.sku_id != neighbour.sku_id
     assert base.attributes["颜色"] != neighbour.attributes["颜色"]
     assert base.unit_price_minor == neighbour.unit_price_minor
+    assert base.category_id == neighbour.category_id == "monitor"
+
+
+def test_catalog_item_without_category_is_backward_compatible() -> None:
+    from app.models.schemas.commerce import CatalogItem
+
+    original = VirtualCatalog().materialize(0).model_dump()
+    del original["category_id"]
+    item = CatalogItem.model_validate(original)
+    assert item.category_id is None
+    assert "category_id" not in item.model_dump()
 
 
 def test_search_orders_the_unfiltered_stream_by_index(catalog: VirtualCatalog) -> None:

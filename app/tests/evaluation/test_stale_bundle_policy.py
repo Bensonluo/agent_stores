@@ -22,6 +22,59 @@ from app.tests.evaluation.test_human_conversation import case as case
 
 
 @pytest.mark.parametrize('stream', [False, True])
+@pytest.mark.parametrize('case_kind', ['empty', 'answered', 'mixed'])
+async def test_unanswered_shopping_turn_does_not_reuse_previous_bundle(shop: Any, monkeypatch: Any, stream: bool, case_kind: str) -> None:
+    client = shop.browsers.first
+    browser = await _boot(client)
+    shop.provider.plans.extend([
+        {'tool': 'search_products', 'arguments': {'query': '耳机'}},
+        {'tool': 'build_bundles', 'arguments': {'options': [
+            {'label': '旧方案', 'lines': [{'sku_id': 'ANC-02', 'quantity': 1}]},
+        ]}}, None,
+    ])
+    initial, _ = _turn_payload(await _chat(client, browser, '推荐一副耳机', stream=stream), stream=stream)
+    assert not _ui(initial)['bundles_stale']
+
+    original_planner = shop.provider.generate_with_tools
+    async def planner(*args: Any, **kwargs: Any) -> LLMResponse:
+        return LLMResponse(content='可以继续讨论方案。' if case_kind == 'answered' else '', model='test')
+    monkeypatch.setattr(shop.provider, 'generate_with_tools', planner)
+    if case_kind == 'mixed':
+        async def router(*args: Any, **kwargs: Any) -> LLMResponse:
+            return LLMResponse(content=json.dumps({'route': 'mixed', 'confidence': 0.99,
+                'policy_question': '退货政策是什么？'}, ensure_ascii=False), model='test')
+        async def policy(*args: Any, **kwargs: Any) -> tuple[str, list[dict[str, Any]]]:
+            return '商品完好时可退。', []
+        monkeypatch.setattr(shop.provider, 'generate', router)
+        monkeypatch.setattr(shop.browsers.case.chat, 'answer_policy_question', policy)
+    text = ('继续选耳机。退货政策是什么？' if case_kind == 'mixed' else
+            '请恢复一个显示器和键盘的方案，保留购物车里的耳机。')
+    latest, reply = _turn_payload(await _chat(client, browser, text, stream=stream), stream=stream)
+    view = _ui(latest)
+    assert view['bundles_stale'] is (case_kind == 'empty')
+    if case_kind == 'empty':
+        assert '本次选购请求未完成' in reply and '购物车未变化' in reply
+        blocked = await client.post('/api/v1/guest/chat' + ('/stream' if stream else ''), headers=_BROWSER,
+            json={**_scope(browser), 'message': '加入所选方案', 'include_completion': True,
+                  'shopping_action': {'action': 'add_bundle', 'purchase_id': view['purchase_id'],
+                    'version': view['version'], 'message_id': initial['message_id'], 'bundle_index': 0}})
+        _, blocked_text = _turn_payload(blocked, stream=stream)
+        assert '变化' in blocked_text
+        assert await _operations(shop, 'update_cart') == 0
+        monkeypatch.setattr(shop.provider, 'generate_with_tools', original_planner)
+        shop.provider.plans.extend([
+            {'tool': 'search_products', 'arguments': {'query': '耳机'}},
+            {'tool': 'build_bundles', 'arguments': {'options': [
+                {'label': '重新生成', 'lines': [{'sku_id': 'ANC-02', 'quantity': 1}]},
+            ]}}, None,
+        ])
+        refreshed, _ = _turn_payload(await _chat(client, browser, '重新生成耳机方案', stream=stream), stream=stream)
+        assert _ui(refreshed)['bundles_stale'] is False
+    elif case_kind == 'mixed':
+        assert '商品完好时可退' in reply
+
+
+@pytest.mark.parametrize('stream', [False, True])
 @pytest.mark.parametrize('typed', [False, True])
 async def test_price_change_requires_explicit_bundle_refresh_after_policy_questions(shop: Any, monkeypatch: Any, stream: bool, typed: bool) -> None:
     client = shop.browsers.first

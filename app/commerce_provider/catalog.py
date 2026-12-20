@@ -2591,6 +2591,7 @@ class VirtualCatalog:
         return CatalogItem(
             product_id=self.product_id(pair_index, model_index),
             sku_id=self.sku_id(n),
+            category_id=self._category_of_pair(pair_index).category_id,
             name=name,
             description=description,
             attributes=attributes,

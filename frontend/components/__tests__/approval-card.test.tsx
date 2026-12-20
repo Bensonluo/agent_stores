@@ -439,6 +439,35 @@ test('expired quote recovery requests a new quote for the checked purchase and v
   });
 });
 
+test.each(['same purchase', 'other purchase', 'other action'])('a newer card hides only its superseded unanchored recovery card: %s', async scenario => {
+  const purchaseId = '33333333-3333-4333-8333-333333333333';
+  const old = orderApproval({ purchase_id: purchaseId, expires_at: '2020-01-01T00:00:00Z' });
+  const fresh = (scenario === 'other action' ? payApproval : orderApproval)({
+    purchase_id: scenario === 'other purchase' ? '44444444-4444-4444-8444-444444444444' : purchaseId,
+    purchase_version: 5, generation: 2, quote_hash: 'b'.repeat(64),
+  });
+  historyRows = [];
+  let turn = 0;
+  override = url => {
+    if (url.pathname.endsWith('/chat/stream')) {
+      turn += 1;
+      return streamReply(101 + turn, '报价。', turn === 1 ? old : fresh,
+        { ...commerceUi(turn === 1 ? old : fresh), version: turn === 1 ? 4 : 5 });
+    }
+    if (url.pathname.endsWith('/commerce/purchases/' + purchaseId))
+      return json({ ...scope, ui: commerceUi(old) });
+    return undefined;
+  };
+  await mount();
+  await send('结算');
+  await act(async () => container.querySelector<HTMLButtonElement>('[data-approval-check]')!.click());
+  await send('重新结算');
+  const cards = [...container.querySelectorAll<HTMLElement>('[data-approval-card]')];
+  expect(cards).toHaveLength(scenario === 'same purchase' ? 1 : 2);
+  const latest = cards.find(entry => entry.getAttribute('data-approval-card')?.includes(fresh.quote_hash));
+  expect(latest?.getAttribute('data-approval-status')).toBe('active');
+});
+
 test('a missing confirmation response can check the same purchase without replaying the write', async () => {
   historyRows = [];
   const purchaseId = '33333333-3333-4333-8333-333333333333';
@@ -498,6 +527,111 @@ test('a new purchase freezes the old active confirmation', async () => {
   expect(confirmButton().disabled).toBe(true);
 });
 
+test.each(['paid', 'expired', 'failed'])('after reload, an unpaid order can resolve as %s without losing a newer cart', async stage => {
+  const orderId = '33333333-3333-4333-8333-333333333333';
+  const cartId = '44444444-4444-4444-8444-444444444444';
+  const payment = payApproval({ purchase_id: orderId });
+  historyRows = [
+    { role: 'assistant', content: '旧订单未付款', message_id: 51, status: 'completed', ui: commerceUi(payment) },
+    { role: 'assistant', content: '新购物车', message_id: 52, status: 'completed', ui: { ...commerceUi(null), purchase_id: cartId, stage: 'cart' } },
+  ];
+  override = url => url.pathname.endsWith('/commerce/purchases/' + orderId)
+    ? json({ ...scope, ui: commerceUi(payment) })
+    : url.pathname.endsWith('/chat/stream')
+      ? streamReply(103, '旧订单状态已更新。', null, { ...commerceUi(null), purchase_id: orderId, version: 5, stage })
+      : undefined;
+  await mount();
+  const oldReceipt = container.querySelector<HTMLElement>(`[data-purchase-receipt="${orderId}"]`);
+  expect(oldReceipt?.textContent).toContain('查看这笔订单');
+  await act(async () => oldReceipt!.querySelector<HTMLButtonElement>('button')!.click());
+  expect(calls('/api/v1/guest/commerce/purchases/' + orderId)).toHaveLength(1);
+  expect(calls('/api/v1/guest/commerce/purchases/' + cartId)).toHaveLength(0);
+  expect(container.querySelector<HTMLElement>('[data-approval-card]')?.getAttribute('data-approval-card')).toContain(orderId);
+  expect(container.querySelector<HTMLElement>('[data-approval-card]')?.getAttribute('data-approval-status')).toBe('active');
+  expect(calls('/api/v1/guest/chat/stream')).toHaveLength(0);
+  await act(async () => container.querySelector<HTMLButtonElement>('[data-approval-confirm]')!.click());
+  const sent = calls('/api/v1/guest/chat/stream');
+  expect(JSON.parse(String(sent[0][1]!.body)).approval_action.purchase_id).toBe(orderId);
+  expect(container.querySelector<HTMLElement>('[data-approval-card]')?.getAttribute('data-approval-status')).toBe(stage === 'paid' ? 'done' : 'unavailable');
+  expect(container.querySelector(`[data-purchase-receipt="${cartId}"]`)?.textContent).toContain('查询购买状态');
+});
+
+test('checking and paying a historical order keeps the current quote confirmable', async () => {
+  const oldId = '33333333-3333-4333-8333-333333333333';
+  const newId = '44444444-4444-4444-8444-444444444444';
+  const oldPay = payApproval({ purchase_id: oldId });
+  const newQuote = orderApproval({ purchase_id: newId });
+  historyRows = [{ role: 'assistant', content: '历史未付款', message_id: 51, status: 'completed', ui: commerceUi(oldPay) }];
+  let turns = 0;
+  override = url => {
+    if (url.pathname.endsWith('/commerce/purchases/' + oldId)) return json({ ...scope, ui: commerceUi(oldPay) });
+    if (url.pathname.endsWith('/chat/stream')) return ++turns === 1
+      ? streamReply(102, '新报价', newQuote)
+      : streamReply(103, '旧单已付款', null, { ...commerceUi(null), purchase_id: oldId, stage: 'paid', version: 5 });
+    return undefined;
+  };
+  await mount(); await send('新的报价');
+  await act(async () => container.querySelector<HTMLButtonElement>(`[data-purchase-receipt="${oldId}"] button`)!.click());
+  const cardFor = (id: string) => [...container.querySelectorAll<HTMLElement>('[data-approval-card]')].find(card => card.getAttribute('data-approval-card')?.startsWith(id));
+  expect(cardFor(newId)?.getAttribute('data-approval-status')).toBe('active');
+  expect(cardFor(oldId)?.getAttribute('data-approval-status')).toBe('active');
+  await act(async () => cardFor(oldId)!.querySelector<HTMLButtonElement>('[data-approval-confirm]')!.click());
+  expect(JSON.parse(String(calls('/api/v1/guest/chat/stream')[1][1]!.body)).approval_action.purchase_id).toBe(oldId);
+  expect(cardFor(newId)?.getAttribute('data-approval-status')).toBe('active');
+  expect(cardFor(oldId)?.getAttribute('data-approval-status')).toBe('done');
+});
+
+test('reload chooses the server active cart rather than a later historical order reply', async () => {
+  const oldId = '33333333-3333-4333-8333-333333333333';
+  const newId = '44444444-4444-4444-8444-444444444444';
+  historyRows = [
+    { role: 'assistant', content: '新购物车', message_id: 51, status: 'completed', ui: { ...commerceUi(null), purchase_id: newId, stage: 'cart' } },
+    { role: 'assistant', content: '旧单已付款', message_id: 52, status: 'completed', ui: { ...commerceUi(null), purchase_id: oldId, stage: 'paid' } },
+  ];
+  override = url => url.pathname.endsWith('/commerce/purchases/active')
+    ? json({ ...scope, ui: { ...commerceUi(null), purchase_id: newId, stage: 'cart' } }) : undefined;
+  await mount();
+  expect(container.querySelector(`[data-purchase-receipt="${newId}"]`)?.textContent).toContain('查询购买状态');
+  expect(container.querySelector(`[data-purchase-receipt="${oldId}"]`)?.textContent).toContain('查看这笔订单');
+});
+
+test('an active purchase missing from history still has a status recovery entry', async () => {
+  const activeId = '44444444-4444-4444-8444-444444444444';
+  historyRows = [];
+  override = url => url.pathname.endsWith('/commerce/purchases/active')
+    ? json({ ...scope, ui: { ...commerceUi(null), purchase_id: activeId, stage: 'cart' } })
+    : url.pathname.endsWith('/commerce/purchases/' + activeId)
+      ? json({ ...scope, ui: { ...commerceUi(null), purchase_id: activeId, stage: 'cart' } }) : undefined;
+  await mount();
+  const recovery = container.querySelector<HTMLButtonElement>('[data-purchase-recovery-check]');
+  expect(recovery?.textContent).toBe('查询购买状态');
+  await act(async () => recovery!.click());
+  expect(calls('/api/v1/guest/commerce/purchases/' + activeId)).toHaveLength(1);
+});
+
+test('no active purchase retains read-only access to historical unpaid orders', async () => {
+  const oldId = '33333333-3333-4333-8333-333333333333';
+  const payment = payApproval({ purchase_id: oldId });
+  historyRows = [{ role: 'assistant', content: '旧订单', message_id: 51, status: 'completed', ui: commerceUi(payment) }];
+  override = url => url.pathname.endsWith('/commerce/purchases/active') ? json({ ...scope, ui: null }) : undefined;
+  await mount();
+  expect(container.querySelector(`[data-purchase-receipt="${oldId}"]`)?.textContent).toContain('查看这笔订单');
+});
+
+test('when active lookup fails, a historical order does not replace the unverified cart', async () => {
+  const oldId = '33333333-3333-4333-8333-333333333333';
+  const cartId = '44444444-4444-4444-8444-444444444444';
+  historyRows = [
+    { role: 'assistant', content: '历史购物车', message_id: 51, status: 'completed', ui: { ...commerceUi(null), purchase_id: cartId, stage: 'cart' } },
+    { role: 'assistant', content: '历史订单', message_id: 52, status: 'completed', ui: { ...commerceUi(null), purchase_id: oldId, stage: 'paid' } },
+  ];
+  override = url => url.pathname.endsWith('/commerce/purchases/active') ? json({}, 503) : undefined;
+  await mount();
+  expect(container.querySelector(`[data-purchase-receipt="${cartId}"]`)?.textContent).toContain('购物车状态可能已变化');
+  expect(container.querySelector(`[data-purchase-receipt="${oldId}"]`)?.textContent).toContain('查看这笔订单');
+  expect(container.querySelector('[data-approval-card]')).toBeNull();
+});
+
 test('a policy-blocked quote explains the next step without offering a futile requote', async () => {
   const purchaseId = '33333333-3333-4333-8333-333333333333';
   const approval = orderApproval({ purchase_id: purchaseId });
@@ -526,4 +660,24 @@ test('a quote receipt without a matching approval freezes the preceding active c
   await mount(); await send('结算'); await send('还必须拆封可退');
   expect(card()?.getAttribute('data-approval-status')).toBe('unavailable');
   expect(confirmButton().disabled).toBe(true);
+});
+
+test('a completed answer with an older purchase snapshot keeps the newer state without reporting an interrupted reply', async () => {
+  historyRows = [];
+  const purchaseId = '33333333-3333-4333-8333-333333333333';
+  const fresh = orderApproval({ purchase_id: purchaseId, purchase_version: 5, generation: 2, quote_hash: 'b'.repeat(64) });
+  const old = orderApproval({ purchase_id: purchaseId });
+  let step = 0;
+  override = url => url.pathname.endsWith('/chat/stream')
+    ? (++step === 1
+      ? streamReply(102, '最新报价。', fresh, { ...commerceUi(fresh), version: 5 })
+      : streamReply(103, '查询已完成。', old, { ...commerceUi(old), version: 4 }))
+    : undefined;
+  await mount(); await send('结算'); await send('解释一下');
+  expect(container.textContent).toContain('查询已完成。');
+  expect(container.textContent).not.toContain('服务端未确认保存结果');
+  expect([...container.querySelectorAll('[role="status"]')].filter(node => node.textContent === '回复接收完成')).toHaveLength(2);
+  expect(container.querySelector('[data-approval-card]')?.getAttribute('data-approval-status')).toBe('active');
+  expect(container.querySelectorAll('[data-approval-card]')).toHaveLength(1);
+  expect(container.querySelector('[data-approval-card]')?.getAttribute('data-approval-card')).toContain(fresh.quote_hash);
 });

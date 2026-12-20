@@ -1,5 +1,6 @@
 """Validate an explicitly selected product against the last displayed snapshot."""
 
+import re
 from contextlib import suppress
 from typing import TYPE_CHECKING, Any
 
@@ -8,11 +9,61 @@ from sqlalchemy import select
 from app.core.exceptions import ConflictError, ValidationError
 from app.models.database.message import Message
 from app.models.enums.message import MessageRole
-from app.models.schemas.commerce import CartBlock, CatalogBlock, CatalogItem, CommerceView
+from app.models.schemas.commerce import (
+    CartBlock,
+    CatalogBlock,
+    CatalogItem,
+    CommerceView,
+    RequirementConflict,
+)
 from app.services.commerce.bundles import build_bundle_options, shopping_budget
 
 if TYPE_CHECKING:
     from app.services.commerce.conversation import CommerceConversation
+
+
+def carry_requirement_conflicts(previous: CatalogItem, live: CatalogItem, context: Any) -> CatalogItem:
+    """Retain a warning only while its evidence and live catalog fact still hold."""
+    fields = context.get("fields", {}) if isinstance(context, dict) else {}
+    requirement = fields.get("must_have", {}) if isinstance(fields, dict) else {}
+    evidence = requirement.get("evidence") if isinstance(requirement, dict) and requirement.get("source") == "explicit" else None
+    affirmative = isinstance(evidence, str) and not re.search(
+        r"不|没|无(?!线)|非|免|或|还是|\b(?:no|not|without|don't|dont|or|either)\b", evidence, re.IGNORECASE
+    )
+    goal = fields.get("goal") if isinstance(fields, dict) else None
+    goal_evidence = goal.get("evidence", "") if isinstance(goal, dict) and goal.get("source") == "explicit" else ""
+
+    def scope_still_proven(check: Any) -> bool:
+        if check.scope_sku_id != live.sku_id or check.scope_goal_evidence is None:
+            return False
+        if check.scope_category_id is not None and check.scope_category_id != live.category_id:
+            return False
+        if goal_evidence == check.scope_goal_evidence:
+            return True
+        if not isinstance(goal_evidence, str) or not check.scope_category_name:
+            return False
+        # A changed wording retains a binding only when the new explicit goal
+        # independently identifies that same category as its entire target.
+        name = re.escape(check.scope_category_name)
+        pattern = (r"\s*(?:(?:请)?(?:推荐|选购|买|购买|查找|比较|想买|想要|要|寻找)\s*"
+                   r"(?:(?:一副|一个|一台|一把|一件|一些|两款)\s*)?)?" + name + r"\s*")
+        return re.fullmatch(pattern, goal_evidence, re.IGNORECASE) is not None
+    # A condition is saved even for a previously matching or missing value,
+    # so changes in either direction can be evaluated against the same evidence.
+    conditions = [condition for condition in previous.requirement_conditions
+                  if affirmative and condition.evidence in evidence and scope_still_proven(condition)]
+    checks = conditions or [conflict for conflict in previous.requirement_conflicts
+                            if affirmative and conflict.evidence in evidence and scope_still_proven(conflict)]
+    conflicts = [RequirementConflict(attribute=check.attribute, expected=check.expected,
+                                    actual=live.attributes[check.attribute], evidence=check.evidence,
+                                    allowed_values=check.allowed_values, scope_sku_id=check.scope_sku_id,
+                                    scope_category_id=check.scope_category_id, scope_category_name=check.scope_category_name,
+                                    scope_goal_evidence=check.scope_goal_evidence)
+                 for check in checks if isinstance(live.attributes.get(check.attribute), str)
+                 and 0 < len(live.attributes[check.attribute]) <= 128
+                 and live.attributes[check.attribute].strip().casefold() not in
+                 {value.strip().casefold() for value in check.allowed_values}]
+    return live.model_copy(update={"requirement_conflicts": conflicts, "requirement_conditions": conditions})
 
 
 async def latest_shopping_snapshot(conversation: "CommerceConversation", session_id: int) -> tuple[int | None, CommerceView | None]:
@@ -33,8 +84,10 @@ async def latest_shopping_snapshot(conversation: "CommerceConversation", session
 async def validate_displayed_items(
     conversation: "CommerceConversation", owner: int, session_id: int,
     current: CommerceView | None, action: dict[str, Any], skus: list[str],
+    *, allow_unpaid: bool = False,
 ) -> list[CatalogItem]:
-    if current is None or current.stage not in {"shopping", "cart", "quoted"}:
+    if current is None or (current.stage not in {"shopping", "cart", "quoted"}
+                           and not (allow_unpaid and current.stage == "awaiting_payment")):
         raise ConflictError("当前购买状态已变化，请重新选购。")
     previous_id, previous = await latest_shopping_snapshot(conversation, session_id)
     if (
@@ -46,7 +99,7 @@ async def validate_displayed_items(
     ):
         raise ConflictError("商品或购物车已变化，请重新查看。")
     shown = {
-        item.sku_id for block in previous.blocks if isinstance(block, CatalogBlock)
+        item.sku_id: item for block in previous.blocks if isinstance(block, CatalogBlock)
         for item in block.items
     }
     if not skus or len(skus) > 3 or len(set(skus)) != len(skus) or any(sku not in shown for sku in skus):
@@ -54,7 +107,10 @@ async def validate_displayed_items(
     items = [await conversation.purchases.port.get_product(owner, sku) for sku in skus]
     if any(item.sku_id != sku for item, sku in zip(items, skus, strict=True)):
         raise ValidationError("商品资料不可用，请重新查看。")
-    return items
+    if any(item.attributes != shown[item.sku_id].attributes for item in items):
+        raise ConflictError("商品规格已变化，请重新搜索并核对。")
+    context = await conversation._shopping_context(owner, session_id)
+    return [carry_requirement_conflicts(shown[item.sku_id], item, context) for item in items]
 
 
 async def preview_single_item(
@@ -65,8 +121,10 @@ async def preview_single_item(
     sku, quantity = action.get("sku_id"), action.get("quantity")
     if not isinstance(sku, str) or type(quantity) is not int or not 1 <= quantity <= 50:
         raise ValidationError("请选择商品和正整数数量。")
-    item = (await validate_displayed_items(conversation, owner, session_id, current, action, [sku]))[0]
+    item = (await validate_displayed_items(conversation, owner, session_id, current, action, [sku], allow_unpaid=True))[0]
     assert current is not None
+    if current.stage == "awaiting_payment":
+        current = await conversation.purchases.start_after_unpaid(owner, current.purchase_id, current.version)
     cart = next((block.cart for block in current.blocks if isinstance(block, CartBlock)), None)
     context = await conversation._shopping_context(owner, session_id)
     budget, scope = shopping_budget(context)

@@ -23,7 +23,7 @@ export function ShoppingPanel({ view, isEn, stale, canRefresh = true, policyStal
   citations?: SourceCitation[];
   onCheckout?: () => void;
   onChoose: (bundle: ShoppingBundle, index: number) => void;
-  onRefresh: (reason?: 'availability') => void;
+  onRefresh: (reason?: 'availability' | 'catalog', sku?: string) => void;
   onPreview?: (sku: string, quantity: number) => void;
   onCompare?: (skus: string[]) => void;
   onPreviewReplacement?: (oldSku: string, newSku: string, quantity: number) => void;
@@ -31,11 +31,14 @@ export function ShoppingPanel({ view, isEn, stale, canRefresh = true, policyStal
   onPreviewBundleReplacement?: (index: number, oldSku: string, newSku: string) => void;
 }) {
   const [quantities, setQuantities] = useState<Record<string, number>>({});
+  const [acknowledged, setAcknowledged] = useState<Record<string, string>>({});
   const [selected, setSelected] = useState<string[]>([]);
   const [oldSkus, setOldSkus] = useState<Record<string, string>>({});
   const [bundleOld, setBundleOld] = useState<Record<number, string>>({});
   const [bundleNew, setBundleNew] = useState<Record<number, string>>({});
-  const selectedVisible = selected.filter(sku => view.items.some(item => item.sku_id === sku));
+  const selectedVisible = selected.filter(sku => view.items.some(item => item.sku_id === sku && !item.snapshot_inconsistent));
+  const conflictSignature = (sku: string) => JSON.stringify([view.items.find(item => item.sku_id === sku)?.requirement_conflicts ?? [], view.context?.fields.must_have]);
+  const needsSkuReview = (sku: string) => Boolean(view.items.find(item => item.sku_id === sku)?.snapshot_inconsistent) || (Boolean(view.items.find(item => item.sku_id === sku)?.requirement_conflicts?.length) && acknowledged[sku] !== conflictSignature(sku));
   const controlsDisabled = busy || stale || !view.purchase_id || view.version === null;
   const isOverBudget = (preview?: { remaining_minor: number | null } | null) =>
     preview?.remaining_minor != null && preview.remaining_minor < 0;
@@ -59,6 +62,8 @@ export function ShoppingPanel({ view, isEn, stale, canRefresh = true, policyStal
     const variant = productVariant(attributes, sku);
     return `${name} · ${variant === sku ? productVariant(item?.attributes, sku) : variant}`;
   };
+  const replacement = view.replacement_preview;
+  const replacedLine = replacement && view.cart_lines.find(line => line.sku_id === replacement.old_sku_id);
   if (!fields.length && !view.items.length && !view.bundles.length && !view.replacement_preview && !view.cart_lines.length) return null;
   return (
     <section aria-label={isEn ? 'Shopping overview' : '选购概览'} data-shopping-panel className="w-full space-y-3 rounded-lg border border-border bg-background p-3 text-sm">
@@ -82,38 +87,58 @@ export function ShoppingPanel({ view, isEn, stale, canRefresh = true, policyStal
       {view.items.length > 0 && <div>
         <h3 className="font-medium">{isEn ? 'Compare candidates' : '对比候选商品'}</h3>
         <p className="mt-1 text-xs text-muted-foreground">{stale ? (isEn ? 'Previous snapshot; ask for current price and availability.' : '历史快照；请先确认最新价格和库存。') : (isEn ? 'Product facts from the simulated catalog.' : '商品信息来自模拟目录。')}</p>
+        <p className="mt-1 text-xs text-muted-foreground">{isEn ? 'You can also ask about other models, colors, or specifications.' : '也可以继续询问其他型号、颜色或规格。'}</p>
+        {view.context?.fields.must_have && <p className="mt-1 text-xs font-medium" role="note">{isEn ? 'Not every requirement has been verified. Check each item against: ' : '尚未逐项核实所有必要条件，请核对商品是否符合：'}{view.context.fields.must_have.value}</p>}
         <div className="mt-2 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-          {view.items.map((item, index) => <article key={item.sku_id} className="min-w-0 rounded-md border border-border p-2" data-shopping-item={item.sku_id}>
+          {view.items.map((item, index) => {
+            const conflicts = item.requirement_conflicts ?? [];
+            const signature = conflictSignature(item.sku_id);
+            const needsReview = needsSkuReview(item.sku_id);
+            return <article key={item.sku_id} className={`min-w-0 rounded-md border p-2 ${conflicts.length ? 'border-amber-500 bg-amber-50 dark:bg-amber-950/30' : 'border-border'}`} data-shopping-item={item.sku_id}>
             <p className="break-words font-medium">{index + 1}. {item.name}</p>
+            {item.snapshot_inconsistent && <div role="note" className="mt-2 rounded border border-amber-600 p-2 text-xs">
+              <p>{isEn ? 'This item has conflicting catalog details. Search again before comparing or choosing it.' : '这件商品的信息不一致，请重新查询后再比较或选择。'}</p>
+              <button type="button" disabled={busy} onClick={() => onRefresh('catalog', item.sku_id)} className="mt-1 underline disabled:opacity-50">{isEn ? 'Search again' : '重新查询商品'}</button>
+            </div>}
+            {!item.snapshot_inconsistent && conflicts.length > 0 && <div role="note" className="mt-2 rounded border border-amber-600 p-2 text-xs">
+              <p className="font-semibold">{isEn ? 'May conflict with your stated requirements — please check' : '可能不符合你提出的必要条件，请核对'}</p>
+              {conflicts.map(conflict => <p key={conflict.attribute}>{conflict.attribute}: {isEn ? 'requested' : '你要求'} {conflict.expected} · {isEn ? 'listed' : '商品标注'} {conflict.actual}</p>)}
+              <label className="mt-2 flex items-start gap-1"><input type="checkbox" checked={!needsReview} disabled={controlsDisabled}
+                onChange={event => setAcknowledged(previous => ({ ...previous, [item.sku_id]: event.target.checked ? signature : '' }))} />
+                {isEn ? 'I have checked this difference and want to continue' : '我已核对差异，仍要继续查看这款'}</label>
+            </div>}
             {item.catalog_origin === 'generated_category' && <p className="text-xs text-muted-foreground">{isEn ? 'Category generated for this demo' : '演示中按需生成的类目'}</p>}
             {onCompare && <label className="mt-1 flex items-center gap-1 text-xs">
               <input type="checkbox" checked={selectedVisible.includes(item.sku_id)}
-                disabled={controlsDisabled || (!selectedVisible.includes(item.sku_id) && selectedVisible.length >= 3)}
+                aria-label={`${isEn ? 'Select for comparison' : '选择比较'} ${item.name} ${item.sku_id}`}
+                disabled={controlsDisabled || item.snapshot_inconsistent || (!selectedVisible.includes(item.sku_id) && selectedVisible.length >= 3)}
                 onChange={event => setSelected(previous => event.target.checked ?
                   [...previous.filter(sku => view.items.some(row => row.sku_id === sku)), item.sku_id].slice(0, 3) :
                   previous.filter(sku => sku !== item.sku_id))} />
               {isEn ? 'Select for comparison' : '选择比较'}
             </label>}
             <p className="mt-1 text-xs text-muted-foreground">{item.sku_id}</p>
-            <p className="mt-1 font-medium">{price(item.unit_price_minor)}</p>
-            {view.comparison.find(entry => entry.sku_id === item.sku_id) && <div className="mt-1 text-xs">
+            {!item.snapshot_inconsistent && <p className="mt-1 font-medium">{price(item.unit_price_minor)}</p>}
+            {!item.snapshot_inconsistent && view.context?.budget_minor !== undefined && item.unit_price_minor > view.context.budget_minor &&
+              <p role="note" className="mt-1 text-xs font-medium text-amber-700 dark:text-amber-300">{isEn ? 'Above your stated budget; adjust the budget before adding this item.' : '超出当前预算，需调整预算后才能加入方案。'}</p>}
+            {!item.snapshot_inconsistent && view.comparison.find(entry => entry.sku_id === item.sku_id) && <div className="mt-1 text-xs">
               <p className="font-medium">{isEn ? 'Details for your comparison' : '与你的需求相关'}</p>
               {view.comparison.find(entry => entry.sku_id === item.sku_id)!.attributes.map(attribute => <p key={attribute.name}>{attribute.name}: {attribute.value}</p>)}
               {view.comparison.find(entry => entry.sku_id === item.sku_id)!.unknown.map(key => <p key={key} className="text-muted-foreground">{key}: {isEn ? 'Not provided' : '未提供'}</p>)}
             </div>}
-            <dl className="mt-1 space-y-0.5 text-xs text-muted-foreground">
+            {!item.snapshot_inconsistent && <dl className="mt-1 space-y-0.5 text-xs text-muted-foreground">
               {Object.entries(item.attributes).filter(([key]) => !view.comparison.find(entry => entry.sku_id === item.sku_id)?.attributes.some(attribute => attribute.name === key)).map(([key, value]) => <div key={key} className="flex gap-1 break-words"><dt>{key}:</dt><dd>{value}</dd></div>)}
               <div>{item.available_quantity > 0 ? (isEn ? 'Available' : '有货') : (isEn ? 'Out of stock' : '暂时缺货')}</div>
-            </dl>
+            </dl>}
             {onPreview && <div className="mt-2 flex items-center gap-2">
               <label className="text-xs">{isEn ? 'Quantity' : '数量'}{' '}
                 <input type="number" min={1} max={Math.min(item.available_quantity, item.max_order_quantity)}
                   value={quantities[item.sku_id] ?? 1}
-                  disabled={controlsDisabled}
+                  disabled={controlsDisabled || item.snapshot_inconsistent}
                   onChange={event => setQuantities(previous => ({ ...previous, [item.sku_id]: Number(event.target.value) }))}
                   className="w-14 rounded border bg-background px-1" aria-label={isEn ? `Quantity for ${item.name}` : `${item.name}数量`} />
               </label>
-              <button type="button" disabled={controlsDisabled || !item.available_quantity ||
+              <button type="button" disabled={controlsDisabled || needsReview || !item.available_quantity ||
                 !Number.isSafeInteger(quantities[item.sku_id] ?? 1) || (quantities[item.sku_id] ?? 1) < 1 ||
                 (quantities[item.sku_id] ?? 1) > Math.min(item.available_quantity, item.max_order_quantity)}
                 onClick={() => onPreview(item.sku_id, quantities[item.sku_id] ?? 1)}
@@ -122,7 +147,7 @@ export function ShoppingPanel({ view, isEn, stale, canRefresh = true, policyStal
               </button>
             </div>}
             {onPreviewReplacement && view.cart_lines.length > 0 && <div className="mt-2 flex flex-wrap gap-1">
-              <select value={oldSkus[item.sku_id] ?? ''} disabled={controlsDisabled}
+              <select value={oldSkus[item.sku_id] ?? ''} disabled={controlsDisabled || item.snapshot_inconsistent}
                 aria-label={isEn ? `Cart item to replace with ${item.name}` : `用${item.name}替换购物车商品`}
                 onChange={event => setOldSkus(previous => ({ ...previous, [item.sku_id]: event.target.value }))}
                 className="max-w-full rounded border bg-background text-xs">
@@ -130,7 +155,7 @@ export function ShoppingPanel({ view, isEn, stale, canRefresh = true, policyStal
                 {view.cart_lines.filter(line => line.sku_id !== item.sku_id).map(line =>
                   <option key={line.sku_id} value={line.sku_id}>{itemLabel(line.sku_id, line.name, line.attributes)} × {line.quantity}</option>)}
               </select>
-              <button type="button" disabled={controlsDisabled || !oldSkus[item.sku_id] || !item.available_quantity ||
+              <button type="button" disabled={controlsDisabled || needsReview || !oldSkus[item.sku_id] || !item.available_quantity ||
                 !Number.isSafeInteger(quantities[item.sku_id] ?? 1) || (quantities[item.sku_id] ?? 1) < 1 ||
                 (quantities[item.sku_id] ?? 1) > Math.min(item.available_quantity, item.max_order_quantity,
                   view.cart_lines.find(line => line.sku_id === oldSkus[item.sku_id])?.quantity ?? 0)}
@@ -139,31 +164,35 @@ export function ShoppingPanel({ view, isEn, stale, canRefresh = true, policyStal
                 {isEn ? 'Review replacement' : '预览替换'}
               </button>
             </div>}
-          </article>)}
+          </article>})}
         </div>
+        {onCompare && view.items.some(item => item.requirement_conflicts?.length) && <p role="note" className="mt-2 text-xs text-amber-700 dark:text-amber-300">
+          {isEn ? 'You can compare flagged items. Comparing does not mean they meet your requirements; review the differences before continuing.' : '有提示的商品也可以比较；比较不代表符合要求，继续操作前请核对差异。'}
+        </p>}
         {onCompare && <button type="button" disabled={controlsDisabled || selectedVisible.length < 2 || selectedVisible.length > 3}
           onClick={() => onCompare(selectedVisible)} className="mt-2 rounded-md border px-2 py-1 text-xs disabled:opacity-50">
           {isEn ? 'Compare selected items' : '比较所选商品'} ({selectedVisible.length}/3)
         </button>}
         <p className="mt-1 text-xs text-muted-foreground">{isEn ? 'Unlisted specifications are not provided.' : '未列出的规格表示暂无信息。'}</p>
       </div>}
-      {view.replacement_preview && <div data-replacement-preview className="rounded-md border p-2 text-xs">
+      {replacement && <div data-replacement-preview className="rounded-md border p-2 text-xs">
         <p className="font-medium">{isEn ? 'Replacement preview' : '替换预览'}</p>
-        <p>{view.replacement_preview.old_name} → {view.replacement_preview.new_name} × {view.replacement_preview.quantity}</p>
-        <p>{isEn ? 'Original cart: ' : '原购物车：'}{price(view.replacement_preview.preview.before_minor)}</p>
-        <p>{isEn ? 'Change: ' : '变化：'}{view.replacement_preview.preview.delta_minor >= 0 ? '+' : '−'}{price(Math.abs(view.replacement_preview.preview.delta_minor))}</p>
-        <p>{isEn ? 'Estimated cart: ' : '替换后商品预估：'}{price(view.replacement_preview.preview.after_minor)}</p>
-        {view.replacement_preview.preview.remaining_minor !== null && <p>
-          {view.replacement_preview.preview.remaining_minor >= 0 ? (isEn ? 'Cart budget remaining: ' : '整车预算剩余：') : (isEn ? 'Cart over budget: ' : '整车超出预算：')}
-          {price(Math.abs(view.replacement_preview.preview.remaining_minor))}
+        <p>{itemLabel(replacement.old_sku_id, replacement.old_name, replacedLine?.attributes)} → {itemLabel(replacement.new_sku_id, replacement.new_name)} × {replacement.quantity}</p>
+        <p>{isEn ? 'Original cart: ' : '原购物车：'}{price(replacement.preview.before_minor)}</p>
+        <p>{isEn ? 'Change: ' : '变化：'}{replacement.preview.delta_minor >= 0 ? '+' : '−'}{price(Math.abs(replacement.preview.delta_minor))}</p>
+        <p>{isEn ? 'Estimated cart: ' : '替换后商品预估：'}{price(replacement.preview.after_minor)}</p>
+        {replacement.preview.remaining_minor !== null && <p>
+          {replacement.preview.remaining_minor >= 0 ? (isEn ? 'Cart budget remaining: ' : '整车预算剩余：') : (isEn ? 'Cart over budget: ' : '整车超出预算：')}
+          {price(Math.abs(replacement.preview.remaining_minor))}
         </p>}
         <p>{isEn ? 'Cart unchanged. Checkout confirms the final amount.' : '购物车尚未变化，最终金额以结算报价为准。'}</p>
-        {onApplyReplacement && <button type="button" disabled={controlsDisabled || !view.replacement_preview.preview.orderable || isOverBudget(view.replacement_preview.preview) || !policyPermits(view.replacement_preview.new_sku_id)}
+        {onApplyReplacement && <button type="button" disabled={controlsDisabled || needsSkuReview(replacement.new_sku_id) || !replacement.preview.orderable || isOverBudget(replacement.preview) || !policyPermits(replacement.new_sku_id)}
           onClick={onApplyReplacement} className="mt-2 rounded-md border px-2 py-1 disabled:opacity-50">
           {isEn ? 'Apply replacement' : '确认替换'}
         </button>}
-        {isOverBudget(view.replacement_preview.preview) && <p className="mt-1 text-muted-foreground">{budgetHint}</p>}
-        {!policyPermits(view.replacement_preview.new_sku_id) && <p className="mt-1 text-muted-foreground">{policyHint}</p>}
+        {isOverBudget(replacement.preview) && <p className="mt-1 text-muted-foreground">{budgetHint}</p>}
+        {!policyPermits(replacement.new_sku_id) && <p className="mt-1 text-muted-foreground">{policyHint}</p>}
+        {needsSkuReview(replacement.new_sku_id) && <p className="mt-1 text-amber-700">{isEn ? 'Review the flagged item above before replacing.' : '请先在上方核对有提示的商品，再确认替换。'}</p>}
       </div>}
       {view.bundles.length > 0 && <div>
         <h3 className="font-medium">{isEn ? 'Suggested combinations' : '组合方案'}</h3>
@@ -171,6 +200,13 @@ export function ShoppingPanel({ view, isEn, stale, canRefresh = true, policyStal
           {view.bundles.map((bundle, index) => <article key={`${index}-${bundle.label}`} className="rounded-md border border-border p-2" data-shopping-bundle>
             <p className="font-medium">{bundle.label}</p>
             <ul className="mt-1 space-y-1 text-xs">{bundle.lines.map(line => <li key={line.sku_id} className="break-words">{itemLabel(line.sku_id, line.name, line.attributes)} × {line.quantity} · {price(line.subtotal_minor)}{!line.orderable ? (isEn ? ' · unavailable in this quantity' : ' · 当前数量不可用') : ''}</li>)}</ul>
+            {bundle.lines.filter(line => { const item = view.items.find(row => row.sku_id === line.sku_id); return !item?.snapshot_inconsistent && item?.requirement_conflicts?.length; }).map(line => <div key={line.sku_id} role="note" className="mt-2 rounded border border-amber-600 bg-amber-50 p-2 text-xs dark:bg-amber-950/30">
+              <p className="font-semibold">{isEn ? 'Check this item before adding the combination:' : '加入方案前，请核对这件商品：'} {line.name}</p>
+              {view.items.find(item => item.sku_id === line.sku_id)?.requirement_conflicts?.map(conflict => <p key={conflict.attribute}>{conflict.attribute}: {isEn ? 'requested' : '你要求'} {conflict.expected} · {isEn ? 'listed' : '商品标注'} {conflict.actual}</p>)}
+              <label className="mt-2 flex items-start gap-1"><input type="checkbox" checked={!needsSkuReview(line.sku_id)} disabled={controlsDisabled || view.bundles_stale}
+                onChange={event => setAcknowledged(previous => ({ ...previous, [line.sku_id]: event.target.checked ? conflictSignature(line.sku_id) : '' }))} />
+                {isEn ? 'I have checked this difference and still want to add it' : '我已核对差异，仍要加入这件商品'}</label>
+            </div>)}
             <p className="mt-2 font-medium">{isEn ? 'Estimated items: ' : '商品预估合计：'}{price(bundle.total_minor)}</p>
             {bundle.previous_total_minor != null && bundle.replacement_delta_minor != null && <p className="text-xs text-muted-foreground">
               {isEn ? 'Previous combination: ' : '原方案：'}{price(bundle.previous_total_minor)} · {isEn ? 'Change: ' : '变化：'}{bundle.replacement_delta_minor >= 0 ? '+' : '−'}{price(Math.abs(bundle.replacement_delta_minor))}
@@ -203,14 +239,15 @@ export function ShoppingPanel({ view, isEn, stale, canRefresh = true, policyStal
                 {view.items.filter(item => item.sku_id !== bundleOld[bundle.option_index]).map(item =>
                   <option key={item.sku_id} value={item.sku_id}>{itemLabel(item.sku_id, item.name)}</option>)}
               </select>
-              <button type="button" disabled={controlsDisabled || view.bundles_stale || !bundleOld[bundle.option_index] ||
+              <button type="button" disabled={controlsDisabled || view.bundles_stale || Boolean(view.items.find(item => item.sku_id === bundleOld[bundle.option_index])?.snapshot_inconsistent) || needsSkuReview(bundleNew[bundle.option_index] ?? '') || !bundleOld[bundle.option_index] ||
                 !bundleNew[bundle.option_index] || bundleOld[bundle.option_index] === bundleNew[bundle.option_index]}
                 onClick={() => onPreviewBundleReplacement(bundle.option_index, bundleOld[bundle.option_index], bundleNew[bundle.option_index])}
                 className="rounded-md border px-2 py-1 text-xs disabled:opacity-50">
                 {isEn ? 'Replace one in preview' : '方案中换一件'}
               </button>
             </div>}
-            <button type="button" disabled={controlsDisabled || view.bundles_stale || bundle.lines.some(line => !line.orderable || !policyPermits(line.sku_id)) || bundle.cart_preview?.orderable === false || exceedsBudget(bundle) || unresolvedBudgetScope(bundle)} onClick={() => onChoose(bundle, bundle.option_index)} className="mt-2 rounded-md border px-2 py-1 text-xs disabled:opacity-50">{isEn ? 'Add this combination to cart' : '将此方案加入购物车'}</button>
+            <button type="button" disabled={controlsDisabled || view.bundles_stale || bundle.lines.some(line => !line.orderable || !policyPermits(line.sku_id) || needsSkuReview(line.sku_id)) || bundle.cart_preview?.orderable === false || exceedsBudget(bundle) || unresolvedBudgetScope(bundle)} onClick={() => onChoose(bundle, bundle.option_index)} className="mt-2 rounded-md border px-2 py-1 text-xs disabled:opacity-50">{isEn ? 'Add this combination to cart' : '将此方案加入购物车'}</button>
+            {bundle.lines.some(line => view.items.find(item => item.sku_id === line.sku_id)?.snapshot_inconsistent) ? <p className="mt-1 text-xs text-amber-700">{isEn ? 'Search again to resolve inconsistent item details before adding.' : '请先重新查询信息不一致的商品，再加入方案。'}</p> : bundle.lines.some(line => needsSkuReview(line.sku_id)) && <p className="mt-1 text-xs text-amber-700">{isEn ? 'Check the flagged items in this combination before adding.' : '请先核对本方案中有提示的商品。'}</p>}
             {exceedsBudget(bundle) && <p className="mt-1 text-xs text-muted-foreground">{budgetHint}</p>}
             {unresolvedBudgetScope(bundle) && <p className="mt-1 text-xs text-muted-foreground">{isEn ? 'Tell the assistant whether the budget applies to new items or the entire cart.' : '请告诉助手预算只包含新增商品，还是包含整个购物车。'}</p>}
             {bundle.lines.some(line => !policyPermits(line.sku_id)) && <p className="mt-1 text-xs text-muted-foreground">{policyHint}</p>}

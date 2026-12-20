@@ -52,7 +52,6 @@ from app.services.commerce.order_actions import OrderAssistanceAction, blocked_a
 from app.services.commerce.policy_applicability import require_supported_cart
 from app.services.commerce.port import ProviderRejected, ProviderUnknown
 from app.services.commerce.service import PurchaseService
-from app.services.commerce.tools import current_purchase
 from app.services.dialogue.tools import valid_order_id_token
 from app.services.guest_identity import (
     GuestAuthenticationError,
@@ -958,10 +957,10 @@ async def feedback(
 
 async def _guest_purchase_view(commerce: CommerceConversation, owner: int, session_id: int,
                                view: CommerceView | None) -> CommerceView | None:
-    """The read-only guest status exposes only an eligible current approval."""
+    """Expose a live payment card for an owned order, or the active cart's approval."""
     if view is None or view.stage not in {"cart", "quoted", "awaiting_payment"}:
         return view
-    if not await commerce.purchases.is_active_purchase(owner, view.purchase_id):
+    if view.stage != "awaiting_payment" and not await commerce.purchases.is_active_purchase(owner, view.purchase_id):
         return blocked_approval_view(view, "inactive_purchase")
     if view.stage in {"cart", "quoted"}:
         try:
@@ -987,7 +986,7 @@ async def active_purchase(
             await commerce.validate(
                 principal.user.id, session_id, expected_session_key, write=False
             )
-            view = await current_purchase(commerce.purchases, principal.user.id)
+            view = await commerce.purchases.active(principal.user.id)
             view = await _guest_purchase_view(commerce, principal.user.id, session_id, view)
     return {
         "session_id": session_id,

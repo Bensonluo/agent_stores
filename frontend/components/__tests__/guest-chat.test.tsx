@@ -35,6 +35,7 @@ beforeEach(() => {
     if (url.pathname === '/health') return json({ status: 'healthy' });
     if (url.pathname === '/api/v1/guest/bootstrap') return json(currentVisitor, bootstrapStatus);
     if (url.pathname === '/api/v1/guest/history') return json({ session_id: currentVisitor.session.id, session_key: currentVisitor.session.session_key, messages: historyRows });
+    if (url.pathname === '/api/v1/guest/commerce/purchases/active') return json({ session_id: currentVisitor.session.id, session_key: currentVisitor.session.session_key, ui: null });
     if (url.pathname === '/api/v1/chat/history') return json({ session_id: 1, messages: [{ role: 'assistant', content: 'SHARED OLD HISTORY' }] });
     throw new Error(`Unexpected controlled request: ${url.pathname}`);
   });
@@ -54,7 +55,7 @@ async function write(selector: string, value: string) {
   await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value); input.dispatchEvent(new Event('input', { bubbles: true })); });
 }
 async function send(text: string) { await write('input[aria-label="Message"]', text); await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Send message"]')!.click()); }
-function commerceRequests() { return transport.mock.calls.filter(([input]) => String(input).includes('/commerce')); }
+function commerceRequests() { return transport.mock.calls.filter(([input]) => String(input).includes('/commerce') && !String(input).includes('/commerce/purchases/active?')); }
 function removedControls() {
   return Array.from(container.querySelectorAll('button'))
     .map(row => row.textContent ?? '')
@@ -160,11 +161,12 @@ test('a visitor completes a simulated purchase entirely through chat text with n
   expect(container.querySelector('[data-approval-card]')).toBeNull();
   expect(container.querySelector('[data-approval-section]')).toBeNull();
   expect(commerceRequests()).toHaveLength(0);
-  // Only the mount-time history read happens; no post-reply UI re-read.
+  // The active purchase is read once at mount, with no post-reply re-read.
+  expect(calls('/api/v1/guest/commerce/purchases/active')).toHaveLength(1);
   expect(calls('/api/v1/guest/history')).toHaveLength(1);
 });
 
-test('restored purchase history renders as plain chat text and never issues commerce requests', async () => {
+test('restored purchase history remains plain text and only checks the active purchase', async () => {
   historyRows = [
     { role: 'assistant', content: '模拟付款成功（无真实扣款）：mock-order-one · ¥205.00', message_id: 51, status: 'completed', ui: { schema_version: 1, purchase_id: 'purchase-one', actions: [{ kind: 'select_sku' }] } },
   ];
@@ -173,6 +175,7 @@ test('restored purchase history renders as plain chat text and never issues comm
   expect(container.querySelector('input[aria-label="Simulated item quantity"]')).toBeNull();
   expect(removedControls()).toEqual([]);
   expect(commerceRequests()).toHaveLength(0);
+  expect(calls('/api/v1/guest/commerce/purchases/active')).toHaveLength(1);
   expect(calls('/api/v1/guest/history')).toHaveLength(1);
 });
 
