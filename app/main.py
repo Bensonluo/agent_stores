@@ -119,8 +119,8 @@ def create_app() -> FastAPI:
     """
     app = FastAPI(
         title="Agent Store",
-        description="Shopping agent you can trust with money: quoted orders, idempotent payments, "
-        "exactly-once price alerts — on the engine that also runs GraphRAG support",
+        description="A simulated shopping and customer support experience: product comparison, "
+        "confirmed orders and payments, order lookup, and sourced policy answers.",
         version=package_version("rag-chatbot"),
         docs_url="/docs" if settings.DEBUG else None,
         redoc_url="/redoc" if settings.DEBUG else None,

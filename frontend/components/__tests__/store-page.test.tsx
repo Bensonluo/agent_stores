@@ -1,5 +1,5 @@
-/** Store page contract: the adapted branding page keeps its section structure
- * and points every "engineering" link at the repository, never back at the
+/** Store page contract: the live chat leads the product journey and the page
+ * points every "engineering" link at the repository, never back at the
  * author's portfolio detail page (the decoupling contract of 2026-11-14).
  * The page ships BOTH locale trees in the static HTML; a pre-paint script
  * pins html[data-locale] and CSS gates the trees, so the visitor's locale
@@ -10,31 +10,39 @@ import { storeCopy } from '@/lib/i18n/store-copy';
 
 const html = renderToStaticMarkup(<StorePage />);
 
-test('renders the product hero with the open-source kicker', () => {
-  expect(html).toContain('AGENT STORE · OPEN SOURCE');
-  expect(html).toMatch(/Agent\s*<!-- -->?\s*<span>Store<\/span>|Agent <span>Store<\/span>/);
+test('puts the product benefit and simulation boundary beside the chat', () => {
+  expect(html).toContain('AI 购物与售后助手');
+  expect(html).toContain('AI shopping and support assistant');
   expect(html).toContain('从选购到售后，一个对话完成');
-  expect(html).toContain('Product demo · simulated catalog and payments');
+  expect(html).toContain('simulated catalog and payments, no real transactions');
+  expect(html).toContain('无需注册 · 模拟商品与支付，不发生真实交易');
+  expect(html.indexOf('id="chat-start"')).toBeLessThan(html.indexOf('id="trust"'));
 });
 
-test('keeps the trust, service and hard-bounds sections', () => {
-  expect(html).toContain('关键操作，由你确认');
-  expect(html).toContain('Compare before deciding');
+test('promotes real shopping and support capabilities without price watches', () => {
+  expect(html).toContain('每一步，由你决定');
+  expect(html).toContain('Compare and estimate');
+  expect(html).toContain('href="#chat-start">开始选购');
+  expect(html).toContain('href="#chat-start">咨询售后');
+  expect(html).toContain('href="#chat-examples">开始售后咨询');
   expect(html).not.toContain('Price alerts');
-  expect(html).not.toContain('价格提醒');
+  expect(html).not.toMatch(/price.watch|降价提醒|盯价格|价格提醒/i);
   expect(html).toContain('异常时先核对，不重复执行');
-  expect(html).toContain('从订单查询到人工协助');
-  expect(html).toContain('实现约束与验证结果');
+  expect(html).toContain('售后接着办');
 });
 
-test('verification copy describes the tested flows', () => {
+test('engineering limits and verification sit in a closed disclosure after the product', () => {
+  expect(html).toContain('开发者信息与验证范围');
   expect(html).toContain('本地回归');
   expect(html).toContain('覆盖选购、确认与售后流程');
+  expect(html).toMatch(/<details[^>]*><summary>开发者信息与验证范围<\/summary>/);
+  expect(html).not.toMatch(/<details[^>]*\sopen/);
+  expect(html.indexOf('<details')).toBeGreaterThan(html.indexOf('id="service"'));
 });
 
 test('every engineering link points at the repository, never the portfolio', () => {
   const repoLinks = html.match(/https:\/\/github\.com\/Bensonluo\/rag_chatbot/g) ?? [];
-  expect(repoLinks.length).toBeGreaterThanOrEqual(3); // nav, hero CTA, footer
+  expect(repoLinks.length).toBeGreaterThanOrEqual(3); // bilingual nav/footer and metadata
   expect(html).not.toContain('/projects/rag-chatbot');
   expect(html).not.toContain('BENLUO.ART · AGENT STORE');
 });
@@ -45,7 +53,8 @@ test('footer states the demo boundary and the repo as home', () => {
 });
 
 test('the live chat panel is embedded with its dark scope', () => {
-  expect(html).toContain('Agent Store · 购物助手');
+  expect(html).toContain('购物与售后对话');
+  expect(html).toContain('Shopping and support chat');
 });
 
 test('the status line follows the connection probe, never a hardcoded online', () => {

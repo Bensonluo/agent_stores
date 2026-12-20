@@ -18,11 +18,6 @@ export interface CopySegment {
   b?: boolean;
 }
 
-export interface FlowStep {
-  label: string;
-  gate: boolean;
-}
-
 export interface StoreCopy {
   nav: { demo: string; trust: string; service: string; code: string };
   toggle: { toEn: string; toZh: string };
@@ -31,20 +26,11 @@ export interface StoreCopy {
     sub: string;
     lede: CopySegment[];
     ctaPrimary: string;
-    ctaGhost: string;
+    ctaSupport: string;
     note: string;
   };
-  flow: {
-    buyTag: string;
-    serviceTag: string;
-    buySteps: FlowStep[];
-    serviceSteps: FlowStep[];
-  };
   demo: {
-    h: string;
-    p: string;
     chatHead: string;
-    caption: string;
     /** Live connection status — mirrors the island's health probe, never a
      * hardcoded "online". */
     status: Record<ChatApiStatus, string>;
@@ -74,104 +60,83 @@ export interface StoreCopy {
 
 const zh: StoreCopy = {
   nav: {
-    demo: '在线体验',
-    trust: '为什么可信',
-    service: '智能客服',
-    code: '工程实现',
+    demo: '开始对话',
+    trust: '购物流程',
+    service: '售后帮助',
+    code: '开源代码',
   },
   toggle: { toEn: 'EN', toZh: '中文' },
   hero: {
-    kicker: 'AGENT STORE · OPEN SOURCE',
+    kicker: 'AI 购物与售后助手',
     sub: '从选购到售后，一个对话完成',
     lede: [
-      { t: '说出你的需求，Agent 会搜索、比较并整理推荐。' },
-      { t: '下单、付款和退款，都由你确认后执行', b: true },
-      { t: '；订单查询、政策解答和人工协助，也能在同一段对话里完成。' },
+      { t: '说出预算和偏好，比较商品、搭配组合。' },
+      { t: '看清报价再决定是否下单', b: true },
+      { t: '，也可以直接询问订单和退货问题。' },
     ],
-    ctaPrimary: '开始体验 ↓',
-    ctaGhost: '查看开源实现 →',
-    note: '产品演示 · 模拟商品与支付，不发生真实交易',
-  },
-  flow: {
-    buyTag: '购物',
-    serviceTag: '售后',
-    buySteps: [
-      { label: '搜索', gate: false },
-      { label: '比较', gate: false },
-      { label: '报价', gate: false },
-      { label: '◉ 确认下单', gate: true },
-      { label: '创建订单', gate: false },
-      { label: '◉ 确认付款', gate: true },
-    ],
-    serviceSteps: [
-      { label: '订单查询', gate: false },
-      { label: '政策解答', gate: false },
-      { label: '◉ 确认退款', gate: true },
-      { label: '人工协助', gate: false },
-    ],
+    ctaPrimary: '开始选购',
+    ctaSupport: '咨询售后',
+    note: '无需注册 · 模拟商品与支付，不发生真实交易',
   },
   demo: {
-    h: '无需注册，直接体验',
-    p: '试试「送女友一副降噪耳机，预算 400 元以内」。你可以查看推荐、调整选择，再决定是否下单。',
-    chatHead: 'Agent Store · 购物助手',
-    caption: '实际产品界面 · 关键操作由你确认',
+    chatHead: '购物与售后对话',
     status: { checking: '连接中…', online: '在线', offline: '暂不可用' },
   },
   trust: {
-    h: '关键操作，由你确认',
-    p: '每项关键操作都有明确的状态和确认步骤。商品、订单与支付信息以交易系统记录为准。',
+    h: '每一步，由你决定',
+    p: '从选择商品到核实订单，交易记录和确认步骤始终可见。',
     cards: [
       {
-        title: '先说明，再执行',
+        title: '比较与试算',
         body: [
-          { t: '下单和付款分别确认。申请退款时，系统会列出订单与金额，' },
-          { t: '等你针对该订单再次确认', b: true },
-          { t: '。页面中的订单状态来自交易系统。' },
+          { t: '比较规格、价格和预算。' },
+          { t: '随时更换单品，保留原有购物车', b: true },
+          { t: '。' },
         ],
       },
       {
-        title: '先比较，再决定',
+        title: '报价与确认',
         body: [
-          { t: '按需求查看商品推荐和价格，' },
-          { t: '调整选择后再决定是否购买', b: true },
+          { t: '核对实际报价金额后再下单，' },
+          { t: '付款另需一次确认', b: true },
           { t: '。' },
         ],
       },
       {
         title: '异常时先核对，不重复执行',
         body: [
-          { t: '连接中断或结果未知时，系统先核对原订单、支付或退款，' },
-          { t: '不会直接再提交一次', b: true },
-          { t: '。重复确认也不会创建额外订单或退款。' },
+          { t: '连接中断时，' },
+          { t: '先查询原单状态', b: true },
+          { t: '，再决定下一步。' },
         ],
       },
     ],
   },
   service: {
-    h: '从订单查询到人工协助',
-    p: '在同一段对话里查询订单、了解政策、申请退款或转接人工，无需反复说明背景。',
+    h: '售后接着办',
+    p: '无需先购物也能咨询政策，有订单时直接接续处理。',
     cards: [
       {
-        title: '订单进展，一目了然',
-        body: '从订单记录还原关键节点，当前状态和处理进展清楚可见；只能查看自己的订单。',
+        title: '查看订单',
+        body: '查看自己的订单和付款状态，了解当前进展。',
       },
       {
-        title: '政策回答，附上出处',
-        body: '退货、退款和配送问题附具体政策来源，方便核对，而不是只给一句笼统答案。',
+        title: '咨询政策',
+        body: '查看退货运费等政策及来源，选购前也能询问。',
       },
       {
-        title: '退款申请，确认后办理',
-        body: '本店支持已付款订单的整单模拟退款。系统会列出订单和金额，等你再次确认；状态变化或确认过期后，需要重新申请。',
+        title: '申请模拟退款',
+        body: '已付款订单支持整单模拟退款。核对金额并确认后办理。',
       },
       {
-        title: '需要人工时，顺畅交接',
-        body: '复杂问题可生成工单，并保留当前对话和订单背景，减少重复描述。',
+        title: '登记人工协助',
+        body: '复杂问题可登记工单，记录当前对话和订单背景。',
       },
     ],
-    cta: '试试「退货运费谁承担」↓',
+    cta: '开始售后咨询',
   },
   bounds: {
-    h: '实现约束与验证结果',
+    h: '开发者信息与验证范围',
     items: [
       { v: '本地回归', k: '覆盖选购、确认与售后流程' },
       { v: '≤ 5', k: '每轮商品候选上限' },
@@ -189,104 +154,83 @@ const zh: StoreCopy = {
 
 const en: StoreCopy = {
   nav: {
-    demo: 'Live demo',
-    trust: 'Why trust it',
+    demo: 'Start a chat',
+    trust: 'How it works',
     service: 'Support',
-    code: 'The code',
+    code: 'Source code',
   },
   toggle: { toEn: 'EN', toZh: '中文' },
   hero: {
-    kicker: 'AGENT STORE · OPEN SOURCE',
+    kicker: 'AI shopping and support assistant',
     sub: 'Shopping and support, in one conversation',
     lede: [
-      { t: 'Tell it what you need, and it will search, compare, and recommend. ' },
-      { t: 'Ordering, payment, and refunds proceed only with your confirmation', b: true },
-      { t: '; order lookup, policy answers, and human support are part of the same conversation.' },
+      { t: 'Share your budget and preferences to compare products and build a bundle. ' },
+      { t: 'Review the quote before ordering', b: true },
+      { t: ', or go straight to questions about orders and returns.' },
     ],
-    ctaPrimary: 'Try the demo ↓',
-    ctaGhost: 'View the source →',
-    note: 'Product demo · simulated catalog and payments, no real transactions',
-  },
-  flow: {
-    buyTag: 'Shop',
-    serviceTag: 'Support',
-    buySteps: [
-      { label: 'Search', gate: false },
-      { label: 'Compare', gate: false },
-      { label: 'Quote', gate: false },
-      { label: '◉ Confirm order', gate: true },
-      { label: 'Order created', gate: false },
-      { label: '◉ Confirm payment', gate: true },
-    ],
-    serviceSteps: [
-      { label: 'Order lookup', gate: false },
-      { label: 'Policy answers', gate: false },
-      { label: '◉ Confirm refund', gate: true },
-      { label: 'Human support', gate: false },
-    ],
+    ctaPrimary: 'Start shopping',
+    ctaSupport: 'Ask for support',
+    note: 'No sign-up required · simulated catalog and payments, no real transactions',
   },
   demo: {
-    h: 'No sign-up. Just start.',
-    p: 'Try “noise-cancelling earbuds as a gift, under ¥400.” Browse the recommendations, adjust your selection, and decide whether to place an order.',
-    chatHead: 'Agent Store · Shopping assistant',
-    caption: 'Live product interface · you confirm the important actions',
+    chatHead: 'Shopping and support chat',
     status: { checking: 'checking…', online: 'online', offline: 'unavailable' },
   },
   trust: {
-    h: 'You approve the important actions',
-    p: 'Every important action has a clear status and confirmation step. Product, order, and payment details come from the commerce system.',
+    h: 'You decide at every step',
+    p: 'From choosing products to checking orders, you can see the confirmation steps and transaction status.',
     cards: [
       {
-        title: 'Confirmation before execution',
+        title: 'Compare and estimate',
         body: [
-          { t: 'Ordering and payment are confirmed separately. For a refund, you see the order and amount, ' },
-          { t: 'then confirm that specific order', b: true },
-          { t: '. The order status on screen comes from the commerce system.' },
+          { t: 'Compare specifications, prices and budget. ' },
+          { t: 'Swap an item while keeping the rest of your cart', b: true },
+          { t: '.' },
         ],
       },
       {
-        title: 'Compare before deciding',
+        title: 'Quote and confirmation',
         body: [
-          { t: 'Review product recommendations and prices for your needs, ' },
-          { t: 'then adjust your selection before deciding whether to buy', b: true },
+          { t: 'Review the price before placing an order. ' },
+          { t: 'Payment requires a separate confirmation', b: true },
           { t: '.' },
         ],
       },
       {
         title: 'Check before retrying',
         body: [
-          { t: 'After a disconnect or an unknown outcome, the system checks the original order, payment, or refund ' },
-          { t: 'rather than submitting it again', b: true },
-          { t: '. Repeated confirmations do not create extra orders or refunds.' },
+          { t: 'If the connection drops, ' },
+          { t: 'check the original order status', b: true },
+          { t: ' before deciding what to do next.' },
         ],
       },
     ],
   },
   service: {
-    h: 'From order questions to human support',
-    p: 'Look up an order, review a policy, request a refund, or contact a person in the same conversation — without repeating the background.',
+    h: 'Support in the same conversation',
+    p: 'Ask about policies without placing an order, or get help with an existing one.',
     cards: [
       {
-        title: 'A clear order timeline',
-        body: 'Key events are rebuilt from order records, so the current status and progress are easy to follow. You can only view your own orders.',
+        title: 'Check an order',
+        body: 'Review the current status and payment of orders from your session.',
       },
       {
-        title: 'Policy answers with sources',
-        body: 'Answers about returns, refunds, and delivery include the relevant policy source, so you can check the details yourself.',
+        title: 'Ask about policies',
+        body: 'Check return shipping and policy sources before or after shopping.',
       },
       {
-        title: 'Request first, confirm to proceed',
-        body: 'Paid orders in this demo support simulated full-order refunds. Review the order and amount before confirming. If the order changes or confirmation expires, request again.',
+        title: 'Request a simulated refund',
+        body: 'Paid orders support simulated full-order refunds after you review and confirm the amount.',
       },
       {
-        title: 'A smooth handoff to a person',
-        body: 'Complex issues can open a support ticket with the conversation and order context attached, so there is less to explain again.',
+        title: 'Request human assistance',
+        body: 'Complex issues can be recorded as support tickets with conversation and order context for follow-up.',
       },
     ],
-    cta: 'Try “who pays return shipping” ↓',
+    cta: 'Ask for support',
   },
   bounds: {
-    h: 'Implementation limits and verification',
+    h: 'Developer information and verification',
     items: [
       { v: 'Local tests', k: 'cover shopping, confirmations and support' },
       { v: '≤ 5', k: 'product candidates per turn' },

@@ -214,6 +214,25 @@ async def test_hidden_watch_is_not_offered_triggered_or_claimed(monkeypatch):
     await engine.dispose()
 
 
+async def test_hidden_watch_only_request_does_not_consume_old_rule():
+    planner = RecordingPlanner([])
+    conversation, watches, _, engine = await make_conversation(
+        planner, price_watches_enabled=False
+    )
+    try:
+        await watches.create(VISITOR, "ANC-02", target_price_minor=99900)
+        await watches.evaluate(VISITOR, {"ANC-02": (30400, "headphones")})
+        reply = await conversation.respond(
+            OWNER, SESSION_ID, SESSION_KEY, "之前的价格提醒怎么样了？", price_watch_only=True
+        )
+        assert "暂不提供价格提醒" in reply.content
+        assert reply.ui is None and reply.receipt is not None
+        assert planner.calls == []
+        assert (await watches.list_rules(VISITOR))[0].status == "triggered"
+    finally:
+        await engine.dispose()
+
+
 async def test_triggered_watch_rides_the_next_completion_exactly_once():
     planner = RecordingPlanner(script=[("search_products", {"query": "降噪耳机"}), None])
     conversation, watches, _, engine = await make_conversation(planner)

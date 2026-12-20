@@ -576,6 +576,7 @@ async def chat(
                 body.expected_session_key,
                 body.message,
                 **({"refund_scope": routing_decision.refund_scope} if routing_decision.refund_scope else {}),
+                **({"price_watch_only": True} if routing_decision.price_watch_only else {}),
                 **({"approval_action": body.approval_action.model_dump()} if body.approval_action else {}),
                 **({"shopping_action": body.shopping_action.model_dump()} if body.shopping_action else {}),
                 **({"order_action": body.order_action, "policy_answer": answer_policy} if body.order_action else {}),
@@ -790,6 +791,7 @@ async def chat_stream(
                     body.message,
                     on_trace=record,
                     **({"refund_scope": decision.refund_scope} if decision.refund_scope else {}),
+                    **({"price_watch_only": True} if decision.price_watch_only else {}),
                     **({"approval_action": body.approval_action.model_dump()} if body.approval_action else {}),
                     **({"shopping_action": body.shopping_action.model_dump()} if body.shopping_action else {}),
                     **({"order_action": body.order_action, "policy_answer": answer_policy} if body.order_action else {}),
@@ -890,7 +892,7 @@ async def history(
     limit: int = Query(50, gt=0, le=100),
 ) -> chat_api.ChatHistoryResponse:
     await require_guest_conversation(principal, session_service, session_id, expected_session_key)
-    return await chat_api.get_chat_history(
+    response = await chat_api.get_chat_history(
         session_id=session_id,
         expected_session_key=expected_session_key,
         limit=limit,
@@ -898,6 +900,12 @@ async def history(
         session_service=session_service,
         chat_service=chat_service,
     )
+    # Historical reminder cards are read-only records, not current offers.
+    # Do not expose an actionable reminder via the public history projection.
+    for message in response.messages:
+        if message.ui and message.ui.get("watch") is not None:
+            message.ui = {**message.ui, "watch": None}
+    return response
 
 
 @router.delete(

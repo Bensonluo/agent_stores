@@ -216,6 +216,49 @@ test("welcome text follows locale without a state-sync effect", async () => {
   expect(container.textContent).not.toContain("欢迎来到 Agent Store");
 });
 
+test("storefront chat presents actionable examples without duplicating its host header", async () => {
+  localStorage.setItem("portfolio-locale", "zh");
+  const status = jest.fn();
+  const stream = jest.spyOn(ApiClient, "streamChat");
+  await mount(<ChatInterfaceUpdated embeddedInStore onApiStatusChange={status} />);
+  expect(status).toHaveBeenCalledWith("online");
+  expect(container.querySelector("h3")).toBeNull();
+  expect(container.textContent).not.toContain("已连接 Agent Store");
+  expect(container.textContent).toContain("试算组合");
+  expect(container.textContent).not.toContain("降价提醒");
+  const examples = container.querySelectorAll<HTMLButtonElement>("#chat-examples button");
+  expect(examples).toHaveLength(3);
+  const input = container.querySelector<HTMLInputElement>('[aria-label="消息"]')!;
+  await act(async () => examples[1].click());
+  expect(input.value).toBe(examples[1].textContent);
+  expect(document.activeElement).toBe(input);
+  expect(stream).not.toHaveBeenCalled();
+  const auto = container.querySelector<HTMLButtonElement>('[aria-label="录音方式"] button:nth-child(2)')!;
+  await act(async () => auto.click());
+  expect(auto.getAttribute("aria-pressed")).toBe("true");
+  await changeLocale();
+  expect(input.value).toContain("1200 元");
+  expect(container.textContent).not.toMatch(/price watch|watch prices|price alert/i);
+});
+
+test("the storefront support entry opens an editable policy question and preserves drafts", async () => {
+  localStorage.setItem("portfolio-locale", "en");
+  const stream = jest.spyOn(ApiClient, "streamChat");
+  await mount(<ChatInterfaceUpdated embeddedInStore entryRequest={{ kind: "support", id: 1 }} />);
+  const input = container.querySelector<HTMLInputElement>('[aria-label="Message"]')!;
+  expect(input.value).toBe("Who pays return shipping for a change-of-mind return?");
+  expect(document.activeElement).toBe(input);
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, "My own question");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => {
+    root!.render(<App><ChatInterfaceUpdated embeddedInStore entryRequest={{ kind: "support", id: 2 }} /></App>);
+  });
+  expect(input.value).toBe("My own question");
+  expect(stream).not.toHaveBeenCalled();
+});
+
 test("late history does not overwrite a newly started conversation", async () => {
   let resolveHistory: (value: ChatHistoryResponse) => void = () => {};
   const pendingHistory = new Promise<ChatHistoryResponse>((resolve) => {

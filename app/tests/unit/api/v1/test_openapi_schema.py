@@ -31,6 +31,12 @@ def test_schema_title_and_version_follow_the_package() -> None:
     assert info["version"] == package_version("rag-chatbot")
 
 
+def test_public_metadata_does_not_advertise_disabled_price_alerts() -> None:
+    description = _schema()["info"]["description"].lower()
+    assert "price alert" not in description
+    assert "simulated" in description
+
+
 def test_no_placeholder_hosts_anywhere_in_the_schema() -> None:
     serialized = json.dumps(_schema())
     assert "example.com" not in serialized

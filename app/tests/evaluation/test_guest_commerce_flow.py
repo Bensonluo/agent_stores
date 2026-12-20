@@ -32,8 +32,9 @@ from app.models.database.commerce import (
     PurchaseOperation,
     PurchaseSession,
 )
+from app.models.database.message import Message
 from app.models.database.session import ChatSession
-from app.models.schemas.commerce import CartLineSelection, CommerceView
+from app.models.schemas.commerce import CartLineSelection, CommerceView, WatchCard
 from app.services.commerce.conversation import CommerceConversation, CommercePlanner
 from app.services.commerce.mock_port import MockCommercePort
 from app.services.commerce.service import PurchaseService
@@ -1102,6 +1103,99 @@ async def test_cross_visitor_agent_never_touches_first_purchase(shop: ShopHttp) 
     assert response.status_code == 200
     assert await _business(shop) == before
     assert (await _status(second, foreign, view["purchase_id"])).status_code == 404
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("has_quote", [False, True])
+async def test_hidden_price_alert_request_does_not_start_or_advance_a_purchase(
+    shop: ShopHttp, monkeypatch: pytest.MonkeyPatch, stream: bool, has_quote: bool,
+) -> None:
+    client = shop.browsers.first
+    browser = await _boot(client)
+    if has_quote:
+        await _quoted(shop, client, browser)
+    before = await _business(shop)
+    planner_count = len(shop.provider.tool_messages)
+
+    async def route(messages: list[LLMMessage], **kwargs: Any) -> LLMResponse:
+        # The router semantically identifies a pure unavailable-feature request.
+        # The server must bypass free-form planning, even if the router's
+        # ordinary lane choice is support rather than shopping.
+        assert "price_watch_only" in str(messages[0].content)
+        return LLMResponse(content=json.dumps({"route": "support", "confidence": 0.97,
+                                               "reason": "price alert", "price_watch_only": True}),
+                           model="test")
+
+    monkeypatch.setattr(shop.provider, "generate", route)
+    message = "Notify me when the headphones drop in price." if stream else "耳机价格下降时通知我。"
+    response = await _chat(client, browser, message, stream=stream)
+    payload, content = _turn_payload(response, stream=stream)
+    assert payload.get("ui") is None
+    assert ("Price alerts are not available" if stream else "暂不提供价格提醒") in content
+    assert len(shop.provider.tool_messages) == planner_count
+    assert await _business(shop) == before
+    history = await _history(client, browser)
+    assert history["messages"][-2]["content"] == message
+    assert content in history["messages"][-1]["content"]
+
+
+async def test_public_history_hides_old_price_alert_card_without_deleting_record(shop: ShopHttp) -> None:
+    client = shop.browsers.first
+    browser = await _boot(client)
+    await _search(shop, client, browser)
+    history = await _history(client, browser)
+    previous = history["messages"][-1]
+    message_id = previous["message_id"]
+    card = WatchCard(
+        watch_id="old-alert", sku_id="ANC-02", sku_name="Headphones",
+        target_price_minor=40000, current_price_minor=30400,
+        triggered_at=shop.clock.now, expires_at=shop.clock.now + timedelta(days=1),
+    ).model_dump(mode="json")
+    async with shop.browsers.case.maker() as db:
+        row = await db.get(Message, message_id)
+        assert row is not None
+        metadata = dict(row.message_metadata or {})
+        metadata["commerce_ui"] = {**metadata["commerce_ui"], "watch": card}
+        row.message_metadata = metadata
+        await db.commit()
+
+    visible = (await _history(client, browser))["messages"][-1]
+    assert visible["content"] == previous["content"]
+    assert visible["ui"]["watch"] is None
+    assert visible["ui"]["purchase_id"] == previous["ui"]["purchase_id"]
+    async with shop.browsers.case.maker() as db:
+        row = await db.get(Message, message_id)
+        assert row is not None and row.message_metadata is not None
+        assert row.message_metadata["commerce_ui"]["watch"] == card
+
+
+async def test_hidden_price_alert_side_question_preserves_pending_refund(
+    shop: ShopHttp, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = shop.browsers.first
+    browser = await _boot(client)
+    quoted = await _quoted(shop, client, browser)
+    paid = await _pay(shop, client, browser, await _order(shop, client, browser, quoted))
+    response = await client.post(
+        "/api/v1/guest/chat", headers=_BROWSER,
+        json={**_scope(browser), "message": "申请整单退款", "order_action": {
+            "action": "request_full_refund", "purchase_id": paid["purchase_id"],
+        }},
+    )
+    assert response.status_code == 200 and "确认退款" in response.json()["content"]
+
+    async def route(*args: Any, **kwargs: Any) -> LLMResponse:
+        return LLMResponse(content=json.dumps({"route": "support", "confidence": 0.97,
+                                               "reason": "price alert", "price_watch_only": True}),
+                           model="test")
+
+    monkeypatch.setattr(shop.provider, "generate", route)
+    reply = await _chat(client, browser, "以后耳机降价能提醒我吗？")
+    assert reply.status_code == 200 and "暂不提供价格提醒" in reply.json()["content"]
+    assert await _operations(shop, "refund") == 0
+    confirmed = await _chat(client, browser, "确认退款")
+    assert _ui(confirmed.json())["stage"] == "refunded"
+    assert await _operations(shop, "refund") == 1
 
 
 async def test_policy_detour_preserves_cart_and_agent_continues(shop: ShopHttp) -> None:

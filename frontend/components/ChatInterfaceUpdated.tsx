@@ -123,9 +123,9 @@ interface Message {
 }
 
 const WELCOME_EN =
-  "Welcome to Agent Store. Tell me what you need, compare options, or ask about returns. Orders and payments are simulated and require your confirmation.";
+  "Welcome to Agent Store. Tell me your needs, budget, and preferences to compare products and preview a bundle. You can also ask about returns or look up your simulated orders. Orders, payment, and full-order refunds require your confirmation.";
 const WELCOME_ZH =
-  "欢迎来到 Agent Store。告诉我你的需求，可以比较商品，也可以直接咨询售后。下单和付款均为模拟操作，需要你确认。";
+  "欢迎来到 Agent Store。告诉我用途、预算和偏好，我会帮你比较商品、试算组合，也可以直接咨询售后或查询你的模拟订单。下单、付款和整单退款都需要你确认。";
 
 const EXAMPLES = [
   { zh: "400 元内选一副降噪耳机，拆封试听能退吗？", en: "Help me choose noise-cancelling headphones under ¥400. Can I return them after opening?" },
@@ -296,9 +296,14 @@ function isFeedbackEligible(
 
 export function ChatInterfaceUpdated({
   showExecutionChain = false,
+  embeddedInStore = false,
+  entryRequest,
   onApiStatusChange,
 }: {
   showExecutionChain?: boolean;
+  /** The public storefront supplies its own title and connection status. */
+  embeddedInStore?: boolean;
+  entryRequest?: { kind: "shop" | "support"; id: number };
   /** Reports the live health-probe result upward — the landing header's
    * status line renders the real state instead of a hardcoded "online". */
   onApiStatusChange?: (status: ChatApiStatus) => void;
@@ -317,6 +322,16 @@ export function ChatInterfaceUpdated({
   ]);
   const [input, setInput] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
+  const handledEntry = useRef<number | undefined>(undefined);
+  useEffect(() => {
+    if (!entryRequest || handledEntry.current === entryRequest.id) return;
+    handledEntry.current = entryRequest.id;
+    if (entryRequest.kind === "support") {
+      const example = EXAMPLES[2];
+      setInput(previous => previous.trim() ? previous : (isEn ? example.en : example.zh));
+    }
+    inputRef.current?.focus({ preventScroll: true });
+  }, [entryRequest, isEn]);
   const [isLoading, setIsLoading] = useState(false);
   // Live agent status derived from trace events; null hides the line.
   // Visible step status keeps a 30s tool-calling turn from feeling frozen.
@@ -1095,6 +1110,30 @@ export function ChatInterfaceUpdated({
 
   const voiceLabels = isEn ? VOICE_LABELS_EN : VOICE_LABELS_ZH;
   const statusBar = isEn ? STATUS_BAR_EN : STATUS_BAR_ZH;
+  const voiceModeControls = (
+    <div className="flex items-center gap-1 text-xs" role="group" aria-label={isEn ? "Voice recording mode" : "录音方式"}>
+      <Button
+        variant={voiceMode === "manual" ? "default" : "outline"}
+        size="sm"
+        aria-pressed={voiceMode === "manual"}
+        onClick={() => setVoiceMode("manual")}
+        className={embeddedInStore ? "h-6 px-2" : "h-7"}
+      >
+        {!embeddedInStore && <Mic className="mr-1 h-3 w-3" />}
+        {voiceLabels.manual}
+      </Button>
+      <Button
+        variant={voiceMode === "auto" ? "default" : "outline"}
+        size="sm"
+        aria-pressed={voiceMode === "auto"}
+        onClick={() => setVoiceMode("auto")}
+        className={embeddedInStore ? "h-6 px-2" : "h-7"}
+      >
+        {!embeddedInStore && <Radio className="mr-1 h-3 w-3" />}
+        {voiceLabels.auto}
+      </Button>
+    </div>
+  );
   const placeholder = isEn ? PLACEHOLDER_EN : PLACEHOLDER_ZH;
   const voiceLanguage = isEn ? "en-US" : "zh-CN";
 
@@ -1128,38 +1167,18 @@ export function ChatInterfaceUpdated({
         className={
           showExecutionChain
             ? "flex h-[699px] flex-col lg:h-[calc(100dvh-12rem)] lg:min-h-[699px]"
-            : undefined
+            : embeddedInStore ? "rounded-none border-0 bg-transparent shadow-none" : undefined
         }
       >
-        <CardHeader>
-          <div className="flex items-center justify-between">
+        {!embeddedInStore && <CardHeader>
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <CardTitle>
               {isEn
-                ? "Agent Store · AI Shop Assistant"
-                : "Agent Store · AI 店员"}
+                ? "Shopping & support"
+                : "购物与客服"}
             </CardTitle>
-            <div className="flex items-center gap-4">
-              {/* Voice mode toggle */}
-              <div className="flex items-center gap-2 text-sm">
-                <Button
-                  variant={voiceMode === "manual" ? "default" : "outline"}
-                  size="sm"
-                  onClick={() => setVoiceMode("manual")}
-                  className="h-7"
-                >
-                  <Mic className="mr-1 h-3 w-3" />
-                  {voiceLabels.manual}
-                </Button>
-                <Button
-                  variant={voiceMode === "auto" ? "default" : "outline"}
-                  size="sm"
-                  onClick={() => setVoiceMode("auto")}
-                  className="h-7"
-                >
-                  <Radio className="mr-1 h-3 w-3" />
-                  {voiceLabels.auto}
-                </Button>
-              </div>
+            <div className="flex flex-wrap items-center gap-3">
+              {voiceModeControls}
 
               {/* API status */}
               <div className="flex items-center gap-2 text-sm text-muted-foreground">
@@ -1168,10 +1187,10 @@ export function ChatInterfaceUpdated({
               </div>
             </div>
           </div>
-        </CardHeader>
+        </CardHeader>}
         <CardContent
           className={
-            showExecutionChain ? "flex min-h-0 flex-1 flex-col" : undefined
+            showExecutionChain ? "flex min-h-0 flex-1 flex-col" : embeddedInStore ? "p-0" : undefined
           }
         >
           {guestLoading && (
@@ -1213,7 +1232,7 @@ export function ChatInterfaceUpdated({
             className={
               showExecutionChain
                 ? "flex min-h-0 flex-1 flex-col rounded-lg border"
-                : "flex h-[500px] flex-col rounded-lg border"
+                : embeddedInStore ? "flex h-[420px] min-h-0 flex-col sm:h-[500px]" : "flex h-[500px] flex-col rounded-lg border"
             }
           >
             {/* Messages */}
@@ -1242,7 +1261,7 @@ export function ChatInterfaceUpdated({
                     </div>
                   )}
                   <div
-                    className={`max-w-[80%] rounded-lg px-4 py-2 ${
+                    className={`${message.isWelcome ? "min-w-0 flex-1" : "max-w-[80%]"} rounded-lg px-3 py-2 sm:px-4 ${
                       message.role === "user"
                         ? "bg-primary text-primary-foreground"
                         : "bg-muted"
@@ -1253,11 +1272,11 @@ export function ChatInterfaceUpdated({
                         <Mic className="mt-0.5 h-3 w-3 shrink-0 opacity-70" />
                       )}
                       {message.isWelcome ? (
-                        <div id="chat-examples" style={{ scrollMarginTop: 80 }}>
+                        <div id="chat-examples" className="min-w-0 w-full" style={{ scrollMarginTop: 80 }}>
                           <p className="whitespace-pre-wrap text-sm">{isEn ? WELCOME_EN : WELCOME_ZH}</p>
-                          <div className="mt-3 flex flex-wrap gap-2">
-                            {EXAMPLES.map((example) => (
-                              <button key={example.zh} type="button" className="rounded-md border px-2 py-1 text-left text-xs"
+                          <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                            {EXAMPLES.map((example, index) => (
+                              <button key={example.zh} type="button" className={`min-w-0 rounded-md border bg-background px-3 py-2 text-left text-xs leading-relaxed transition-colors hover:border-primary hover:bg-card focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${index === 2 ? "sm:col-span-2" : ""}`}
                                 onClick={() => { setInput(previous => previous.trim() ? previous : (isEn ? example.en : example.zh)); inputRef.current?.focus(); }}>
                                 {isEn ? example.en : example.zh}
                               </button>
@@ -1597,7 +1616,7 @@ export function ChatInterfaceUpdated({
                 </button>
               </div>}
               {renderApprovals(approvals.filter(entry => !entry.messageLocalId))}
-              {watches.length > 0 && (
+              {SHOW_PRICE_WATCH_CARDS && watches.length > 0 && (
                 <div data-watch-section className="flex justify-start">
                   <div className="space-y-2">
                     {watches.map((entry) => (
@@ -1657,7 +1676,7 @@ export function ChatInterfaceUpdated({
               setShowLatest(false);
             }}>{isEn ? "Back to latest" : "回到最新"}</button>}
             {/* Input */}
-            <div id="chat-input" className="border-t p-4" style={{ scrollMarginTop: 80 }}>
+            <div id="chat-input" className={`border-t ${embeddedInStore ? "p-3" : "p-4"}`} style={{ scrollMarginTop: 80 }}>
               <div className="flex items-center gap-2">
                 {/* Voice Button */}
                 <VoiceButton
@@ -1684,7 +1703,7 @@ export function ChatInterfaceUpdated({
                       ? placeholder.online
                       : placeholder.offline
                   }
-                  className="flex-1 rounded-md border bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                  className="min-w-0 flex-1 rounded-md border bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
                 />
 
                 {/* Send Button */}
@@ -1729,11 +1748,16 @@ export function ChatInterfaceUpdated({
               )}
 
               {/* Status bar */}
-              <div className="mt-3 flex items-center justify-between">
-                <p className="text-xs text-muted-foreground">
+              <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                {embeddedInStore ? (
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs text-muted-foreground">{isEn ? "Voice input" : "语音输入"}</span>
+                    {voiceModeControls}
+                  </div>
+                ) : <p className="text-xs text-muted-foreground">
                   {voiceMode === "manual" ? statusBar.manual : statusBar.auto}
-                </p>
-                {apiStatus === "offline" && (
+                </p>}
+                {!embeddedInStore && apiStatus === "offline" && (
                   <p className="text-xs text-orange-600">
                     <strong>{isEn ? "API unavailable" : "API 不可用"}</strong> -{" "}
                     {statusBar.offline.replace(/^.*- /, "")}

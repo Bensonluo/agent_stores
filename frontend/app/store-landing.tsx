@@ -10,7 +10,7 @@
  * 0.207 on non-zh first visits). The server-exported `page.tsx` keeps the
  * metadata and shells out to this. */
 
-import { Fragment, useState, type ReactNode } from "react";
+import { Fragment, useState, type MouseEvent, type ReactNode } from "react";
 import { ChatErrorBoundary } from "@/components/ChatErrorBoundary";
 import { ChatInterfaceUpdated } from "@/components/ChatInterfaceUpdated";
 import { type ChatApiStatus } from "@/lib/chat-display";
@@ -21,11 +21,6 @@ import {
   type StoreCopy,
 } from "@/lib/i18n/store-copy";
 import styles from "./page.module.css";
-
-// SKU dot-grid motif: indigo cells, cyan every 3rd, outlined every 7th,
-// with a few "hot" amber glows — mirrors the OG cover's visual signature.
-const MOTIF_CELLS = Array.from({ length: 88 }, (_, index) => index + 1);
-const MOTIF_HOT = new Set([13, 25, 37, 55, 79]);
 
 function Segments({ parts }: { parts: CopySegment[] }) {
   return (
@@ -47,7 +42,7 @@ function Bi({
   role,
   children,
 }: {
-  as?: "span" | "div" | "h2" | "p";
+  as?: "span" | "div" | "h1" | "h2" | "p";
   className?: string;
   /** Passed to BOTH locale trees — the CSS-hidden one is excluded from the
    * accessibility tree, so `role="status"` live regions fire once. */
@@ -71,6 +66,15 @@ export function StoreLanding() {
   // The chat island lifts its health-probe verdict here; the header badge
   // renders the real state instead of a hardcoded "online".
   const [chatStatus, setChatStatus] = useState<ChatApiStatus>("checking");
+  const [entryRequest, setEntryRequest] = useState<{kind: "shop" | "support"; id: number}>();
+  const requestEntry = (kind: "shop" | "support", event: MouseEvent<HTMLAnchorElement>) => {
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    setEntryRequest((previous) => ({ kind, id: (previous?.id ?? 0) + 1 }));
+    // Native hash navigation can take focus back from the composer after
+    // the click. Scroll the chat into view and let its entry request focus it.
+    document.getElementById("chat-start")?.scrollIntoView({ block: "start" });
+  };
 
   return (
     <div className={styles.root}>
@@ -85,7 +89,7 @@ export function StoreLanding() {
             <span className={styles.brandDot} aria-hidden />
             Agent&nbsp;<span className={styles.brandStore}>Store</span>
           </div>
-          <Bi as="div" className={`${styles.barLinks} ${styles.mono}`}>
+          <Bi as="div" className={styles.barLinks}>
             {(copy, locale) => (
               <>
                 <button
@@ -118,144 +122,53 @@ export function StoreLanding() {
       </nav>
 
       <main>
-      <header className={styles.hero}>
-        <div className={styles.gridMotif} aria-hidden>
-          {MOTIF_CELLS.map((cell) => (
-            <i
-              key={cell}
-              className={MOTIF_HOT.has(cell) ? styles.hot : undefined}
-            />
-          ))}
-        </div>
-        <div className={styles.wrap}>
-          <Bi as="div" className={`${styles.kicker} ${styles.mono}`}>
-            {(copy) => (
-              <>
-                <span className={styles.kickerDot} aria-hidden />
-                {copy.hero.kicker}
-              </>
-            )}
-          </Bi>
-          <h1>
-            Agent <span>Store</span>
-          </h1>
-          <Bi as="div" className={styles.sub}>
-            {(copy) => copy.hero.sub}
-          </Bi>
-          <Bi as="p" className={styles.lede}>
-            {(copy) => <Segments parts={copy.hero.lede} />}
-          </Bi>
-          <Bi as="div" className={styles.ctaRow}>
-            {(copy) => (
-              <>
-                <a className={`${styles.btn} ${styles.btnPrimary}`} href="#chat-start">
-                  {copy.hero.ctaPrimary}
-                </a>
-                <a
-                  className={`${styles.btn} ${styles.btnGhost}`}
-                  href="https://github.com/Bensonluo/rag_chatbot"
-                >
-                  {copy.hero.ctaGhost}
-                </a>
-              </>
-            )}
-          </Bi>
-          <Bi as="div" className={`${styles.heroNote} ${styles.mono}`}>
-            {(copy) => copy.hero.note}
-          </Bi>
-        </div>
-      </header>
+      <section className={styles.hero} id="demo">
+        <div className={`${styles.wrap} ${styles.workbench}`}>
+          <header className={styles.intro}>
+            <Bi as="p" className={styles.kicker}>{(copy) => copy.hero.kicker}</Bi>
+            <Bi as="h1" className={styles.heroTitle}>{(copy) => copy.hero.sub}</Bi>
+            <Bi as="p" className={styles.lede}>
+              {(copy) => <Segments parts={copy.hero.lede} />}
+            </Bi>
+            <Bi as="div" className={styles.ctaRow}>
+              {(copy) => (
+                <>
+                  <a className={`${styles.btn} ${styles.btnPrimary}`} href="#chat-start" onClick={event => requestEntry("shop", event)}>
+                    {copy.hero.ctaPrimary}
+                  </a>
+                  <a className={`${styles.btn} ${styles.btnGhost}`} href="#chat-start" onClick={event => requestEntry("support", event)}>
+                    {copy.hero.ctaSupport}
+                  </a>
+                </>
+              )}
+            </Bi>
+            <Bi as="p" className={styles.heroNote}>{(copy) => copy.hero.note}</Bi>
+          </header>
 
-      <div className={styles.flow}>
-        <Bi as="div" className={`${styles.wrap} ${styles.flowStack}`}>
-          {(copy) => (
-            <>
-              <div className={`${styles.flowIn} ${styles.mono}`}>
-                <span className={styles.flowTag}>{copy.flow.buyTag}</span>
-                {copy.flow.buySteps.map((step, index) => (
-                  <Fragment key={step.label}>
-                    <span
-                      className={`${styles.step} ${step.gate ? styles.gate : ""}`}
-                    >
-                      <b>{step.label}</b>
-                    </span>
-                    {index < copy.flow.buySteps.length - 1 && (
-                      <span className={styles.arr} aria-hidden>
-                        →
-                      </span>
-                    )}
-                  </Fragment>
-                ))}
-              </div>
-              <div className={`${styles.flowIn} ${styles.mono}`}>
-                <span className={styles.flowTag}>{copy.flow.serviceTag}</span>
-                {copy.flow.serviceSteps.map((step, index) => (
-                  <Fragment key={step.label}>
-                    <span
-                      className={`${styles.step} ${step.gate ? styles.gate : ""}`}
-                    >
-                      <b>{step.label}</b>
-                    </span>
-                    {index < copy.flow.serviceSteps.length - 1 && (
-                      <span className={styles.arr} aria-hidden>
-                        →
-                      </span>
-                    )}
-                  </Fragment>
-                ))}
-              </div>
-            </>
-          )}
-        </Bi>
-      </div>
-
-      <section className={`${styles.sec} ${styles.demoSec}`} id="demo">
-        <div className={styles.wrap}>
-          <div className={`${styles.secKicker} ${styles.mono}`}>LIVE DEMO</div>
-          <Bi as="h2" className={styles.secH}>
-            {(copy) => copy.demo.h}
-          </Bi>
-          <Bi as="p" className={styles.secP}>
-            {(copy) => copy.demo.p}
-          </Bi>
-
-          <div id="chat-start" className={styles.chatPanel} style={{ scrollMarginTop: 80 }}>
+          <div id="chat-start" className={styles.chatPanel}>
             <div className={styles.chatHead}>
-              <Bi as="div" className={styles.who}>
-                {(copy) => (
-                  <>
-                    <span className={styles.whoDot} aria-hidden />
-                    {copy.demo.chatHead}
-                  </>
-                )}
-              </Bi>
+              <Bi as="h2" className={styles.who}>{(copy) => copy.demo.chatHead}</Bi>
               {/* role=status (implicit aria-live=polite, W3C ARIA22) so
                * screen readers hear the probe verdict change. */}
               <Bi
                 as="div"
                 role="status"
-                className={`${styles.status} ${styles.mono}`}
+                className={`${styles.status} ${chatStatus === "online" ? styles.statusOnline : chatStatus === "offline" ? styles.statusOffline : ""}`}
               >
                 {(copy) => `● ${copy.demo.status[chatStatus]}`}
               </Bi>
             </div>
             <div className={`${styles.livePad} dark`}>
               <ChatErrorBoundary>
-                <ChatInterfaceUpdated onApiStatusChange={setChatStatus} />
+                <ChatInterfaceUpdated embeddedInStore entryRequest={entryRequest} onApiStatusChange={setChatStatus} />
               </ChatErrorBoundary>
             </div>
           </div>
-          <Bi as="div" className={`${styles.demoCap} ${styles.mono}`}>
-            {(copy) => copy.demo.caption}
-          </Bi>
         </div>
       </section>
 
       <section className={`${styles.sec} ${styles.trustSec}`} id="trust">
         <div className={styles.wrap}>
-          <div className={`${styles.secKicker} ${styles.mono}`}>
-            WHY TRUST IT
-          </div>
           <Bi as="h2" className={styles.secH}>
             {(copy) => copy.trust.h}
           </Bi>
@@ -264,14 +177,8 @@ export function StoreLanding() {
           </Bi>
           <Bi as="div" className={styles.cards}>
             {(copy) =>
-              copy.trust.cards.map((card, index) => (
+              copy.trust.cards.map((card) => (
                 <div className={styles.card} key={card.title}>
-                  <div className={`${styles.num} ${styles.mono}`}>
-                    {String(index + 1).padStart(2, "0")}
-                  </div>
-                  <div className={styles.glyph} aria-hidden>
-                    {index === 0 ? "¥" : index === 1 ? "◔" : "⧉"}
-                  </div>
                   <h3>{card.title}</h3>
                   <p>
                     <Segments parts={card.body} />
@@ -285,9 +192,6 @@ export function StoreLanding() {
 
       <section className={`${styles.sec} ${styles.afterSec}`} id="service">
         <div className={styles.wrap}>
-          <div className={`${styles.secKicker} ${styles.mono}`}>
-            CUSTOMER SERVICE
-          </div>
           <Bi as="h2" className={styles.secH}>
             {(copy) => copy.service.h}
           </Bi>
@@ -306,7 +210,7 @@ export function StoreLanding() {
           </Bi>
           <Bi as="div" className={styles.loopCtas}>
             {(copy) => (
-              <a className={`${styles.btn} ${styles.btnPrimary}`} href="#chat-examples">
+              <a className={`${styles.btn} ${styles.btnPrimary}`} href="#chat-examples" onClick={event => requestEntry("support", event)}>
                 {copy.service.cta}
               </a>
             )}
@@ -316,29 +220,19 @@ export function StoreLanding() {
 
       <section className={styles.boundsSec}>
         <div className={styles.wrap}>
-          <div className={`${styles.secKicker} ${styles.mono}`}>
-            HARD BOUNDS
-          </div>
-          <Bi>
+          <Bi as="div">
             {(copy) => (
-              <h2 className={styles.secH} style={{ fontSize: 26 }}>
-                {copy.bounds.h}
-              </h2>
-            )}
-          </Bi>
-          <Bi>
-            {(copy) => (
-              <div
-                className={`${styles.bounds} ${styles.mono}`}
-                style={{ marginTop: 28 }}
-              >
-                {copy.bounds.items.map((item) => (
-                  <div className={styles.bound} key={item.k}>
-                    <span className={styles.v}>{item.v}</span>
-                    <span className={styles.k}>{item.k}</span>
-                  </div>
-                ))}
-              </div>
+              <details className={styles.details}>
+                <summary>{copy.bounds.h}</summary>
+                <div className={styles.bounds}>
+                  {copy.bounds.items.map((item) => (
+                    <div className={styles.bound} key={item.k}>
+                      <span className={styles.v}>{item.v}</span>
+                      <span className={styles.k}>{item.k}</span>
+                    </div>
+                  ))}
+                </div>
+              </details>
             )}
           </Bi>
         </div>
@@ -351,10 +245,6 @@ export function StoreLanding() {
             <div>
               <div className={styles.footT}>
                 Agent <span>Store</span>
-              </div>
-              <div className={`${styles.footEn} ${styles.mono}`}>
-                product search · confirmed transactions · policy answers
-                with sources · human support
               </div>
             </div>
             <div className={styles.footR}>

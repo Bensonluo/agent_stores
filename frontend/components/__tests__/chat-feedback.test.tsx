@@ -214,7 +214,7 @@ test.each(['en', 'zh'])('cookie visitors in %s can rate completed replies withou
   localStorage.setItem('portfolio-locale', locale);
   history = [assistant(91), assistant(undefined), assistant(92, 'failed')];
   await mount();
-  expect(container.querySelectorAll('[role="group"]')).toHaveLength(1);
+  expect(container.querySelectorAll(`[role="group"][aria-label="${locale === 'en' ? 'Rate this reply' : '评价这条回复'}"]`)).toHaveLength(1);
   expect(container.textContent).not.toContain(locale === 'en' ? 'Sign in to rate this reply' : '登录后可评价');
   expect(feedbackCalls()).toHaveLength(0);
   expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/auth/'))).toBe(false);

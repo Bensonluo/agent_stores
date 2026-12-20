@@ -48,6 +48,7 @@ from app.services.chat.persistence import ChatMessagePersister
 from app.services.chat.session_identity import require_session_key
 from app.services.commerce.bundle_action import add_displayed_bundle, parse_bundle_action
 from app.services.commerce.bundles import BudgetError, build_bundle_options
+from app.services.commerce.capabilities import HIDDEN_PRICE_WATCH_POLICY
 from app.services.commerce.notification import NotificationDispatcher
 from app.services.commerce.policy_applicability import policy_checks
 from app.services.commerce.preferences import PreferenceMemoryService
@@ -197,6 +198,11 @@ brand_styles 必须提供 4–8 个 {brand, series} 组合、覆盖 2–4 个品
 
 ROUTE_PROMPT = """Classify the latest visitor message for an Agentic customer-service router.
 Return strict JSON: {"route":"shopping"|"support"|"mixed","confidence":0.0-1.0,"reason":"..."}.
+Include "price_watch_only": true when the latest message solely requests a future
+price alert (creating, listing, cancelling or asking whether alerts are available).
+Route such a request to shopping. Do not mark current price lookup, budget, discounts,
+price protection, product comparison, shipment tracking, or refund questions as alerts.
+Do not mark this field true if the visitor also asks for a supported shopping or support action.
 When an order refund confirmation is pending, include refund_scope as one of
 "partial", "full", "other", or "unknown". Use partial when the user changes
 the refund to an item, subset, or quantity. Use other for a policy question or
@@ -810,6 +816,7 @@ class CommerceRouteDecision:
     policy_question: str | None = None
     refund_scope: str | None = None
     policy_relation: str = "general"
+    price_watch_only: bool = False
 
 
 class CommerceConversation:
@@ -937,6 +944,7 @@ class CommerceConversation:
                 )
         context: dict[str, Any] = {
             "message": message,
+            "price_watches_available": self._price_watches_enabled,
             "current_purchase": None
             if purchase is None
             else {
@@ -964,6 +972,14 @@ class CommerceConversation:
                     ]
                 )
             decision = self._parse_route_response(response)
+            if decision.price_watch_only and not self._price_watches_enabled:
+                # The model recognizes the visitor's intent, but public capability
+                # availability is a server fact. Do not send an alert-only turn
+                # to a planner that could overpromise or create a shopping task.
+                return CommerceRouteDecision(
+                    route="shopping", confidence=decision.confidence,
+                    reason="price alerts unavailable", price_watch_only=True,
+                )
             if context.get("refund_confirmation_pending"):
                 scope = decision.refund_scope or "unknown"
                 if scope in {"partial", "unknown"}:
@@ -1027,6 +1043,7 @@ class CommerceConversation:
             refund_scope=decision.get("refund_scope") if decision.get("refund_scope") in
             {"full", "partial", "other", "unknown"} else None,
             policy_relation="required" if decision.get("policy_relation") == "required" else "general",
+            price_watch_only=route != "mixed" and decision.get("price_watch_only") is True,
         )
 
     async def should_handle(self, owner: int, message: str) -> bool:
@@ -1929,6 +1946,7 @@ class CommerceConversation:
         policy_question: str | None = None,
         policy_relation: str = "general",
         policy_answer: Callable[[str], Awaitable[tuple[str, list[dict[str, Any]]]]] | None = None,
+        price_watch_only: bool = False,
     ) -> CommerceReply:
         if sum(item is not None for item in (approval_action, shopping_action, order_action)) > 1:
             raise ValidationError("Only one structured action may be submitted")
@@ -1948,6 +1966,36 @@ class CommerceConversation:
                 message = "Request full-order refund" if english else "申请整单退款"
         async with self.coordinator.hold(session_id):
             await self.validate(owner, session_id, key, write=True)
+            if price_watch_only and not self._price_watches_enabled and not any(
+                item is not None for item in (approval_action, shopping_action, order_action, policy_question)
+            ):
+                content = (
+                    "Price alerts are not available in this demo. You can ask me to check current prices or find items within your budget."
+                    if is_english(message) else
+                    "当前演示暂不提供价格提醒。你可以随时向我查询商品现价，或告诉我预算，帮你挑选合适商品。"
+                )
+                # A capability question does not resume, start or fence an existing
+                # purchase or staged refund. Persist only its real conversational turn.
+                persist_started = perf_counter()
+                if on_trace is not None:
+                    on_trace(TraceEvent(stage="cs.persistence", status="start"))
+                try:
+                    receipt = await self.persister.persist_turn(
+                        session_id, owner, message, content, intent="shopping",
+                        metadata={"commerce_ui": None, "executed_tools": [],
+                                  "agent_outcome": "price_watch_unavailable",
+                                  "commerce_mode": "mock", "planner_mode": "server_step"},
+                    )
+                except BaseException as exc:
+                    if on_trace is not None:
+                        on_trace(TraceEvent(stage="cs.persistence", status="error",
+                                            ms=(perf_counter() - persist_started) * 1000,
+                                            detail={"error_type": type(exc).__name__}))
+                    raise
+                if on_trace is not None:
+                    on_trace(TraceEvent(stage="cs.persistence", status="end",
+                                        ms=(perf_counter() - persist_started) * 1000))
+                return CommerceReply(content, None, receipt)
             # The accepted shopping task owns this conversation even when its
             # planner never returns. Purchase state does not depend on this
             # diagnostic metadata or on a committed assistant message.
@@ -2434,8 +2482,7 @@ class CommerceConversation:
                     + (
                         ""
                         if self._price_watches_enabled
-                        else "\n价格提醒功能当前不对访客开放。不要主动推荐或声称可以创建、"
-                        "查询、取消或发送价格提醒；若用户明确要求，简洁说明当前不可用。"
+                        else "\n" + HIDDEN_PRICE_WATCH_POLICY
                     ),
                 )
                 unsupported = await self._unsupported_domains(session_id, owner)

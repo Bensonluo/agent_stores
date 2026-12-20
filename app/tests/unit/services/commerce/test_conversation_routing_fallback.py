@@ -172,6 +172,19 @@ async def test_healthy_llm_verdict_wins_over_rules(purchases):
 
 
 @pytest.mark.asyncio
+async def test_price_watch_only_verdict_does_not_swallow_mixed_supported_request(purchases):
+    decision = await _route(
+        RouterStub(content='{"route":"mixed","confidence":0.91,"reason":"compare and policy",'
+                           '"policy_question":"Can I return it?","price_watch_only":true}'),
+        purchases,
+        "帮我挑耳机，降价通知我，能退吗？",
+    )
+    assert decision.route == "mixed"
+    assert decision.policy_question == "Can I return it?"
+    assert decision.price_watch_only is False
+
+
+@pytest.mark.asyncio
 async def test_fallback_event_is_logged(purchases, caplog):
     provider = RouterStub(error=RuntimeError("router LLM exploded"))
     with caplog.at_level("WARNING", logger="app.services.commerce.conversation"):

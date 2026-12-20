@@ -64,6 +64,7 @@ from app.services.chat.citations import (
     normalize_citations,
     sources_from_citations,
 )
+from app.services.commerce.capabilities import HIDDEN_PRICE_WATCH_POLICY
 from app.services.dialogue.boundary import classify_boundary, record_boundary_refusal, refusal_text
 from app.services.dialogue.emotion import assess_emotion, trajectory_escalation
 from app.services.dialogue.funnel_metrics import (
@@ -2565,10 +2566,7 @@ class NodeFactory:
 
         context_note = ""
         if config and (config.get("configurable") or {}).get("guest_support"):
-            context_note = (
-                "价格提醒目前不对访客开放，不要主动推荐或承诺提供；"
-                "用户明确询问时，简洁说明当前不可用。"
-            )
+            context_note = HIDDEN_PRICE_WATCH_POLICY
         filled = state.get("filled_slots") or {}
         if not state.get("task_executed"):
             # A pronominal target is resolved here exactly as in the slot
@@ -3636,9 +3634,8 @@ class NodeFactory:
                     configurable["prompt_variant"] = assignment.serving_id
         if config and (config.get("configurable") or {}).get("guest_support"):
             persona += (
-                "\n价格提醒目前不对访客开放，不要主动推荐或承诺提供；"
-                "用户明确询问时，简洁说明当前不可用。"
-                "本店是模拟演示，没有真实支付、物流或 App。订单配送费以本店报价为准，"
+                "\n" + HIDDEN_PRICE_WATCH_POLICY
+                + "\n本店是模拟演示，没有真实支付、物流或 App。订单配送费以本店报价为准，"
                 "退货运费与配送费不同。通用政策请标明适用范围，无法核实的事项不要承诺。"
                 "本店已模拟付款订单仅支持整单模拟退款，经用户再次确认后办理。"
             )
