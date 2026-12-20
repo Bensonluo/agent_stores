@@ -67,7 +67,9 @@ async def test_explicit_order_number_wins_over_wrong_planner_target(shop):
     service, maker = shop
     first, second = await _paid(service), await _paid(service)
     key = await _session_key(maker, 1)
-    conversation = _conversation(service, maker, ToolLayerGatePlanner("refund_order", {"purchase_id": first.purchase_id}))
+    conversation = _conversation(
+        service, maker, ToolLayerGatePlanner("refund_order", {"purchase_id": first.purchase_id})
+    )
     reply = await conversation.respond(OWNER, 1, key, f"申请退款，订单 {_payment(second).order_id}")
     pending = await _pending(maker)
     assert pending is not None and pending["purchase_id"] == second.purchase_id
@@ -78,11 +80,15 @@ async def test_explicit_order_number_wins_over_wrong_planner_target(shop):
 
 
 @pytest.mark.parametrize("new_target", ["o_doesnotexist", "o_first 和 o_second"])
-async def test_invalid_or_multiple_explicit_order_numbers_cancel_pending_with_notice(shop, new_target):
+async def test_invalid_or_multiple_explicit_order_numbers_cancel_pending_with_notice(
+    shop, new_target
+):
     service, maker = shop
     first, _ = await _paid(service), await _paid(service)
     key = await _session_key(maker, 1)
-    conversation = _conversation(service, maker, ToolLayerGatePlanner("refund_order", {"purchase_id": first.purchase_id}))
+    conversation = _conversation(
+        service, maker, ToolLayerGatePlanner("refund_order", {"purchase_id": first.purchase_id})
+    )
     await conversation.respond(OWNER, 1, key, "退之前的订单")
     assert await _pending(maker) is not None
     conversation.provider = ToolLayerGatePlanner("refund_order", {"purchase_id": first.purchase_id})
@@ -92,11 +98,19 @@ async def test_invalid_or_multiple_explicit_order_numbers_cancel_pending_with_no
     assert not await _refund_operations(maker)
 
 
-@pytest.mark.parametrize("message", [
-    "请别申请退款，订单 o_123", "请勿退款 订单 o_123", "如果退款订单 o_123 会怎样",
-    "订单 o_123 可以退款吗？", "只退其中一件订单 o_123", "请帮我申请其他商家订单 o_123 的退款",
-    "Don't refund order o_123", "What is the refund policy for order o_123?",
-])
+@pytest.mark.parametrize(
+    "message",
+    [
+        "请别申请退款，订单 o_123",
+        "请勿退款 订单 o_123",
+        "如果退款订单 o_123 会怎样",
+        "订单 o_123 可以退款吗？",
+        "只退其中一件订单 o_123",
+        "请帮我申请其他商家订单 o_123 的退款",
+        "Don't refund order o_123",
+        "What is the refund policy for order o_123?",
+    ],
+)
 def test_unsafe_or_external_request_is_not_an_explicit_refund(message):
     assert explicit_refund_orders(message) == []
 
@@ -114,7 +128,9 @@ async def test_model_misfire_on_question_or_partial_keeps_pending_refund(shop, m
     service, maker = shop
     first, _ = await _paid(service), await _paid(service)
     key = await _session_key(maker, 1)
-    conversation = _conversation(service, maker, ToolLayerGatePlanner("refund_order", {"purchase_id": first.purchase_id}))
+    conversation = _conversation(
+        service, maker, ToolLayerGatePlanner("refund_order", {"purchase_id": first.purchase_id})
+    )
     await conversation.respond(OWNER, 1, key, "退之前的订单")
     before = await _pending(maker)
     conversation.provider = ToolLayerGatePlanner("refund_order", {"purchase_id": first.purchase_id})

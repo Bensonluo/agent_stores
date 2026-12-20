@@ -2,7 +2,7 @@
 
 import { productVariant } from "@/lib/product-variant";
 
-import { Fragment, useState, useEffect, useCallback, useRef } from "react";
+import { Fragment, useState, useEffect, useLayoutEffect, useCallback, useRef } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import {
@@ -344,10 +344,7 @@ export function ChatInterfaceUpdated({
   const [isLoading, setIsLoading] = useState(false);
   const [waitingLonger, setWaitingLonger] = useState(false);
   useEffect(() => {
-    if (!isLoading) {
-      setWaitingLonger(false);
-      return;
-    }
+    if (!isLoading) return;
     const timer = window.setTimeout(() => setWaitingLonger(true), 12000);
     return () => window.clearTimeout(timer);
   }, [isLoading]);
@@ -377,7 +374,9 @@ export function ChatInterfaceUpdated({
   const [watches, setWatches] = useState<WatchEntry[]>([]);
   const [shopping, setShopping] = useState<{ view: ShoppingView; stale: boolean; messageId: number | null } | null>(null);
   const shoppingRef = useRef(shopping);
-  shoppingRef.current = shopping;
+  useLayoutEffect(() => {
+    shoppingRef.current = shopping;
+  }, [shopping]);
   const [checkedPurchase, setCheckedPurchase] = useState<PurchaseStatus | null>(null);
   const [purchaseCheckError, setPurchaseCheckError] = useState(false);
   const [purchaseCheckTarget, setPurchaseCheckTarget] = useState<string | null>(null);
@@ -790,6 +789,7 @@ export function ChatInterfaceUpdated({
           timestamp: new Date().toISOString(),
         },
       ]);
+      setWaitingLonger(false);
       setIsLoading(true);
       setVoiceError(null);
 

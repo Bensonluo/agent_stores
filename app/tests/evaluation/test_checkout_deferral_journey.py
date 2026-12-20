@@ -26,9 +26,17 @@ from app.tests.evaluation.test_guest_commerce_flow import shop as shop
 from app.tests.evaluation.test_guest_commerce_flow import visitors as visitors
 
 
-@pytest.mark.parametrize("message", [
-    "暂不支付", "不取消下单", "可以取消下单吗？", "退货运费怎么算？", "取消退款", "do not cancel the order",
-])
+@pytest.mark.parametrize(
+    "message",
+    [
+        "暂不支付",
+        "不取消下单",
+        "可以取消下单吗？",
+        "退货运费怎么算？",
+        "取消退款",
+        "do not cancel the order",
+    ],
+)
 def test_unrelated_or_ambiguous_turn_does_not_defer_checkout(message: str) -> None:
     assert not defers_checkout(message)
 
@@ -39,35 +47,60 @@ def test_other_store_order_is_not_intercepted_as_this_store_lookup() -> None:
 
 
 @pytest.mark.parametrize("stream", [False, True])
-@pytest.mark.parametrize("message", ["暂不下单。", "先不结算了", "cancel the checkout", "Not placing this order now."])
+@pytest.mark.parametrize(
+    "message", ["暂不下单。", "先不结算了", "cancel the checkout", "Not placing this order now."]
+)
 async def test_deferred_checkout_is_not_confirmed_by_later_acknowledgement(
-    shop: ShopHttp, stream: bool, message: str,
+    shop: ShopHttp,
+    stream: bool,
+    message: str,
 ) -> None:
     client = shop.browsers.first
     browser = await _boot(client)
     quoted = await _quoted(shop, client, browser)
     before = next(block["cart"]["lines"] for block in quoted["blocks"] if block["type"] == "cart")
-    deferred, content = _turn_payload(await _chat(client, browser, message, stream=stream), stream=stream)
+    deferred, content = _turn_payload(
+        await _chat(client, browser, message, stream=stream), stream=stream
+    )
     view = _ui(deferred)
     assert view["stage"] == "cart" and view["approval"] is None
-    assert next(block["cart"]["lines"] for block in view["blocks"] if block["type"] == "cart") == before
+    assert (
+        next(block["cart"]["lines"] for block in view["blocks"] if block["type"] == "cart")
+        == before
+    )
     assert "cart" in content.lower() if message.isascii() else "购物车" in content
 
     _turn_payload(await _chat(client, browser, "确认", stream=stream), stream=stream)
     assert await _counts(shop) == {"order": 0, "payment": 0}
     assert _ui((await _status(client, browser, view["purchase_id"])).json())["stage"] == "cart"
-    keys = ("action", "purchase_id", "purchase_version", "generation", "quote_hash", "total_minor", "currency")
+    keys = (
+        "action",
+        "purchase_id",
+        "purchase_version",
+        "generation",
+        "quote_hash",
+        "total_minor",
+        "currency",
+    )
     old_approval = {key: quoted["approval"][key] for key in keys}
     stale = await client.post(
-        "/api/v1/guest/chat" + ("/stream" if stream else ""), headers=_BROWSER,
-        json={**_scope(browser), "message": "确认下单", "include_completion": True, "approval_action": old_approval},
+        "/api/v1/guest/chat" + ("/stream" if stream else ""),
+        headers=_BROWSER,
+        json={
+            **_scope(browser),
+            "message": "确认下单",
+            "include_completion": True,
+            "approval_action": old_approval,
+        },
     )
     _, stale_content = _turn_payload(stale, stream=stream)
     assert "变化" in stale_content
     assert await _counts(shop) == {"order": 0, "payment": 0}
 
     # Policy questions after deferral should not resurrect the old quote.
-    policy = await _chat(client, browser, "退货政策是什么？", stream=stream, shop=shop, route="support")
+    policy = await _chat(
+        client, browser, "退货政策是什么？", stream=stream, shop=shop, route="support"
+    )
     policy_payload, policy_content = _turn_payload(policy, stream=stream)
     assert policy_payload.get("ui") is None
     assert "确认下单" not in policy_content
@@ -75,19 +108,29 @@ async def test_deferred_checkout_is_not_confirmed_by_later_acknowledgement(
 
     fresh, _ = _turn_payload(await _chat(client, browser, "重新结算", stream=stream), stream=stream)
     assert _ui(fresh)["stage"] == "quoted"
-    ordered, _ = _turn_payload(await _chat(client, browser, "确认下单", stream=stream), stream=stream)
+    ordered, _ = _turn_payload(
+        await _chat(client, browser, "确认下单", stream=stream), stream=stream
+    )
     assert _ui(ordered)["stage"] == "awaiting_payment"
     assert (await _counts(shop))["order"] == 1
     payment = next(block for block in _ui(ordered)["blocks"] if block["type"] == "payment")
     assert payment["status"] != "paid"
 
 
-@pytest.mark.parametrize(("message", "answer"), [
-    ("先不结算。请问退货运费谁承担？", "退货运费由责任方承担。"),
-    ("先不下单，退货运费谁承担？", "退货运费由责任方承担。"),
-    ("Not placing this order now. Who pays return shipping?", "The responsible party pays return shipping."),
-])
-async def test_deferral_and_policy_question_are_both_handled(shop: ShopHttp, monkeypatch: pytest.MonkeyPatch, message: str, answer: str) -> None:
+@pytest.mark.parametrize(
+    ("message", "answer"),
+    [
+        ("先不结算。请问退货运费谁承担？", "退货运费由责任方承担。"),
+        ("先不下单，退货运费谁承担？", "退货运费由责任方承担。"),
+        (
+            "Not placing this order now. Who pays return shipping?",
+            "The responsible party pays return shipping.",
+        ),
+    ],
+)
+async def test_deferral_and_policy_question_are_both_handled(
+    shop: ShopHttp, monkeypatch: pytest.MonkeyPatch, message: str, answer: str
+) -> None:
     client = shop.browsers.first
     browser = await _boot(client)
     quoted = await _quoted(shop, client, browser)
@@ -107,14 +150,23 @@ async def test_deferral_and_policy_question_are_both_handled(shop: ShopHttp, mon
 
 @pytest.mark.parametrize("identifier", ["NO-SUCH-ORDER-2026", "o_1234567890abcdef"])
 @pytest.mark.parametrize("stream", [False, True])
-async def test_order_lookup_does_not_repeat_current_quote(shop: ShopHttp, identifier: str, stream: bool) -> None:
+async def test_order_lookup_does_not_repeat_current_quote(
+    shop: ShopHttp, identifier: str, stream: bool
+) -> None:
     client = shop.browsers.first
     browser = await _boot(client)
     quoted = await _quoted(shop, client, browser)
-    payload, content = _turn_payload(await _chat(
-        client, browser, f"我要查询订单 {identifier}，如果不存在请直接告诉我。", stream=stream,
-        shop=shop, plan={"tool": "purchase_status", "arguments": {}},
-    ), stream=stream)
+    payload, content = _turn_payload(
+        await _chat(
+            client,
+            browser,
+            f"我要查询订单 {identifier}，如果不存在请直接告诉我。",
+            stream=stream,
+            shop=shop,
+            plan={"tool": "purchase_status", "arguments": {}},
+        ),
+        stream=stream,
+    )
     assert "没有找到" in content
     assert payload.get("ui") is None
     assert _ui((await _status(client, browser, quoted["purchase_id"])).json())["stage"] == "quoted"
@@ -123,7 +175,9 @@ async def test_order_lookup_does_not_repeat_current_quote(shop: ShopHttp, identi
 
 @pytest.mark.parametrize("stage", ["none", "shopping", "cart"])
 @pytest.mark.parametrize("stream", [False, True])
-async def test_missing_order_lookup_at_other_purchase_stages(shop: ShopHttp, stage: str, stream: bool) -> None:
+async def test_missing_order_lookup_at_other_purchase_stages(
+    shop: ShopHttp, stage: str, stream: bool
+) -> None:
     client = shop.browsers.first
     browser = await _boot(client)
     current = None
@@ -132,27 +186,51 @@ async def test_missing_order_lookup_at_other_purchase_stages(shop: ShopHttp, sta
     elif stage == "cart":
         quoted = await _quoted(shop, client, browser)
         async with shop.browsers.case.maker() as db:
-            owner = await db.scalar(select(ChatSession.user_id).where(ChatSession.id == browser["session"]["id"]))
-        current = (await shop.service.defer_checkout(owner, quoted["purchase_id"], quoted["version"])).model_dump(mode="json")
-    payload, content = _turn_payload(await _chat(
-        client, browser, "我要查询订单 NO-SUCH-ORDER-2026，如果不存在请直接告诉我。", stream=stream,
-    ), stream=stream)
+            owner = await db.scalar(
+                select(ChatSession.user_id).where(ChatSession.id == browser["session"]["id"])
+            )
+        current = (
+            await shop.service.defer_checkout(owner, quoted["purchase_id"], quoted["version"])
+        ).model_dump(mode="json")
+    payload, content = _turn_payload(
+        await _chat(
+            client,
+            browser,
+            "我要查询订单 NO-SUCH-ORDER-2026，如果不存在请直接告诉我。",
+            stream=stream,
+        ),
+        stream=stream,
+    )
     assert "没有找到" in content and "其他商家" in content
     assert payload.get("ui") is None
     if current is not None:
-        assert _ui((await _status(client, browser, current["purchase_id"])).json())["stage"] == stage
+        assert (
+            _ui((await _status(client, browser, current["purchase_id"])).json())["stage"] == stage
+        )
     assert await _counts(shop) == {"order": 0, "payment": 0}
 
 
 async def test_lookup_paid_order_while_another_purchase_is_quoted(shop: ShopHttp) -> None:
     client = shop.browsers.first
     browser = await _boot(client)
-    paid = await _pay(shop, client, browser, await _order(shop, client, browser, await _quoted(shop, client, browser)))
+    paid = await _pay(
+        shop,
+        client,
+        browser,
+        await _order(shop, client, browser, await _quoted(shop, client, browser)),
+    )
     order_id = next(block["order_id"] for block in paid["blocks"] if block["type"] == "payment")
     async with shop.browsers.case.maker() as db:
-        owner = await db.scalar(select(ChatSession.user_id).where(ChatSession.id == browser["session"]["id"]))
+        owner = await db.scalar(
+            select(ChatSession.user_id).where(ChatSession.id == browser["session"]["id"])
+        )
     started = await shop.service.start(owner)
-    cart = await shop.service.update_cart_lines(owner, started.purchase_id, [CartLineSelection(sku_id="ANC-02", quantity=1)], started.version)
+    cart = await shop.service.update_cart_lines(
+        owner,
+        started.purchase_id,
+        [CartLineSelection(sku_id="ANC-02", quantity=1)],
+        started.version,
+    )
     quoted = await shop.service.prepare_checkout(owner, cart.purchase_id, cart.version)
     response = await _chat(client, browser, f"查询订单 {order_id} 的状态")
     assert response.status_code == 200
@@ -162,12 +240,16 @@ async def test_lookup_paid_order_while_another_purchase_is_quoted(shop: ShopHttp
 
 
 @pytest.mark.parametrize("stream", [False, True])
-async def test_expired_quote_can_be_refreshed_by_referring_to_current_cart(shop: ShopHttp, stream: bool) -> None:
+async def test_expired_quote_can_be_refreshed_by_referring_to_current_cart(
+    shop: ShopHttp, stream: bool
+) -> None:
     client = shop.browsers.first
     browser = await _boot(client)
     old = await _quoted(shop, client, browser)
     shop.clock.advance(301)
-    payload, _ = _turn_payload(await _chat(client, browser, "请重新结算当前购物车", stream=stream), stream=stream)
+    payload, _ = _turn_payload(
+        await _chat(client, browser, "请重新结算当前购物车", stream=stream), stream=stream
+    )
     fresh = _ui(payload)
     assert fresh["stage"] == "quoted" and fresh["version"] > old["version"]
     assert fresh["approval"]["quote_hash"] != old["approval"]["quote_hash"]
