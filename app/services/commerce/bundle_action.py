@@ -89,6 +89,14 @@ async def add_displayed_bundle(
     }
     if any(facts[line.sku_id].unit_price_minor != line.unit_price_minor for line in bundle.lines):
         raise ConflictError("方案价格已变化，请重新核算。")
+    # Older saved previews may lack attribute snapshots altogether. Compare
+    # only facts actually captured in the preview, so newly supplied details
+    # do not make a previously unknown specification look like a change.
+    if any(
+        any(facts[line.sku_id].attributes.get(key) != value for key, value in line.attributes.items())
+        for line in bundle.lines
+    ):
+        raise ConflictError("方案商品规格已变化，请重新核算。")
     from app.services.commerce.policy_applicability import require_supported_additions
 
     await require_supported_additions(conversation, owner, session_id, current.purchase_id, current.version, list(facts))

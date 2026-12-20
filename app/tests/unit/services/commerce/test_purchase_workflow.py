@@ -145,6 +145,52 @@ async def test_full_journey_needs_separate_order_and_payment_confirmations(shop)
     assert (await s.status(1, paid.purchase_id)).stage == "paid"
 
 
+async def test_deferred_quote_preserves_cart_and_requires_a_fresh_checkout(shop):
+    service, _, maker, _ = shop
+    original = await quoted(service)
+    original_cart = next(b.cart for b in original.blocks if b.type == "cart")
+    with pytest.raises(ConflictError):
+        await service.defer_checkout(2, original.purchase_id, original.version)
+    deferred = await service.defer_checkout(1, original.purchase_id, original.version)
+    assert deferred.stage == "cart" and deferred.approval is None
+    assert deferred.version == original.version + 1
+    assert next(b.cart for b in deferred.blocks if b.type == "cart") == original_cart
+    assert not any(b.type == "quote" for b in deferred.blocks)
+    with pytest.raises(ConflictError):
+        await service.commit_checkout(1, original.purchase_id, original.version)
+    with pytest.raises(ConflictError):
+        await service.defer_checkout(1, original.purchase_id, original.version)
+    assert await counts(maker) == {"order": 0, "payment": 0}
+    fresh = await service.prepare_checkout(1, deferred.purchase_id, deferred.version)
+    assert fresh.stage == "quoted" and fresh.approval is not None
+    ordered = await service.commit_checkout(1, fresh.purchase_id, fresh.version)
+    assert ordered.stage == "awaiting_payment"
+    with pytest.raises(ConflictError):
+        await service.defer_checkout(1, ordered.purchase_id, ordered.version)
+
+
+async def test_defer_cannot_erase_an_order_already_being_submitted(shop, monkeypatch):
+    service, port, _, _ = shop
+    view = await quoted(service)
+    entered, release = asyncio.Event(), asyncio.Event()
+    create_order = port.create_order
+
+    async def held(*args, **kwargs):
+        entered.set()
+        await asyncio.wait_for(release.wait(), 3)
+        return await create_order(*args, **kwargs)
+
+    monkeypatch.setattr(port, "create_order", held)
+    pending = asyncio.create_task(service.commit_checkout(1, view.purchase_id, view.version))
+    try:
+        await asyncio.wait_for(entered.wait(), 3)
+        with pytest.raises(ConflictError):
+            await service.defer_checkout(1, view.purchase_id, view.version)
+    finally:
+        release.set()
+    assert (await pending).stage == "awaiting_payment"
+
+
 async def test_views_are_facts_only_and_never_publish_button_actions(shop):
     s, _, m, _ = shop
     v = await quoted(s)
@@ -246,6 +292,27 @@ async def test_expired_quote_needs_a_new_confirmation_of_a_fresh_quote(shop):
     ordered = await s.commit_checkout(1, v.purchase_id, expected_version=fresh.version)
     assert ordered.stage == "awaiting_payment"
     assert (await counts(m))["order"] == 1
+
+
+@pytest.mark.parametrize("expired", [False, True])
+async def test_requote_preserves_cart_and_never_changes_an_existing_order(shop, expired):
+    service, _, maker, clock = shop
+    original = await quoted(service)
+    original_cart = next(b.cart for b in original.blocks if b.type == "cart")
+    if expired:
+        clock.now += timedelta(seconds=31)
+    fresh = await service.prepare_checkout(1, original.purchase_id, original.version)
+    assert fresh.stage == "quoted" and quote_id(fresh) != quote_id(original)
+    assert next(b.cart for b in fresh.blocks if b.type == "cart") == original_cart
+    assert await counts(maker) == {"order": 0, "payment": 0}
+    with pytest.raises(ConflictError):
+        await service.commit_checkout(1, fresh.purchase_id, original.version)
+    ordered = await service.commit_checkout(1, fresh.purchase_id, fresh.version)
+    assert ordered.stage == "awaiting_payment"
+    with pytest.raises(ConflictError):
+        await service.prepare_checkout(1, ordered.purchase_id, ordered.version)
+    assert (await service.status(1, ordered.purchase_id)).stage == "awaiting_payment"
+    assert (await counts(maker))["order"] == 1
 
 
 async def test_order_accept_timeout_recovers_via_read_and_never_hides_a_payment(shop):

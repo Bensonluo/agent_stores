@@ -2,17 +2,42 @@
  * Minimal markdown-subset renderer for assistant replies.
  *
  * Covers the constrained markup the backend emits in chat replies:
- * `**bold**` inline spans, `- ` / `• ` bullet lines, and paragraphs
+ * `**bold**` inline spans, `- ` / `• ` bullet lines, tables, and paragraphs
  * separated by blank lines. Everything renders through React text
  * nodes, so there is no HTML injection surface.
  */
 
 import { useMemo, type ReactNode } from 'react';
 
-type Block = { kind: 'para'; text: string } | { kind: 'list'; items: string[] };
+type Block = { kind: 'para'; text: string } | { kind: 'list'; items: string[] }
+  | { kind: 'table'; header: string[]; rows: string[][] };
 
 const LIST_LINE = /^(?:[-•])\s+/;
 const BOLD = /\*\*([^*]+)\*\*/;
+
+// Recognize only pipe tables with a valid delimiter row. Escaped pipes are
+// literal cell content; malformed or incomplete lines remain ordinary text.
+function tableCells(line: string): string[] | null {
+  let value = line.trim();
+  if (!value.includes('|')) return null;
+  if (value.startsWith('|')) value = value.slice(1);
+  if (/(?<!\\)\|$/.test(value)) value = value.slice(0, -1);
+  const cells: string[] = [];
+  let cell = '';
+  for (let i = 0; i < value.length; i++) {
+    if (value[i] === '\\' && value[i + 1] === '|') {
+      cell += '|';
+      i++;
+    } else if (value[i] === '|') {
+      cells.push(cell.trim());
+      cell = '';
+    } else {
+      cell += value[i];
+    }
+  }
+  cells.push(cell.trim());
+  return cells;
+}
 
 function parseBlocks(source: string): Block[] {
   const blocks: Block[] = [];
@@ -32,8 +57,26 @@ function parseBlocks(source: string): Block[] {
     }
   };
 
-  for (const rawLine of source.split('\n')) {
-    const line = rawLine.trimEnd();
+  const lines = source.split('\n');
+  for (let index = 0; index < lines.length; index++) {
+    const line = lines[index].trimEnd();
+    const header = tableCells(line);
+    const separator = index + 1 < lines.length ? tableCells(lines[index + 1]) : null;
+    if (header && header.length > 1 && separator && separator.length === header.length
+        && separator.every(cell => /^:?-{3,}:?$/.test(cell))) {
+      flushPara();
+      flushList();
+      const rows: string[][] = [];
+      index++;
+      while (index + 1 < lines.length) {
+        const row = tableCells(lines[index + 1]);
+        if (!row || row.length !== header.length) break;
+        rows.push(row);
+        index++;
+      }
+      blocks.push({ kind: 'table', header, rows });
+      continue;
+    }
     if (LIST_LINE.test(line.trimStart())) {
       flushPara();
       list.push(line.trimStart().replace(LIST_LINE, ''));
@@ -63,7 +106,20 @@ export function RichText({ text, className }: { text: string; className?: string
   return (
     <div className={className ?? 'text-sm'}>
       {blocks.map((block, index) =>
-        block.kind === 'list' ? (
+        block.kind === 'table' ? (
+          <div key={`t${index}`} className="my-2 max-w-full overflow-x-auto">
+            <table className="w-full min-w-max border-collapse text-left text-sm">
+              <thead><tr>{block.header.map((cell, col) => (
+                <th key={col} scope="col" className="border px-2 py-1">{renderInline(cell, `h${index}-${col}`)}</th>
+              ))}</tr></thead>
+              <tbody>{block.rows.map((row, rowIndex) => (
+                <tr key={rowIndex}>{row.map((cell, col) => (
+                  <td key={col} className="border px-2 py-1">{renderInline(cell, `c${index}-${rowIndex}-${col}`)}</td>
+                ))}</tr>
+              ))}</tbody>
+            </table>
+          </div>
+        ) : block.kind === 'list' ? (
           <ul
             key={`l${index}`}
             className="my-1 list-disc space-y-1 pl-5 first:mt-0 last:mb-0"

@@ -342,6 +342,15 @@ export function ChatInterfaceUpdated({
     inputRef.current?.focus({ preventScroll: true });
   }, [entryRequest, isEn]);
   const [isLoading, setIsLoading] = useState(false);
+  const [waitingLonger, setWaitingLonger] = useState(false);
+  useEffect(() => {
+    if (!isLoading) {
+      setWaitingLonger(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setWaitingLonger(true), 12000);
+    return () => window.clearTimeout(timer);
+  }, [isLoading]);
   // Live agent status derived from trace events; null hides the line.
   // Visible step status keeps a 30s tool-calling turn from feeling frozen.
   const [turnStatusKey, setTurnStatusKey] = useState<TurnStatusKey | null>(null);
@@ -367,6 +376,8 @@ export function ChatInterfaceUpdated({
   const [approvalNow, setApprovalNow] = useState<number>(() => Date.now());
   const [watches, setWatches] = useState<WatchEntry[]>([]);
   const [shopping, setShopping] = useState<{ view: ShoppingView; stale: boolean; messageId: number | null } | null>(null);
+  const shoppingRef = useRef(shopping);
+  shoppingRef.current = shopping;
   const [checkedPurchase, setCheckedPurchase] = useState<PurchaseStatus | null>(null);
   const [purchaseCheckError, setPurchaseCheckError] = useState(false);
   const [purchaseCheckTarget, setPurchaseCheckTarget] = useState<string | null>(null);
@@ -423,7 +434,7 @@ export function ChatInterfaceUpdated({
 
   // A freshly delivered approval card: append once per purchase+action and
   // grey out earlier action cards of the same purchase (state advanced).
-  const acceptApproval = useCallback((approval: CommerceApproval, dismissedKey?: string, messageLocalId?: string) => {
+  const acceptApproval = useCallback((approval: CommerceApproval, dismissedKey?: string, messageLocalId?: string, preserveOtherPurchases = false) => {
     setApprovals((previous) => {
       const key = approvalKey(approval);
       const advanced = approval.action === "confirm_payment";
@@ -434,7 +445,7 @@ export function ChatInterfaceUpdated({
               entry.data.quote_hash !== approval.quote_hash || entry.data.generation !== approval.generation
             ? { ...entry, data: approval, status: "active" as ApprovalCardStatus, messageLocalId }
             : entry
-          : (entry.status === "active" || entry.status === "pending")
+          : (entry.status === "active" || entry.status === "pending") && !(preserveOtherPurchases && entry.data.purchase_id !== approval.purchase_id)
             ? { ...entry, status: (entry.data.purchase_id === approval.purchase_id && advanced && entry.data.action === "confirm_order" ? "done" : "unavailable") as ApprovalCardStatus }
             : entry,
       );
@@ -557,11 +568,19 @@ export function ChatInterfaceUpdated({
           purchaseVersions.current.set(snapshot.purchase_id, Math.max(knownVersion, snapshot.version));
         }
       }
-      const snapshotMessage = [...history.messages].reverse().find(message => message.shopping);
-      if (snapshotMessage?.shopping) {
-        const snapshot = snapshotMessage.shopping;
-        setShopping({ view: snapshot, stale: true, messageId: snapshotMessage.message_id ?? null });
-      }
+      // A recent answer may describe an older order. The active purchase is
+      // a server fact; history alone cannot determine which cart is current.
+      let active: Awaited<ReturnType<typeof GuestApi.getActivePurchase>> | undefined;
+      try { active = await GuestApi.getActivePurchase(scope, controller.signal); }
+      catch { active = undefined; }
+      if (!mounted.current || controller.signal.aborted || conversationStarted.current ||
+          guestRef.current?.session.session_key !== scope.session_key) return;
+      const snapshotMessage = active
+        ? [...history.messages].reverse().find(message => message.shopping?.purchase_id === active.purchase_id)
+        : active === undefined ? [...history.messages].reverse().find(message => message.shopping &&
+            ["shopping", "cart", "quoted"].includes(message.shopping.stage)) : undefined;
+      const snapshot = snapshotMessage?.shopping ?? active?.shopping;
+      if (snapshot) setShopping({ view: snapshot, stale: true, messageId: snapshotMessage?.message_id ?? null });
     } catch (error) {
       if (mounted.current && !controller.signal.aborted)
         setGuestError(
@@ -679,7 +698,7 @@ export function ChatInterfaceUpdated({
       ));
       if (result.approval) {
         setApprovalNow(Date.now());
-        acceptApproval(result.approval);
+        acceptApproval(result.approval, undefined, undefined, true);
       }
     } catch {
       if (mounted.current && !controller.signal.aborted && purchaseCheck.current === controller) setPurchaseCheckError(true);
@@ -806,22 +825,38 @@ export function ChatInterfaceUpdated({
 
         const onCompletion = (receipt: ChatCompletion) => {
           if (isCurrent()) {
+            // The persisted turn and its purchase snapshot are independent:
+            // an older snapshot must not replace newer state, but the answer
+            // itself still completed successfully.
+            completion = receipt;
             const incomingId = receipt.shopping?.purchase_id ?? receipt.approval?.purchase_id;
             const incomingVersion = receipt.shopping?.version ?? receipt.approval?.purchase_version;
+            const previousShopping = shoppingRef.current;
+            const historicalOrder = !!receipt.shopping && !!previousShopping &&
+              previousShopping.view.purchase_id !== receipt.shopping.purchase_id &&
+              ["shopping", "cart", "quoted"].includes(previousShopping.view.stage) &&
+              ["awaiting_payment", "processing", "paid", "refunded", "expired", "failed"].includes(receipt.shopping.stage);
             if (incomingId && incomingVersion != null) {
               const knownVersion = purchaseVersions.current.get(incomingId);
               if (knownVersion !== undefined && incomingVersion < knownVersion) return;
               purchaseVersions.current.set(incomingId, incomingVersion);
             }
-            completion = receipt;
             if (receipt.approval) {
               setApprovalNow(Date.now());
-              acceptApproval(receipt.approval, dismissedKey, assistantId);
+              acceptApproval(receipt.approval, dismissedKey, assistantId, historicalOrder);
             }
             if (!receipt.shopping && (approvalAction || shoppingAction || (orderAction && orderAction.action !== "view_return_policy"))) markUnverified();
             if (SHOW_PRICE_WATCH_CARDS && receipt.watch) acceptWatch(receipt.watch);
             if (receipt.shopping) {
-              setShopping({ view: receipt.shopping, stale: false, messageId: receipt.message_id });
+              const receivedShopping = receipt.shopping;
+              setShopping(previous => {
+                // Viewing or paying a different, already-created order must
+                // not replace the current cart's recoverable snapshot.
+                if (previous && previous.view.purchase_id !== receivedShopping.purchase_id &&
+                    ["shopping", "cart", "quoted"].includes(previous.view.stage) &&
+                    ["awaiting_payment", "processing", "paid", "refunded", "expired", "failed"].includes(receivedShopping.stage)) return previous;
+                return { view: receivedShopping, stale: false, messageId: receipt.message_id };
+              });
               updateReply({ shopping: receipt.shopping });
               const { purchase_id, stage } = receipt.shopping;
               if (purchase_id) {
@@ -829,7 +864,7 @@ export function ChatInterfaceUpdated({
                   entry.status === "dismissed" || entry.status === "done"
                     ? entry
                     : entry.data.purchase_id !== purchase_id
-                      ? { ...entry, status: "unavailable" as ApprovalCardStatus }
+                      ? historicalOrder ? entry : { ...entry, status: "unavailable" as ApprovalCardStatus }
                     : stage === "paid" || stage === "refunded" ||
                       (entry.data.action === "confirm_order" && (stage === "awaiting_payment" || stage === "processing"))
                       ? { ...entry, status: "done" as ApprovalCardStatus }
@@ -1512,7 +1547,9 @@ export function ChatInterfaceUpdated({
                     isEn={isEn}
                     busy={isLoading}
                     onCheckout={() => { void processMessage(isEn ? "Checkout" : "结算"); }}
-                    onRefresh={(reason) => { void processMessage(reason === 'availability'
+                    onRefresh={(reason, sku) => { void processMessage(reason === 'catalog' && sku
+                      ? (isEn ? `Please look up item ${sku} again, check its current specifications and price, and keep my current shopping requirements.` : `请重新查询商品 ${sku}，核对最新规格和价格，并保留当前选购需求。`)
+                      : reason === 'availability'
                       ? (isEn ? "Please adjust quantities or replace unavailable items, then refresh the combinations for my current needs." : "请调整数量或替换当前不可用的商品，根据我的需求重新核算组合方案。")
                       : (isEn ? "Please refresh the combinations for my current needs." : "请根据我当前的需求重新核算方案。")); }}
                     onChoose={(_bundle, index) => {
@@ -1569,7 +1606,7 @@ export function ChatInterfaceUpdated({
                 )}
                 {message.shopping?.purchase_id && purchaseReceipts.get(message.shopping.purchase_id) === message.id &&
                   checkedPurchase?.purchase_id !== message.shopping.purchase_id &&
-                  (["paid", "refunded", "expired", "failed"].includes(message.shopping.stage) ||
+                  (["paid", "refunded", "awaiting_payment", "expired", "failed"].includes(message.shopping.stage) ||
                     (shopping?.stale && shopping.messageId === message.messageId &&
                       ["shopping", "cart", "quoted", "awaiting_payment", "submitting", "processing", "unknown"].includes(message.shopping.stage))) && (
                     <div data-purchase-receipt={message.shopping.purchase_id}
@@ -1581,7 +1618,7 @@ export function ChatInterfaceUpdated({
                         data-purchase-recovery-check
                         className="rounded-md border px-3 py-1.5 disabled:opacity-50"
                         onClick={() => { if (message.shopping?.purchase_id) void checkPurchaseStatus(message.shopping.purchase_id); }}>
-                        {["paid", "refunded"].includes(message.shopping.stage)
+                        {["paid", "refunded", "awaiting_payment"].includes(message.shopping.stage)
                           ? (isEn ? "View this order" : "查看这笔订单")
                           : (isEn ? "Check purchase status" : "查询购买状态")}
                       </button>
@@ -1590,6 +1627,15 @@ export function ChatInterfaceUpdated({
                 {renderApprovals(approvals.filter(entry => entry.messageLocalId === message.id))}
                 </Fragment>
               ))}
+              {shopping?.stale && shopping.messageId === null && shopping.view.purchase_id &&
+                checkedPurchase?.purchase_id !== shopping.view.purchase_id &&
+                <div data-purchase-recovery className="w-full rounded-lg border p-3 text-sm">
+                  <p>{isEn ? "Your purchase may have changed. Check it before continuing." : "购买状态可能已变化，请先查询后继续。"}</p>
+                  <button type="button" data-purchase-recovery-check disabled={isLoading}
+                    onClick={() => { if (shopping.view.purchase_id) void checkPurchaseStatus(shopping.view.purchase_id); }}>
+                    {isEn ? "Check purchase status" : "查询购买状态"}
+                  </button>
+                </div>}
               {checkedPurchase && <section data-checked-purchase data-purchase-status-result className="w-full rounded-lg border p-3 text-sm">
                 <h3 className="font-medium">{isEn ? "Current purchase status" : "当前购买状态"}</h3>
                 <p>{checkedPurchase.blocked_approval_reason === "policy_unverified"
@@ -1625,7 +1671,11 @@ export function ChatInterfaceUpdated({
                   {isEn ? "Retry this lookup" : "重新查询这笔购买"}
                 </button>
               </div>}
-              {renderApprovals(approvals.filter(entry => !entry.messageLocalId))}
+              {renderApprovals(approvals.filter(entry => !entry.messageLocalId && !approvals.some(newer =>
+                newer.data.purchase_id === entry.data.purchase_id && newer.data.action === entry.data.action &&
+                (newer.data.purchase_version > entry.data.purchase_version ||
+                  (newer.data.purchase_version === entry.data.purchase_version && newer.data.generation > entry.data.generation))
+              )))}
               {SHOW_PRICE_WATCH_CARDS && watches.length > 0 && (
                 <div data-watch-section className="flex justify-start">
                   <div className="space-y-2">
@@ -1653,6 +1703,9 @@ export function ChatInterfaceUpdated({
                     <Bot className="h-4 w-4 text-primary-foreground" />
                   </div>
                   <div className="flex items-center gap-2 rounded-lg bg-muted px-4 py-2">
+                    {waitingLonger && <span className="text-sm text-muted-foreground" role="status">
+                      {isEn ? "Still working. You can wait or stop receiving the reply." : "仍在处理中，可以继续等待，也可以停止接收。"}
+                    </span>}
                     {turnStatusKey ? (
                       <span
                         data-testid="turn-status"

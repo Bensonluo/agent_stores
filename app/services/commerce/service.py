@@ -157,6 +157,36 @@ class PurchaseService:
                 raise ConflictError("购买流程暂不可用") from exc
         return await self.status(owner_user_id, identifier)
 
+    async def start_after_unpaid(self, owner_user_id: int, purchase_id: str, expected_version: int) -> CommerceView:
+        """Start a separate shopping cart without changing an existing unpaid order."""
+        identifier = str(uuid4())
+        async with self.sessions() as db:
+            changed = await db.execute(
+                update(PurchaseSession).where(
+                    PurchaseSession.id == purchase_id,
+                    PurchaseSession.owner_user_id == owner_user_id,
+                    PurchaseSession.version == expected_version,
+                    PurchaseSession.stage == "awaiting_payment",
+                    PurchaseSession.order_id.is_not(None),
+                    PurchaseSession.active_slot == f"{owner_user_id}:demo-store",
+                    PurchaseSession.active_operation_id.is_(None),
+                ).values(active_slot=None).returning(PurchaseSession.id)
+            )
+            if changed.scalar_one_or_none() is None:
+                raise ConflictError("订单状态已变化，请先查询后再开始新购物。")
+            db.add(PurchaseSession(
+                id=identifier, owner_user_id=owner_user_id,
+                active_slot=f"{owner_user_id}:demo-store", created_at=self.clock(),
+                mode="mock", merchant_id="demo-store", currency="CNY",
+                stage="shopping", version=0, generation=0,
+            ))
+            try:
+                await db.commit()
+            except IntegrityError as exc:
+                await db.rollback()
+                raise ConflictError("购买状态已变化，请刷新后重试。") from exc
+        return await self.status(owner_user_id, identifier)
+
     async def search(
         self,
         owner_user_id: int,
@@ -574,6 +604,37 @@ class PurchaseService:
         await self._dispatch(owner_user_id, operation)
         return await self._view(await self._load(owner_user_id, purchase_id))
 
+    async def defer_checkout(
+        self, owner_user_id: int, purchase_id: str, expected_version: int
+    ) -> CommerceView:
+        """Withdraw a pending quote, retaining the cart for a future checkout."""
+        # Compete with order reservation on the same version and active-operation
+        # predicate: a declined quote must never clear an order in flight.
+        async with self.sessions() as db:
+            changed = await db.execute(
+                update(PurchaseSession)
+                .where(
+                    PurchaseSession.id == purchase_id,
+                    PurchaseSession.owner_user_id == owner_user_id,
+                    PurchaseSession.version == expected_version,
+                    PurchaseSession.stage == "quoted",
+                    PurchaseSession.active_operation_id.is_(None),
+                    PurchaseSession.order_id.is_(None),
+                )
+                .values(
+                    stage="cart",
+                    version=PurchaseSession.version + 1,
+                    quote_snapshot=None,
+                    confirmation_id=None,
+                    error=None,
+                )
+                .returning(PurchaseSession.id)
+            )
+            if changed.scalar_one_or_none() is None:
+                raise ConflictError("报价状态已变化，请先核对购买流程。")
+            await db.commit()
+        return await self._view(await self._load(owner_user_id, purchase_id))
+
     async def _confirmation(self, row: PurchaseSession) -> PurchaseConfirmation:
         if row.confirmation_id is None:
             raise ConflictError("请先完成报价并确认当前内容")
@@ -828,7 +889,7 @@ class PurchaseService:
         await self._dispatch(owner, operation)
 
     async def mock_pay(
-        self, owner_user_id: int, purchase_id: str, expected_version: int
+        self, owner_user_id: int, purchase_id: str, expected_version: int, *, allow_inactive: bool = False
     ) -> CommerceView:
         row = await self._refresh(owner_user_id, purchase_id)
         if row.stage == "expired":
@@ -845,7 +906,7 @@ class PurchaseService:
             return await self.status(owner_user_id, row.id)
         self._version(row, expected_version)
         if (row.active_operation_id is not None or row.stage != "awaiting_payment"
-                or row.active_slot != f"{owner_user_id}:demo-store"):
+                or (not allow_inactive and row.active_slot != f"{owner_user_id}:demo-store")):
             raise ConflictError("当前模拟付款不可执行，请核实状态")
         if await self._approval_card(row) is None:
             raise ConflictError("付款确认信息已过期或不可用，请核实原订单状态")
@@ -1086,7 +1147,7 @@ class PurchaseService:
         # Other reads (status, cart, quote, order) must not fabricate a
         # default catalog page: that is how order/logistics answers ended
         # up pitching products nobody asked about.
-        if row.order_id is None and page is not None:
+        if page is not None:
             blocks.append(
                 CatalogBlock(
                     items=page.items,

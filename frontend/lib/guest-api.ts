@@ -68,6 +68,15 @@ export class GuestApi {
     if (!parsed) return invalid();
     return parsed;
   }
+  static async getActivePurchase(scope: GuestScope, signal?: AbortSignal): Promise<PurchaseStatus | null> {
+    if (!validScope(scope)) return invalid();
+    const query = new URLSearchParams({ session_id: String(scope.session_id), expected_session_key: scope.session_key });
+    const value = await this.request(`/commerce/purchases/active?${query}`, {}, signal, scope);
+    if (!record(value) || value.session_id !== scope.session_id || value.session_key !== scope.session_key) return invalid();
+    if (value.ui === null) return null;
+    if (!record(value.ui) || !uuid(value.ui.purchase_id)) return invalid();
+    return parsePurchaseStatus(value.ui, value.ui.purchase_id) ?? invalid();
+  }
   static async getChatHistory(scope: GuestScope, limit = 50, signal?: AbortSignal): Promise<GuestHistory> {
     if (!validScope(scope)) return invalid();
     const query = new URLSearchParams({ session_id: String(scope.session_id), expected_session_key: scope.session_key, limit: String(limit) });

@@ -3,7 +3,12 @@
 from app.models.database.message import Message
 from app.models.database.session import ChatSession
 from app.models.enums.message import MessageRole
-from app.models.schemas.commerce import CatalogBlock, ProductComparison
+from app.models.schemas.commerce import (
+    CatalogBlock,
+    ProductComparison,
+    RequirementCondition,
+    RequirementConflict,
+)
 from app.services.chat.persistence import ChatMessagePersister
 from app.services.commerce.bundles import build_bundle_options
 from app.services.commerce.conversation import _same_shopping_needs
@@ -453,6 +458,46 @@ async def test_resuming_comparison_refreshes_prices_and_attributes(monkeypatch):
         assert first.unknown == []
         assert restored.bundles[0].total_minor == bundles[0].total_minor + 200
         assert restored.bundles[0].budget_minor == 100000
+    finally:
+        await engine.dispose()
+
+
+async def test_resuming_candidates_rechecks_requirements_against_live_attributes(monkeypatch):
+    talk, _, _, engine = await make_conversation(RecordingPlanner(script=[]))
+    try:
+        purchase = await talk.purchases.start(OWNER)
+        old = await talk.purchases.search(OWNER, purchase.purchase_id, "耳机", page_size=2)
+        catalog = next(block for block in old.blocks if isinstance(block, CatalogBlock))
+        conditions = [RequirementCondition(attribute="降噪", expected="主动降噪", evidence="主动降噪", allowed_values=["主动降噪"],
+                                           scope_sku_id=item.sku_id, scope_goal_evidence="") for item in catalog.items[:2]]
+        prior = [
+            catalog.items[0].model_copy(update={"attributes": {"降噪": "主动降噪"}, "requirement_conditions": [conditions[0]]}),
+            catalog.items[1].model_copy(update={"attributes": {"降噪": "无降噪"}, "requirement_conditions": [conditions[1]], "requirement_conflicts": [
+                RequirementConflict(attribute="降噪", expected="主动降噪", actual="无降噪", evidence="主动降噪", allowed_values=["主动降噪"], scope_sku_id=catalog.items[1].sku_id, scope_goal_evidence="")
+            ]}),
+        ]
+        old = old.model_copy(update={"blocks": [catalog.model_copy(update={"items": prior})]})
+        async with talk.coordinator.sessions() as db:
+            db.add(Message(session_id=SESSION_ID, role=MessageRole.ASSISTANT, content="比较", message_metadata={"commerce_ui": old.model_dump(mode="json")}))
+            await db.commit()
+        original = talk.purchases.port.get_product
+
+        async def changed(owner, sku):
+            item = await original(owner, sku)
+            value = "被动降噪" if sku == prior[0].sku_id else "主动降噪"
+            return item.model_copy(update={"attributes": {"降噪": value}})
+
+        async def context(owner, session_id):
+            return {"fields": {"must_have": {"source": "explicit", "evidence": "主动降噪", "value": "主动降噪"}}}
+
+        monkeypatch.setattr(talk.purchases.port, "get_product", changed)
+        monkeypatch.setattr(talk, "_shopping_context", context)
+        current = await talk.purchases.status(OWNER, purchase.purchase_id)
+        restored = await talk.contextual_view(SESSION_ID, current, owner=OWNER)
+        items = next(block.items for block in restored.blocks if isinstance(block, CatalogBlock))
+        assert items[0].requirement_conflicts[0].actual == "被动降噪"
+        assert not items[1].requirement_conflicts
+        assert all(item.requirement_conditions == [condition] for item, condition in zip(items, conditions, strict=True))
     finally:
         await engine.dispose()
 

@@ -721,7 +721,7 @@ async def test_model_overview_uses_bounded_provider_window_and_preserves_raw_pag
 
 
 async def test_explicit_required_attributes_rank_without_excluding_candidates(shop):
-    from app.commerce_provider.catalog import VirtualCatalog
+    from app.commerce_provider.catalog import VirtualCatalog, default_taxonomy
 
     service, _maker = shop
     catalog = VirtualCatalog()
@@ -730,13 +730,16 @@ async def test_explicit_required_attributes_rank_without_excluding_candidates(sh
         return catalog.search(query=query, filters=filters, sort=sort, page_size=page_size, page_token=page_token)
 
     service.port.search_products = search
+    async def taxonomy(_owner):
+        return default_taxonomy()
+    service.discover_catalog = taxonomy
     views: list[CommerceView] = []
     async def context():
-        return {"fields": {"must_have": {"source": "explicit", "evidence": "主动降噪"}}}
+        return {"fields": {"goal": {"source": "explicit", "evidence": "推荐耳机"}, "must_have": {"source": "explicit", "evidence": "主动降噪"}}}
 
-    registry = create_commerce_tools(service, 1, views, None, user_message="请推荐主动降噪耳机", shopping_context_reader=context)
+    registry = create_commerce_tools(service, 1, views, None, user_message="推荐耳机，必须主动降噪", shopping_context_reader=context)
     result = await registry.execute("commerce:search_products", {
-        "query": "耳机", "page_size": 5,
+        "query": "耳机", "page_size": 5, "group_by_model": False,
         "required_attributes": {"evidence": "主动降噪", "attributes": {"降噪": ["主动降噪"]}},
     }, user_id=1)
     assert result.success
@@ -746,6 +749,216 @@ async def test_explicit_required_attributes_rank_without_excluding_candidates(sh
     assert [item.attributes["降噪"] for item in items] == sorted(
         [item.attributes["降噪"] for item in original], key=lambda value: value != "主动降噪"
     )
+
+
+async def test_catalog_literal_fallback_after_search_before_context_update(shop):
+    from app.commerce_provider.catalog import VirtualCatalog, default_taxonomy
+
+    service, _maker = shop
+    catalog = VirtualCatalog()
+    async def search(_owner, query, *, filters=None, sort="relevance", page_size=10, page_token=None):
+        return catalog.search(query=query, filters=filters, sort=sort, page_size=page_size, page_token=page_token)
+    service.port.search_products = search
+    async def taxonomy(_owner):
+        return default_taxonomy()
+    service.discover_catalog = taxonomy
+    views: list[CommerceView] = []
+    refresh = []
+    registry = create_commerce_tools(service, 1, views, None, user_message="推荐耳机，必须主动降噪",
+                                     requirement_refresh=refresh)
+    result = await registry.execute("commerce:search_products", {
+        "query": "耳机", "page_size": 5, "group_by_model": False,
+    }, user_id=1)
+    assert result.success
+    assert all(not item.requirement_conditions for item in views[-1].blocks[0].items)
+    updated = refresh[0]({"fields": {"goal": {"source": "explicit", "evidence": "推荐耳机"}, "must_have": {"source": "explicit", "evidence": "必须主动降噪"}}})
+    assert any(item.requirement_conditions for item in updated)
+    assert all(item.requirement_conditions for item in updated)
+
+
+async def test_restored_single_sku_reaffirmed_requirement_without_tools(shop):
+    from datetime import UTC, datetime
+
+    from app.commerce_provider.catalog import default_taxonomy
+    from app.models.schemas.commerce import CatalogItem
+
+    service, _maker = shop
+    async def taxonomy(_owner):
+        return default_taxonomy()
+    service.discover_catalog = taxonomy
+    reviews = []
+    text = "请查看 SKU-00007168 这款耳机的规格，我的必要条件是主动降噪。"
+    create_commerce_tools(service, 1, [], None, user_message=text, requirement_review=reviews)
+    item = CatalogItem(product_id="p", sku_id="SKU-00007168", category_id="headphone", name="耳机", description="", attributes={"降噪": "无降噪"},
+                       unit_price_minor=100, available_quantity=1, max_order_quantity=1)
+    view = CommerceView(purchase_id="p", version=0, stage="shopping", snapshot_at=datetime.now(UTC),
+                        blocks=[CatalogBlock(items=[item], total_estimate=1)])
+    context = {"fields": {"must_have": {"source": "explicit", "value": "主动降噪", "evidence": "之前要求主动降噪"}}}
+    checked = await reviews[0](view, context)
+    assert checked.blocks[0].items[0].requirement_conflicts[0].actual == "无降噪"
+    assert checked.blocks[0].items[0].requirement_conditions[0].evidence == "主动降噪"
+
+
+async def test_scope_and_authoritative_axis_limit_candidate_checks(shop):
+    from datetime import UTC, datetime
+
+    from app.commerce_provider.catalog import default_taxonomy
+    from app.models.schemas.commerce import CatalogItem
+
+    service, _maker = shop
+    async def taxonomy(_owner):
+        return default_taxonomy()
+    service.discover_catalog = taxonomy
+
+    def item(sku, category):
+        return CatalogItem(product_id=sku, sku_id=sku, category_id=category, name=sku, description="",
+                           attributes={"连接": "蓝牙", "颜色": "黑色"}, unit_price_minor=100,
+                           available_quantity=1, max_order_quantity=1)
+
+    def view(items):
+        return CommerceView(purchase_id="p", version=0, stage="shopping", snapshot_at=datetime.now(UTC),
+                            blocks=[CatalogBlock(items=items, total_estimate=len(items))])
+
+    async def review(text, goal, requirement, items):
+        callbacks = []
+        create_commerce_tools(service, 1, [], None, user_message=text, requirement_review=callbacks)
+        context = {"fields": {"goal": {"source": "explicit", "evidence": goal},
+                              "must_have": {"source": "explicit", "evidence": requirement}}}
+        return (await callbacks[0](view(items), context)).blocks[0].items
+
+    headsets = [item("a", "headphone"), item("b", "headphone")]
+    results = await review("推荐耳机，必要条件是有线", "推荐耳机", "有线", headsets)
+    assert all(row.requirement_conflicts[0].actual == "蓝牙" for row in results)
+    mixed = [item("a", "headphone"), item("b", "keyboard")]
+    results = await review("推荐耳机和机械键盘，必要条件是有线", "推荐耳机和机械键盘", "有线", mixed)
+    assert all(not row.requirement_conditions and not row.requirement_conflicts for row in results)
+    # A changed or withdrawn condition must not be inferred from an older one.
+    results = await review("推荐耳机，取消有线要求", "推荐耳机", "有线", headsets)
+    assert all(not row.requirement_conditions and not row.requirement_conflicts for row in results)
+
+
+async def test_restored_sku_does_not_claim_another_products_requirement(shop):
+    from datetime import UTC, datetime
+
+    from app.commerce_provider.catalog import default_taxonomy
+    from app.models.schemas.commerce import CatalogItem, RequirementCondition, RequirementConflict
+
+    service, _maker = shop
+    async def taxonomy(_owner):
+        return default_taxonomy()
+    service.discover_catalog = taxonomy
+    old = RequirementCondition(attribute="降噪", expected="主动降噪", evidence="主动降噪", allowed_values=["主动降噪"])
+    conflict = RequirementConflict(**old.model_dump(), actual="无降噪")
+    item = CatalogItem(product_id="p", sku_id="SKU-00007168", category_id="headphone", name="耳机", description="",
+                       attributes={"降噪": "无降噪"}, unit_price_minor=100, available_quantity=1,
+                       max_order_quantity=1, requirement_conditions=[old], requirement_conflicts=[conflict])
+    view = CommerceView(purchase_id="p", version=0, stage="shopping", snapshot_at=datetime.now(UTC),
+                        blocks=[CatalogBlock(items=[item], total_estimate=1)])
+    text = "SKU-00007168这款耳机，另一件必须主动降噪"
+    callbacks = []
+    create_commerce_tools(service, 1, [], None, user_message=text, requirement_review=callbacks)
+    context = {"fields": {"must_have": {"source": "explicit", "evidence": "主动降噪"}}}
+    checked = await callbacks[0](view, context)
+    # The necessary clause identifies a different object; it cannot establish
+    # a condition for this SKU, including a carried historical warning.
+    assert not checked.blocks[0].items[0].requirement_conditions
+    assert not checked.blocks[0].items[0].requirement_conflicts
+    context = {"fields": {"must_have": {"source": "explicit", "evidence": "必须主动降噪"}}}
+    checked = await callbacks[0](view, context)
+    assert not checked.blocks[0].items[0].requirement_conditions
+    assert not checked.blocks[0].items[0].requirement_conflicts
+
+
+async def test_broad_recommendation_defaults_to_distinct_models_but_variant_search_keeps_cursor(shop):
+    from app.commerce_provider.catalog import VirtualCatalog
+
+    service, _maker = shop
+    catalog = VirtualCatalog()
+    calls = []
+
+    async def search(_owner, query, *, filters=None, sort="relevance", page_size=10, page_token=None):
+        calls.append((page_size, page_token))
+        return catalog.search(query=query, filters=filters, sort=sort, page_size=page_size, page_token=page_token)
+
+    service.port.search_products = search
+    views = []
+    registry = create_commerce_tools(service, 1, views, None, user_message="推荐400元内的主动降噪耳机")
+    result = await registry.execute("commerce:search_products", {
+        "query": "耳机", "attributes": {"降噪": ["主动降噪"]}, "max_price": 400,
+    }, user_id=1)
+    assert result.success
+    overview = next(b for b in views[-1].blocks if isinstance(b, CatalogBlock))
+    assert calls[-1] == (20, None)
+    assert len(overview.items) == 5
+    assert len({item.product_id for item in overview.items}) == 5
+    assert overview.next_page_token is None
+    assert all(item.attributes["降噪"] == "主动降噪" for item in overview.items)
+
+    variants = []
+    variant_registry = create_commerce_tools(service, 1, variants, None, user_message="推荐白色耳机")
+    result = await variant_registry.execute("commerce:search_products", {
+        "query": "耳机", "attributes": {"颜色": ["白色"]},
+    }, user_id=1)
+    assert result.success
+    page = next(b for b in variants[-1].blocks if isinstance(b, CatalogBlock))
+    assert calls[-1] == (5, None)
+    assert page.next_page_token is not None
+    assert all(item.attributes["颜色"] == "白色" for item in page.items)
+
+
+def test_automatic_model_overview_respects_specific_or_paginated_requests():
+    from app.services.commerce.tools import _automatic_model_overview
+
+    assert _automatic_model_overview({"query": "耳机"}, "推荐两款耳机")
+    assert _automatic_model_overview({"query": "400元以内耳机"}, "预算400元，推荐两款不同型号")
+    assert _automatic_model_overview({"query": "headphones"}, "recommend two different models under 400")
+    assert _automatic_model_overview({"query": "耳机"}, "送女友一副降噪耳机，预算400元内")
+    assert _automatic_model_overview({"query": "显示器"}, "想买个显示器，24英寸")
+    for message in ("推荐白色耳机", "推荐这款的其他颜色", "推荐 SKU-123", "推荐后换一批", "recommend more headphones"):
+        assert not _automatic_model_overview({"query": "耳机"}, message)
+    assert not _automatic_model_overview({"query": "耳机", "page_token": "5"}, "推荐耳机")
+    assert not _automatic_model_overview({"query": "耳机", "sort": "price_asc"}, "推荐耳机")
+    assert not _automatic_model_overview({"query": "耳机", "attributes": {"颜色": ["黑色"]}}, "推荐耳机")
+    assert not _automatic_model_overview({"query": "Astro A0008"}, "推荐耳机")
+    for message in ("推荐索尼WH1000XM5耳机", "想买B2B3耳机", "推荐型号M5耳机", "推荐123abc耳机"):
+        assert not _automatic_model_overview({"query": "耳机"}, message)
+    for query in ("索尼WH1000XM5耳机", "B2B3", "型号M5", "123abc"):
+        assert not _automatic_model_overview({"query": query}, "推荐耳机")
+    assert _automatic_model_overview({"query": "24英寸显示器"}, "想买24英寸显示器，预算400元")
+
+
+def test_model_representatives_prefer_equivalent_in_stock_variant():
+    from app.models.schemas.commerce import CatalogItem
+    from app.services.commerce.tools import _model_representatives
+
+    item = CatalogItem(product_id="p1", sku_id="black", name="Headphones", description="",
+                       attributes={"颜色": "黑色", "类型": "头戴式"}, unit_price_minor=100,
+                       available_quantity=0, max_order_quantity=1)
+    different = item.model_copy(update={"sku_id": "different", "available_quantity": 3,
+                                        "attributes": {"颜色": "灰色", "类型": "入耳式"}})
+    white = item.model_copy(update={"sku_id": "white", "available_quantity": 2,
+                                    "attributes": {"颜色": "白色", "类型": "头戴式"}})
+    assert _model_representatives([item, different], 1)[0].sku_id == "black"
+    assert _model_representatives([item, different, white], 1)[0].sku_id == "white"
+
+
+async def test_candidate_search_survives_unavailable_optional_ranking_context(shop):
+    service, _maker = shop
+    views: list[CommerceView] = []
+
+    async def context():
+        raise RuntimeError("context unavailable")
+
+    registry = create_commerce_tools(
+        service, 1, views, None,
+        user_message="请推荐主动降噪耳机", shopping_context_reader=context,
+    )
+    result = await registry.execute("commerce:search_products", {
+        "query": "耳机",
+        "required_attributes": {"evidence": "主动降噪", "attributes": {"降噪": ["主动降噪"]}},
+    }, user_id=1)
+    assert result.success
+    assert any(isinstance(block, CatalogBlock) and block.items for block in views[-1].blocks)
 
 
 def test_required_ranking_preserves_unknowns_and_requires_current_evidence():
@@ -759,11 +972,200 @@ def test_required_ranking_preserves_unknowns_and_requires_current_evidence():
     items = [product("mismatch", {"size": "L"}), product("unknown", {}), product("match", {"size": "M"})]
     requirement = {"evidence": "中号", "attributes": {"size": ["M"]}}
     context = {"fields": {"must_have": {"source": "explicit", "evidence": "中号"}}}
-    assert [item.sku_id for item in _rank_required_attributes(items, requirement, "我要中号", context)] == ["match", "unknown", "mismatch"]
+    # The source says 中号 but the proposed value M is not literal evidence.
+    assert _rank_required_attributes(items, requirement, "我要中号", context) == items
     assert _rank_required_attributes(items, requirement, "我要大号", context) == items
     assert _rank_required_attributes(items, requirement, None, context) == items
     assert _rank_required_attributes(items, requirement, "我要中号", {"fields": {"preferences": {"source": "explicit", "evidence": "中号"}}}) == items
     assert _rank_required_attributes(items, requirement, "我要中号", {"fields": {"must_have": {"source": "inferred", "evidence": "中号"}}}) == items
+
+
+def test_explicit_requirement_conflicts_are_advisory_and_evidence_bound():
+    from app.models.schemas.commerce import CatalogItem
+    from app.services.commerce.tools import _rank_required_attributes
+
+    def product(sku, attrs):
+        return CatalogItem(product_id=sku, sku_id=sku, name=sku, description="", attributes=attrs,
+                           unit_price_minor=100, available_quantity=1, max_order_quantity=1)
+
+    items = [product("bad", {"降噪": "无降噪"}), product("unknown", {}), product("good", {"降噪": "主动降噪"})]
+    evidence = "主动降噪"
+    message = f"推荐耳机，必须{evidence}"
+    requirement = {"evidence": evidence, "attributes": {"降噪": ["主动降噪"]}}
+    context = {"fields": {"must_have": {"source": "explicit", "evidence": evidence}}}
+    ranked = _rank_required_attributes(items, requirement, message, context)
+    assert [item.sku_id for item in ranked] == ["good", "unknown", "bad"]
+    assert ranked[0].requirement_conflicts == [] and ranked[1].requirement_conflicts == []
+    assert ranked[2].model_dump()["requirement_conflicts"] == [{"attribute": "降噪", "expected": "主动降噪", "actual": "无降噪", "evidence": evidence, "allowed_values": ["主动降噪"]}]
+    for text in ("不要主动降噪蓝牙耳机", "无主动降噪耳机", "没有主动降噪耳机", "非主动降噪耳机", "主动降噪或者蓝牙耳机"):
+        req = {"evidence": text, "attributes": {"降噪": ["主动降噪"]}}
+        ctx = {"fields": {"must_have": {"source": "explicit", "evidence": text}}}
+        assert all(not item.requirement_conflicts for item in _rank_required_attributes(items, req, text, ctx))
+    assert _rank_required_attributes(items, requirement, "改成普通耳机", context) == items
+
+
+def test_catalog_literal_fallback_requires_unambiguous_explicit_evidence():
+    from app.models.schemas.commerce import CatalogItem
+    from app.services.commerce.tools import _catalog_requirement_mapping, _rank_required_attributes
+
+    def item(sku, attributes):
+        return CatalogItem(product_id=sku, sku_id=sku, name=sku, description="", attributes=attributes,
+                           unit_price_minor=100, available_quantity=1, max_order_quantity=1)
+
+    items = [item("yes", {"降噪": "主动降噪"}), item("no", {"降噪": "被动降噪"}), item("unknown", {})]
+    text = "必须主动降噪"
+    ctx = {"fields": {"must_have": {"source": "explicit", "evidence": text}}}
+    mapping = _catalog_requirement_mapping(items, text, ctx)
+    assert mapping == {"evidence": text, "attributes": {"降噪": ["主动降噪"]}}
+    checked = _rank_required_attributes(items, mapping, text, ctx)
+    assert checked[-1].sku_id == "no" and checked[-1].requirement_conflicts[0].actual == "被动降噪"
+    assert not next(item for item in checked if item.sku_id == "unknown").requirement_conflicts
+    for phrase in ("不要主动降噪", "主动降噪或被动降噪"):
+        assert _catalog_requirement_mapping(items, phrase, {"fields": {"must_have": {"source": "explicit", "evidence": phrase}}}) is None
+    assert _catalog_requirement_mapping(items, text, {"fields": {"must_have": {"source": "inferred", "evidence": text}}}) is None
+    assert _catalog_requirement_mapping(items + [item("ambiguous", {"模式": "主动降噪"})], text, ctx) is None
+    mixed = "必须主动降噪，最好黑色"
+    assert _catalog_requirement_mapping(items, mixed, {"fields": {"must_have": {"source": "explicit", "evidence": mixed}}}) is None
+    wrong = {"evidence": text, "attributes": {"连接": ["主动降噪"]}}
+    assert all(not item.requirement_conflicts for item in _rank_required_attributes(items + [item("connection", {"连接": "蓝牙"})], wrong, text, ctx))
+
+
+def test_catalog_vocabulary_identifies_single_sku_conflict_without_category_guessing():
+    from app.commerce_provider.catalog import default_taxonomy
+    from app.models.schemas.commerce import CatalogItem
+    from app.services.commerce.tools import _catalog_requirement_mapping, _rank_required_attributes
+
+    item = CatalogItem(product_id="p", sku_id="s", name="耳机", description="", attributes={"降噪": "无降噪"},
+                       unit_price_minor=100, available_quantity=1, max_order_quantity=1)
+    text = "必须主动降噪"
+    ctx = {"fields": {"must_have": {"source": "explicit", "evidence": text}}}
+    mapping = _catalog_requirement_mapping([item], text, ctx, default_taxonomy())
+    assert mapping == {"evidence": text, "attributes": {"降噪": ["主动降噪"]}}
+    assert _rank_required_attributes([item], mapping, text, ctx)[0].requirement_conflicts[0].actual == "无降噪"
+    assert _catalog_requirement_mapping([item], text, ctx) is None
+
+
+@pytest.mark.parametrize("text", [
+    "必须主动降噪耳机再加有线键盘",
+    "必须主动降噪耳机有线也可以",
+    "一台24英寸显示器加无线键盘",
+    "需要主动降噪耳机但不要黑色",
+    "must have active noise cancelling headphones plus a wired keyboard",
+    "must have a 24 inch monitor and a wireless keyboard",
+    "must have headphones with active noise cancelling but wired is optional",
+])
+def test_ambiguous_requirement_scope_never_applies_to_one_sku(text):
+    from app.commerce_provider.catalog import default_taxonomy
+    from app.models.schemas.commerce import CatalogItem
+    from app.services.commerce.tools import _catalog_requirement_mapping, _rank_required_attributes
+
+    item = CatalogItem(product_id="p", sku_id="s", name="耳机", description="",
+                       attributes={"降噪": "主动降噪", "连接": "蓝牙"},
+                       unit_price_minor=100, available_quantity=1, max_order_quantity=1)
+    ctx = {"fields": {"must_have": {"source": "explicit", "evidence": text}}}
+    assert _catalog_requirement_mapping([item], text, ctx, default_taxonomy()) is None
+    # Even if the model proposes an attribute mapping, a wider multi-item
+    # evidence span does not establish which item the condition belongs to.
+    mapping = {"evidence": "有线", "attributes": {"连接": ["有线"]}}
+    assert not _rank_required_attributes([item], mapping, text, ctx)[0].requirement_conflicts
+
+
+def test_parallel_target_requires_distinct_unambiguous_provider_category():
+    from app.commerce_provider.catalog import default_taxonomy
+    from app.models.schemas.commerce import CatalogItem
+    from app.services.commerce.tools import _rank_required_attributes
+
+    item = CatalogItem(product_id="p", sku_id="s", category_id="headphone", name="耳机", description="",
+                       attributes={"降噪": "无降噪"}, unit_price_minor=100, available_quantity=1,
+                       max_order_quantity=1)
+    evidence = "主动降噪耳机"
+    context = {"fields": {"must_have": {"source": "explicit", "evidence": evidence}}}
+    mapping = {"evidence": evidence, "attributes": {"降噪": ["主动降噪"]}}
+    names = [category.name for category in default_taxonomy().categories]
+    for message in ("我要主动降噪耳机和一副耳机", "我要主动降噪耳机和一副无降噪耳机"):
+        assert not _rank_required_attributes([item], mapping, message, context, "耳机", names)[0].requirement_conflicts
+    assert _rank_required_attributes([item], mapping, "我要主动降噪耳机和一把键盘", context, "耳机", names)[0].requirement_conflicts
+
+
+def test_all_available_candidates_can_conflict_with_a_verbatim_requirement():
+    from app.models.schemas.commerce import CatalogItem
+    from app.services.commerce.tools import _rank_required_attributes
+
+    def item(sku, attributes):
+        return CatalogItem(product_id=sku, sku_id=sku, name=sku, description="", attributes=attributes,
+                           unit_price_minor=100, available_quantity=1, max_order_quantity=1)
+
+    items = [item("27", {"尺寸": "27英寸"}), item("unknown", {}), item("32", {"尺寸": "32英寸"})]
+    evidence = "必须是24英寸"
+    requirement = {"evidence": evidence, "attributes": {"尺寸": ["24英寸"], "接口": ["HDMI"]}}
+    context = {"fields": {"must_have": {"source": "explicit", "evidence": evidence}}}
+    ranked = _rank_required_attributes(items, requirement, evidence, context)
+    assert [product.sku_id for product in ranked] == ["27", "unknown", "32"]
+    assert [product.requirement_conflicts[0].actual for product in (ranked[0], ranked[2])] == ["27英寸", "32英寸"]
+    assert ranked[1].requirement_conflicts == []
+    assert all(condition.attribute == "尺寸" for product in ranked for condition in product.requirement_conditions)
+    assert _rank_required_attributes(items, requirement, evidence, {"fields": {}}) == items
+    assert _rank_required_attributes(items, requirement, "要27英寸", context) == items
+    for alternative in ("不要24英寸", "24英寸或27英寸"):
+        req = {"evidence": alternative, "attributes": {"尺寸": ["24英寸"]}}
+        ctx = {"fields": {"must_have": {"source": "explicit", "evidence": alternative}}}
+        assert all(not product.requirement_conflicts for product in _rank_required_attributes(items, req, alternative, ctx))
+
+
+def test_conflict_refresh_follows_live_facts_and_changed_requirements():
+    from app.models.schemas.commerce import CatalogItem, RequirementCondition, RequirementConflict
+    from app.services.commerce.single_item_action import carry_requirement_conflicts
+
+    item = CatalogItem(product_id="p", sku_id="s", name="item", description="", attributes={"降噪": "无降噪"},
+                       unit_price_minor=100, available_quantity=1, max_order_quantity=1,
+                       requirement_conflicts=[RequirementConflict(attribute="降噪", expected="主动降噪", actual="无降噪", evidence="主动降噪", allowed_values=["主动降噪"], scope_sku_id="s", scope_goal_evidence="")])
+    context = {"fields": {"must_have": {"source": "explicit", "evidence": "主动降噪"}}}
+    changed = item.model_copy(update={"attributes": {"降噪": "被动降噪"}, "requirement_conflicts": []})
+    assert carry_requirement_conflicts(item, changed, context).requirement_conflicts[0].actual == "被动降噪"
+    for attrs in ({"降噪": "主动降噪"}, {}):
+        assert not carry_requirement_conflicts(item, item.model_copy(update={"attributes": attrs}), context).requirement_conflicts
+    relaxed = {"fields": {"must_have": {"source": "explicit", "evidence": "不需要主动降噪"}}}
+    assert not carry_requirement_conflicts(item, changed, relaxed).requirement_conflicts
+    condition = RequirementCondition(attribute="降噪", expected="主动降噪", evidence="主动降噪", allowed_values=["主动降噪"], scope_sku_id="s", scope_goal_evidence="")
+    previously_matching = item.model_copy(update={"attributes": {"降噪": "主动降噪"}, "requirement_conflicts": [], "requirement_conditions": [condition]})
+    assert carry_requirement_conflicts(previously_matching, changed, context).requirement_conflicts[0].actual == "被动降噪"
+    matched_again = changed.model_copy(update={"attributes": {"降噪": "主动降噪"}})
+    assert not carry_requirement_conflicts(item, matched_again, context).requirement_conflicts
+
+
+def test_requirement_ranking_compares_case_insensitively():
+    from app.models.schemas.commerce import CatalogItem
+    from app.services.commerce.tools import _rank_required_attributes
+
+    def item(sku, value):
+        return CatalogItem(product_id=sku, sku_id=sku, name=sku, description="", attributes={"connection": value},
+                           unit_price_minor=100, available_quantity=1, max_order_quantity=1)
+    context = {"fields": {"must_have": {"source": "explicit", "evidence": "bluetooth"}}}
+    items = [item("wired", "wired"), item("wireless", " Bluetooth ")]
+    ranked = _rank_required_attributes(items, {"evidence": "bluetooth", "attributes": {"connection": ["bluetooth"]}}, "bluetooth", context)
+    assert [item.sku_id for item in ranked] == ["wireless", "wired"]
+    assert not ranked[0].requirement_conflicts and ranked[1].requirement_conflicts
+
+
+def test_scoped_condition_follows_verified_target_and_goal_changes():
+    from app.models.schemas.commerce import CatalogItem, RequirementCondition
+    from app.services.commerce.single_item_action import carry_requirement_conflicts
+
+    condition = RequirementCondition(attribute="颜色", expected="黑色", evidence="黑色", allowed_values=["黑色"],
+                                     scope_sku_id="s", scope_category_id="headphone", scope_category_name="耳机",
+                                     scope_goal_evidence="推荐耳机")
+    item = CatalogItem(product_id="p", sku_id="s", category_id="headphone", name="耳机", description="",
+                       attributes={"颜色": "白色"}, unit_price_minor=100, available_quantity=1,
+                       max_order_quantity=1, requirement_conditions=[condition])
+    def ctx(goal):
+        return {"fields": {"goal": {"source": "explicit", "evidence": goal},
+                           "must_have": {"source": "explicit", "evidence": "黑色"}}}
+    assert carry_requirement_conflicts(item, item, ctx("推荐耳机")).requirement_conflicts
+    assert carry_requirement_conflicts(item, item, ctx("购买耳机")).requirement_conflicts
+    assert not carry_requirement_conflicts(item, item, ctx("推荐机械键盘")).requirement_conflicts
+    assert not carry_requirement_conflicts(item, item.model_copy(update={"category_id": "keyboard"}), ctx("推荐耳机")).requirement_conflicts
+    legacy = item.model_copy(update={"requirement_conditions": [condition.model_copy(update={"scope_sku_id": None})]})
+    assert not carry_requirement_conflicts(legacy, legacy, ctx("推荐耳机")).requirement_conflicts
 
 
 async def test_grouped_overview_rejects_raw_pagination_token(shop):

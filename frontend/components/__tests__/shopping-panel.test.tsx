@@ -27,6 +27,73 @@ const raw = {
   ] },
 };
 
+test.each([false, true])('marks a named comparison item above the known budget, english=%s', isEn => {
+  const view = parseShoppingView({ ...raw, shopping_context: { ...raw.shopping_context, budget_minor: 25000 } })!;
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  act(() => root.render(<ShoppingPanel view={view} isEn={isEn} stale={false} busy={false} onChoose={() => {}} onRefresh={() => {}} />));
+  expect(container.querySelector('[data-shopping-item="A"]')?.textContent).not.toContain(isEn ? 'Above your stated budget' : '超出当前预算');
+  expect(container.querySelector('[data-shopping-item="B"]')?.textContent).toContain(isEn ? 'Above your stated budget' : '超出当前预算');
+  act(() => root.unmount());
+});
+
+test.each([false, true])('flags conflicting known attributes and requires acknowledgement, english=%s', isEn => {
+  const view = parseShoppingView({ ...raw, blocks: [{ type: 'catalog', items: [
+    raw.blocks[0].items[0],
+    { ...raw.blocks[0].items[1], requirement_conflicts: [{ attribute: '连接', expected: '蓝牙', actual: '有线' }] },
+  ] }] })!;
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  const preview = jest.fn();
+  act(() => root.render(<ShoppingPanel view={view} isEn={isEn} stale={false} busy={false} onChoose={() => {}} onRefresh={() => {}} onPreview={preview} />));
+  const first = container.querySelector('[data-shopping-item="A"]')!;
+  const second = container.querySelector('[data-shopping-item="B"]')!;
+  expect(first.querySelector('[role="note"]')).toBeNull();
+  expect(second.querySelector('[role="note"]')?.textContent).toContain('蓝牙');
+  expect(second.querySelector('[role="note"]')?.textContent).toContain('有线');
+  const button = second.querySelector('button')!;
+  expect(button.disabled).toBe(true);
+  act(() => (second.querySelector('[role="note"] input') as HTMLInputElement).click());
+  expect(button.disabled).toBe(false);
+  act(() => button.click());
+  expect(preview).toHaveBeenCalledWith('B', 1);
+  const changed = { ...view, context: { fields: { must_have: { value: '蓝牙', source: 'explicit' as const, evidence: '必须蓝牙' } } } };
+  act(() => root.render(<ShoppingPanel view={changed} isEn={isEn} stale={false} busy={false} onChoose={() => {}} onRefresh={() => {}} onPreview={preview} />));
+  expect(second.querySelector('button')!.disabled).toBe(true);
+  act(() => root.unmount());
+});
+
+test('a combination containing a flagged item explains and allows an explicit acknowledgement', () => {
+  const view = parseShoppingView({ ...raw, blocks: [{ type: 'catalog', items: [
+    { ...raw.blocks[0].items[0], requirement_conflicts: [{ attribute: '连接', expected: '蓝牙', actual: '有线' }] },
+  ] }] })!;
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  const choose = jest.fn();
+  act(() => root.render(<ShoppingPanel view={view} isEn={false} stale={false} busy={false} onChoose={choose} onRefresh={() => {}} />));
+  const bundle = container.querySelector('[data-shopping-bundle]')!;
+  const add = Array.from(bundle.querySelectorAll('button')).find(button => button.textContent?.includes('加入购物车'))!;
+  expect(add.disabled).toBe(true);
+  expect(bundle.textContent).toContain('你要求 蓝牙');
+  act(() => (bundle.querySelector('input[type="checkbox"]') as HTMLInputElement).click());
+  expect(add.disabled).toBe(false);
+  act(() => add.click());
+  expect(choose).toHaveBeenCalledTimes(1);
+  act(() => root.unmount());
+});
+
+test('shows an unverified notice when no candidate has a mapped requirement match', () => {
+  const view = parseShoppingView({ ...raw, shopping_context: { fields: {
+    must_have: { value: '主动降噪', source: 'explicit', evidence: '主动降噪' },
+  } } })!;
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  act(() => root.render(<ShoppingPanel view={view} isEn={false} stale={false} busy={false} onChoose={() => {}} onRefresh={() => {}} />));
+  expect(container.textContent).toContain('尚未逐项核实所有必要条件');
+  expect(container.textContent).toContain('主动降噪');
+  act(() => root.unmount());
+});
+
 test('shows saved requirements, actual candidate facts and a calculated bundle', () => {
   const view = parseShoppingView(raw)!;
   const container = document.createElement('div');
@@ -51,6 +118,78 @@ test('does not mark known catalog fields missing in older comparisons', () => {
   })) };
   const view = parseShoppingView({ ...raw, comparison })!;
   expect(view.comparison.map(item => item.unknown)).toEqual([['续航'], ['续航']]);
+});
+
+test('deduplicates identical SKU facts independent of attribute and warning order', () => {
+  const conflicts = [
+    { attribute: '连接', expected: '蓝牙', actual: '有线' },
+    { attribute: '颜色', expected: '白色', actual: '黑色' },
+  ];
+  const first = { ...raw.blocks[0].items[0], attributes: { 连接: '有线', 颜色: '黑色' }, requirement_conflicts: conflicts };
+  const second = { ...first, attributes: { 颜色: '黑色', 连接: '有线' }, requirement_conflicts: [...conflicts].reverse() };
+  const view = parseShoppingView({ ...raw, blocks: [{ type: 'catalog', items: [first] }, { type: 'catalog', items: [second] }] })!;
+  expect(view.items).toHaveLength(1);
+  expect(view.items[0].snapshot_inconsistent).not.toBe(true);
+});
+
+test.each(['attributes', 'conflicts'])('isolates duplicate SKU with inconsistent %s and offers a fresh search', variant => {
+  const first = { ...raw.blocks[0].items[0], requirement_conflicts: [] };
+  const second = variant === 'attributes'
+    ? { ...first, attributes: { 连接: '有线' } }
+    : { ...first, requirement_conflicts: [{ attribute: '连接', expected: '有线', actual: '蓝牙' }] };
+  const view = parseShoppingView({ ...raw, blocks: [
+    { type: 'catalog', items: [first, raw.blocks[0].items[1]] }, { type: 'catalog', items: [second] },
+  ] })!;
+  expect(view.items.find(item => item.sku_id === 'A')?.snapshot_inconsistent).toBe(true);
+  expect(view.items.find(item => item.sku_id === 'B')?.snapshot_inconsistent).not.toBe(true);
+  expect(view.comparison.map(item => item.sku_id)).not.toContain('A');
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  const refresh = jest.fn();
+  const compare = jest.fn();
+  const choose = jest.fn();
+  act(() => root.render(<ShoppingPanel view={view} isEn={false} stale={false} busy={false}
+    onChoose={choose} onRefresh={refresh} onCompare={compare} onPreview={() => {}} />));
+  const inconsistent = container.querySelector('[data-shopping-item="A"]')!;
+  const valid = container.querySelector('[data-shopping-item="B"]')!;
+  expect(inconsistent.textContent).toContain('信息不一致');
+  expect(inconsistent.textContent).not.toContain('¥250.00');
+  expect(inconsistent.querySelector<HTMLInputElement>('input[aria-label^="选择比较"]')!.disabled).toBe(true);
+  expect(valid.querySelector<HTMLInputElement>('input[aria-label^="选择比较"]')!.disabled).toBe(false);
+  const bundle = container.querySelector('[data-shopping-bundle]')!;
+  expect([...bundle.querySelectorAll('button')].find(button => button.textContent?.includes('加入购物车'))!.disabled).toBe(true);
+  act(() => [...inconsistent.querySelectorAll('button')].find(button => button.textContent === '重新查询商品')!.click());
+  expect(refresh).toHaveBeenCalledWith('catalog', 'A');
+  act(() => root.unmount());
+});
+
+test('inconsistent replacement facts cannot be applied or used in a combination', () => {
+  const first = raw.blocks[0].items[0];
+  const duplicate = { ...first, attributes: { 连接: '有线' } };
+  const cartBlock = { type: 'cart', cart: { lines: [{ sku_id: 'OLD', name: '旧商品', quantity: 1 }] } };
+  const view = parseShoppingView({ ...raw, stage: 'cart', blocks: [
+    { type: 'catalog', items: [first, raw.blocks[0].items[1]] }, { type: 'catalog', items: [duplicate] }, cartBlock,
+  ], replacement_preview: {
+    old_sku_id: 'OLD', new_sku_id: 'A', old_name: '旧商品', new_name: '耳机 A', quantity: 1,
+    preview: { before_minor: 20000, delta_minor: 5000, after_minor: 25000, scope: 'unknown',
+      remaining_minor: null, orderable: true, changes: [{ sku_id: 'OLD', before_qty: 1, after_qty: 0 }, { sku_id: 'A', before_qty: 0, after_qty: 1 }] },
+  } })!;
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  act(() => root.render(<ShoppingPanel view={view} isEn={false} stale={false} busy={false}
+    onChoose={() => {}} onRefresh={() => {}} onPreviewReplacement={() => {}} onApplyReplacement={() => {}}
+    onPreviewBundleReplacement={() => {}} />));
+  const item = container.querySelector('[data-shopping-item="A"]')!;
+  expect(item.querySelector<HTMLSelectElement>('select')!.disabled).toBe(true);
+  expect([...container.querySelectorAll('button')].find(button => button.textContent === '确认替换')!.disabled).toBe(true);
+  const bundle = container.querySelector('[data-shopping-bundle]')!;
+  const old = bundle.querySelector<HTMLSelectElement>('select[aria-label="方案1中要替换的商品"]')!;
+  const replacement = bundle.querySelector<HTMLSelectElement>('select[aria-label="方案1的替代商品"]')!;
+  act(() => { old.value = 'A'; old.dispatchEvent(new Event('change', { bubbles: true })); });
+  act(() => { replacement.value = 'B'; replacement.dispatchEvent(new Event('change', { bubbles: true })); });
+  expect([...bundle.querySelectorAll('button')].find(button => button.textContent === '方案中换一件')!.disabled).toBe(true);
+  expect([...bundle.querySelectorAll('button')].find(button => button.textContent === '将此方案加入购物车')!.disabled).toBe(true);
+  act(() => root.unmount());
 });
 
 test('marks provider-identified dynamically generated categories only', () => {
@@ -101,6 +240,40 @@ test('comparison requires two or three currently shown selections', () => {
   act(() => root.unmount());
 });
 
+test.each([false, true])('comparison accepts a flagged item without implying it meets requirements, english=%s', isEn => {
+  const view = parseShoppingView({ ...raw, blocks: [{ type: 'catalog', items: [
+    raw.blocks[0].items[0],
+    { ...raw.blocks[0].items[1], requirement_conflicts: [{ attribute: '连接', expected: '蓝牙', actual: '有线' }] },
+  ] }] })!;
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  const compare = jest.fn();
+  const preview = jest.fn();
+  act(() => root.render(<ShoppingPanel view={view} isEn={isEn} stale={false} busy={false}
+    onChoose={() => {}} onRefresh={() => {}} onCompare={compare} onPreview={preview} />));
+  const good = container.querySelector('[data-shopping-item="A"]')!;
+  const flagged = container.querySelector('[data-shopping-item="B"]')!;
+  const chooseLabel = isEn ? 'Select for comparison' : '选择比较';
+  const goodChoice = good.querySelector<HTMLInputElement>(`input[aria-label^="${chooseLabel}"]`)!;
+  const flaggedChoice = flagged.querySelector<HTMLInputElement>(`input[aria-label^="${chooseLabel}"]`)!;
+  expect(goodChoice.getAttribute('aria-label')).toContain(' A');
+  expect(flaggedChoice.getAttribute('aria-label')).toContain(' B');
+  expect(container.textContent).toContain(isEn ? 'Comparing does not mean they meet your requirements' : '比较不代表符合要求');
+  act(() => { goodChoice.click(); flaggedChoice.click(); });
+  const compareButton = [...container.querySelectorAll('button')].find(button => button.textContent?.includes(chooseLabel === '选择比较' ? '比较所选商品' : 'Compare selected items'))!;
+  expect(compareButton.disabled).toBe(false);
+  act(() => compareButton.click());
+  expect(compare).toHaveBeenCalledWith(['A', 'B']);
+  expect(good.querySelector('button')!.disabled).toBe(false);
+  expect(flagged.querySelector('button')!.disabled).toBe(true);
+  expect(flagged.textContent).toContain('蓝牙');
+  expect(flagged.textContent).toContain('有线');
+  act(() => (flagged.querySelector('[role="note"] input') as HTMLInputElement).click());
+  act(() => flagged.querySelector('button')!.click());
+  expect(preview).toHaveBeenCalledWith('B', 1);
+  act(() => root.unmount());
+});
+
 test('replacement preview and application are explicit and stale snapshots cannot apply', () => {
   const cartBlock = { type: 'cart', cart: { lines: [{ sku_id: 'OLD', name: '旧耳机', quantity: 1 }] } };
   const view = parseShoppingView({ ...raw, stage: 'cart', blocks: [...raw.blocks, cartBlock] })!;
@@ -127,6 +300,21 @@ test('replacement preview and application are explicit and stale snapshots canno
   expect(apply).toHaveBeenCalledTimes(1);
   act(() => root.render(<ShoppingPanel view={result} isEn={false} stale busy={false} onChoose={() => {}} onRefresh={() => {}} onPreviewReplacement={preview} onApplyReplacement={apply} />));
   expect(Array.from(container.querySelectorAll('button')).find(el => el.textContent === '确认替换')!.disabled).toBe(true);
+  act(() => root.unmount());
+});
+
+test.each([false, true])('replacement preview identifies both variants, english=%s', isEn => {
+  const item = { ...raw.blocks[0].items[0], name: '同款耳机', attributes: { '颜色': '白色' } };
+  const cartBlock = { type: 'cart', cart: { lines: [{ sku_id: 'OLD', name: '同款耳机', quantity: 1, attributes: { '颜色': '黑色' } }] } };
+  const view = parseShoppingView({ ...raw, stage: 'cart', blocks: [{ type: 'catalog', items: [item] }, cartBlock], replacement_preview: {
+    old_sku_id: 'OLD', new_sku_id: 'A', old_name: '同款耳机', new_name: '同款耳机', quantity: 1,
+    preview: { before_minor: 20000, delta_minor: 5000, after_minor: 25000, scope: 'unknown',
+      remaining_minor: null, orderable: true, changes: [] },
+  } })!;
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  act(() => root.render(<ShoppingPanel view={view} isEn={isEn} stale={false} busy={false} onChoose={() => {}} onRefresh={() => {}} />));
+  expect(container.querySelector('[data-replacement-preview]')?.textContent).toContain('同款耳机 · 黑色 → 同款耳机 · 白色 × 1');
   act(() => root.unmount());
 });
 
@@ -427,5 +615,17 @@ test('cart displays variant and subtotal with a checkout action', () => {
   const button = Array.from(container.querySelectorAll('button')).find(element => element.textContent === '去结算')!;
   act(() => button.click());
   expect(checkout).toHaveBeenCalledTimes(1);
+  act(() => root.unmount());
+});
+
+
+test.each([
+  [false, '也可以继续询问其他型号、颜色或规格。'],
+  [true, 'You can also ask about other models, colors, or specifications.'],
+])('shows a localized hint for exploring other options, english=%s', (isEn, hint) => {
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  act(() => root.render(<ShoppingPanel view={parseShoppingView(raw)!} isEn={isEn} stale={false} busy={false} onChoose={() => {}} onRefresh={() => {}} />));
+  expect(container.textContent).toContain(hint);
   act(() => root.unmount());
 });

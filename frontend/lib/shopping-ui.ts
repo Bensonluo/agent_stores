@@ -4,11 +4,14 @@ export interface ShoppingField { value: string; source: 'explicit' | 'inferred';
 export interface ShoppingContext {
   fields: Partial<Record<'goal' | 'budget' | 'budget_scope' | 'must_have' | 'preferences' | 'open_questions', ShoppingField>>;
   policy_requirement?: string;
+  budget_minor?: number;
 }
 export interface ShoppingItem {
   sku_id: string; name: string; unit_price_minor: number; available_quantity: number;
   max_order_quantity: number; attributes: Record<string, string>;
   catalog_origin?: 'generated_category';
+  requirement_conflicts?: { attribute: string; expected: string; actual: string }[];
+  snapshot_inconsistent?: boolean;
 }
 export interface ShoppingBundleLine {
   sku_id: string; name: string; quantity: number; unit_price_minor: number;
@@ -81,11 +84,28 @@ export function parseShoppingView(value: unknown): ShoppingView | null {
       for (const [key, item] of Object.entries(row.attributes).slice(0, 16)) {
         if (short(key) && short(item)) attributes[key] = item;
       }
-      if (!items.some(item => item.sku_id === row.sku_id)) items.push({
+      const candidate: ShoppingItem = {
         sku_id: row.sku_id, name: row.name, unit_price_minor: row.unit_price_minor,
         available_quantity: row.available_quantity, max_order_quantity: row.max_order_quantity, attributes,
         ...(row.catalog_origin === 'generated_category' ? { catalog_origin: 'generated_category' as const } : {}),
-      });
+        ...(Array.isArray(row.requirement_conflicts) ? { requirement_conflicts: row.requirement_conflicts.slice(0, 8).filter((entry: unknown): entry is { attribute: string; expected: string; actual: string } =>
+          object(entry) && short(entry.attribute) && short(entry.expected) && short(entry.actual)) } : {}),
+      };
+      const previous = items.find(item => item.sku_id === candidate.sku_id);
+      if (!previous) {
+        items.push(candidate);
+      } else {
+        // Block order does not establish freshness. Compare semantic facts,
+        // including conflict metadata, and fail closed for this SKU alone.
+        const signature = (item: ShoppingItem) => JSON.stringify([
+          item.name, item.unit_price_minor, item.available_quantity, item.max_order_quantity,
+          item.catalog_origin ?? null,
+          Object.entries(item.attributes).sort(([a], [b]) => a.localeCompare(b)),
+          (item.requirement_conflicts ?? []).map(entry => [entry.attribute, entry.expected, entry.actual])
+            .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))),
+        ]);
+        if (signature(previous) !== signature(candidate)) previous.snapshot_inconsistent = true;
+      }
     }
   }
   let context: ShoppingContext | null = null;
@@ -97,7 +117,8 @@ export function parseShoppingView(value: unknown): ShoppingView | null {
         fields[key] = { value: field.value, source: field.source, evidence: field.evidence };
       }
     }
-    context = { fields, ...(short(value.shopping_context.policy_requirement) ? { policy_requirement: value.shopping_context.policy_requirement } : {}) };
+    context = { fields, ...(short(value.shopping_context.policy_requirement) ? { policy_requirement: value.shopping_context.policy_requirement } : {}),
+      ...(fields.budget?.source === 'explicit' && amount(value.shopping_context.budget_minor) ? { budget_minor: value.shopping_context.budget_minor } : {}) };
   }
   const bundles: ShoppingBundle[] = [];
   let invalidPreview = false;
@@ -129,7 +150,7 @@ export function parseShoppingView(value: unknown): ShoppingView | null {
     for (const entry of value.comparison.items.slice(0, 3)) {
       if (!object(entry) || !short(entry.sku_id) || !Array.isArray(entry.attributes) || !Array.isArray(entry.unknown)) continue;
       const original = items.find(item => item.sku_id === entry.sku_id);
-      if (!original || original.unit_price_minor !== entry.unit_price_minor) continue;
+      if (!original || original.snapshot_inconsistent || original.unit_price_minor !== entry.unit_price_minor) continue;
       const attributes: ShoppingComparisonItem['attributes'] = [];
       for (const attribute of entry.attributes.slice(0, 6)) {
         if (object(attribute) && short(attribute.name) && short(attribute.value) && original.attributes[attribute.name] === attribute.value) {

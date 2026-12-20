@@ -1,0 +1,61 @@
+# Combine with docker-compose.visitor-dev.yml; frontend sources are read-only.
+# Rebuild the corresponding image after changing package.json or its lockfile.
+services:
+  visitor-portfolio:
+    build:
+      context: ../portfolio-fe
+      dockerfile: ../agent_stores/frontend/Dockerfile.visitor-dev
+    environment:
+      VISITOR_PORTFOLIO: "1"
+      NEXT_PUBLIC_API_URL: http://127.0.0.1:18080
+      NEXT_PUBLIC_BAIDU_TONGJI_ID: ""
+      NEXT_TELEMETRY_DISABLED: "1"
+      WATCHPACK_POLLING: "true"
+      CHOKIDAR_USEPOLLING: "true"
+    ports:
+      - "127.0.0.1:${VISITOR_PORTFOLIO_PORT:-3002}:3000"
+    volumes:
+      - ../portfolio-fe/app:/workspace/app:ro
+      - ../portfolio-fe/components:/workspace/components:ro
+      - ../portfolio-fe/data:/workspace/data:ro
+      - ../portfolio-fe/lib:/workspace/lib:ro
+      - ../portfolio-fe/public:/workspace/public:ro
+      - ../portfolio-fe/types:/workspace/types:ro
+      - ../portfolio-fe/next.config.js:/workspace/next.config.source.js:ro
+      - ./frontend/next.config.visitor-dev.js:/workspace/next.config.js:ro
+      - ../portfolio-fe/postcss.config.mjs:/workspace/postcss.config.mjs:ro
+      - ../portfolio-fe/tailwind.config.ts:/workspace/tailwind.config.ts:ro
+      - ../portfolio-fe/tsconfig.json:/workspace/tsconfig.json:ro
+      - ../portfolio-fe/package.json:/workspace/package.json:ro
+      - ../portfolio-fe/package-lock.json:/workspace/package-lock.json:ro
+      - portfolio-next-cache:/workspace/.next
+
+  visitor-store:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile.visitor-dev
+    environment:
+      NEXT_PUBLIC_API_URL: http://127.0.0.1:18080
+      NEXT_PUBLIC_BASE_PATH: ""
+      NEXT_TELEMETRY_DISABLED: "1"
+      WATCHPACK_POLLING: "true"
+      CHOKIDAR_USEPOLLING: "true"
+    ports:
+      - "127.0.0.1:${VISITOR_STORE_PORT:-3003}:3000"
+    volumes:
+      - ./frontend/app:/workspace/app:ro
+      - ./frontend/components:/workspace/components:ro
+      - ./frontend/lib:/workspace/lib:ro
+      - ./frontend/public:/workspace/public:ro
+      - ./frontend/next.config.js:/workspace/next.config.source.js:ro
+      - ./frontend/next.config.visitor-dev.js:/workspace/next.config.js:ro
+      - ./frontend/postcss.config.mjs:/workspace/postcss.config.mjs:ro
+      - ./frontend/tailwind.config.ts:/workspace/tailwind.config.ts:ro
+      - ./frontend/tsconfig.json:/workspace/tsconfig.json:ro
+      - ./frontend/package.json:/workspace/package.json:ro
+      - ./frontend/package-lock.json:/workspace/package-lock.json:ro
+      - store-next-cache:/workspace/.next
+
+volumes:
+  portfolio-next-cache:
+  store-next-cache:

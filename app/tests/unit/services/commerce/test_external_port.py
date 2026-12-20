@@ -148,6 +148,7 @@ class TestTypedSuccess:
         assert page.next_page_token == "page-2"
         assert isinstance(page.items[0], CatalogItem)
         assert page.items[0].sku_id == "ANC-BLACK"
+        assert page.items[0].category_id is None  # Older provider wire remains valid.
 
         request = seen[0]
         assert request.method == "POST"
@@ -189,6 +190,19 @@ class TestTypedSuccess:
         assert seen[1].url.raw_path.decode().split("?")[0] == "/commerce/products/ANC%20BLACK%2F1"
         assert all(request.method == "GET" for request in seen)
         assert all(request.url.params.get("owner_user_id") == "7" for request in seen)
+
+    async def test_provider_category_identity_survives_search_and_detail(self):
+        fact = {**CATALOG_ITEM_JSON, "category_id": "headphone"}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/commerce/search":
+                return httpx.Response(200, json={**CATALOG_PAGE_JSON, "items": [fact]})
+            return httpx.Response(200, json=fact)
+
+        async with external_port(handler) as (port, _):
+            page = await port.search_products(7, "耳机")
+            detail = await port.get_product(7, "ANC-BLACK")
+        assert page.items[0].category_id == detail.category_id == "headphone"
 
     async def test_update_cart_lines_sends_selections_and_idempotency_key(self):
         def handler(request: httpx.Request) -> httpx.Response:
