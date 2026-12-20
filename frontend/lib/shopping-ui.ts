@@ -136,7 +136,8 @@ export function parseShoppingView(value: unknown): ShoppingView | null {
           attributes.push({ name: attribute.name, value: attribute.value });
         }
       }
-      const unknown = entry.unknown.filter((key): key is string => short(key) && !(key in original.attributes)).slice(0, 6);
+      const knownFields = new Set(['价格', '售价', '单价', 'price', 'unit price', 'unit_price', 'unit_price_minor', '库存', 'stock', 'inventory', 'availability', 'available_quantity', '限购', '限购数量', 'purchase limit', 'limit', 'max_order_quantity']);
+      const unknown = entry.unknown.filter((key): key is string => short(key) && !(key in original.attributes) && !knownFields.has(key.trim().toLowerCase())).slice(0, 6);
       comparison.push({ sku_id: entry.sku_id, attributes, unknown });
     }
   }

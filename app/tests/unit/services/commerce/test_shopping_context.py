@@ -83,6 +83,31 @@ async def test_required_policy_survives_changes_and_is_explicitly_cleared():
         await engine.dispose()
 
 
+async def test_comparison_keeps_product_facts_when_policy_is_unverified():
+    planner = RecordingPlanner(script=[("search_products", {"query": "耳机"}), None])
+    talk, _, _, engine = await make_conversation(planner, price_watches_enabled=False)
+    talk.persister = ChatMessagePersister(talk.coordinator.sessions)
+
+    async def policy(question):
+        return "需要保持完好。", []
+
+    try:
+        first = await talk.respond(
+            OWNER, SESSION_ID, SESSION_KEY, "耳机必须可以拆封退",
+            policy_question="拆封能退吗？", policy_relation="required", policy_answer=policy,
+        )
+        skus = [item.sku_id for block in first.ui.blocks if isinstance(block, CatalogBlock) for item in block.items][:2]
+        planner.script = [("compare_products", {"sku_ids": skus, "attribute_keys": ["连接", "价格"]}), None]
+        reply = await talk.respond(OWNER, SESSION_ID, SESSION_KEY, "比较这两款")
+        assert reply.ui.comparison
+        assert "商品对比：" in reply.content
+        assert all(sku in reply.content for sku in skus)
+        assert "未核实" in reply.content
+        assert all("价格" not in item.unknown for item in reply.ui.comparison.items)
+    finally:
+        await engine.dispose()
+
+
 async def test_policy_condition_update_must_be_grounded_in_current_message():
     import pytest
 

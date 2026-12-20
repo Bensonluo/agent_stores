@@ -114,8 +114,10 @@ def build_bundle_options(
             if not isinstance(selection, dict):
                 raise ValidationError("Each bundle selection must be an object")
             sku, quantity = selection.get("sku_id"), selection.get("quantity")
-            if not isinstance(sku, str) or sku not in by_sku or sku in seen:
-                raise ValidationError("Bundle products must be distinct displayed candidates")
+            if not isinstance(sku, str) or sku not in by_sku:
+                raise ValidationError("Bundle SKU is not among displayed candidates; search for that variant first")
+            if sku in seen:
+                raise ValidationError("The same SKU appears twice; combine its quantities in one line")
             if type(quantity) is not int or not 1 <= quantity <= 50:
                 raise ValidationError("Bundle quantities must be whole numbers from 1 to 50")
             seen.add(sku)

@@ -70,11 +70,11 @@ def test_welcome_office_bundle_has_available_catalog_candidates(
 
 
 def test_bundle_rejects_unshown_or_duplicate_products() -> None:
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValidationError, match="not among displayed candidates"):
         build_bundle_options(
             [item("A", 100)], [{"label": "x", "lines": [{"sku_id": "B", "quantity": 1}]}]
         )
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValidationError, match="same SKU appears twice"):
         build_bundle_options(
             [item("A", 100)],
             [
@@ -84,6 +84,17 @@ def test_bundle_rejects_unshown_or_duplicate_products() -> None:
                 }
             ],
         )
+
+
+def test_two_colors_of_same_model_are_valid_bundle_lines() -> None:
+    black = item("BLACK", 21200).model_copy(update={"name": "Nova", "attributes": {"颜色": "黑色"}})
+    white = item("WHITE", 21200).model_copy(update={"name": "Nova", "attributes": {"颜色": "白色"}})
+    bundle = build_bundle_options([black, white], [{"label": "黑白", "lines": [
+        {"sku_id": "BLACK", "quantity": 1}, {"sku_id": "WHITE", "quantity": 1},
+    ]}], budget_minor=50000)[0]
+    assert bundle.total_minor == 42400
+    assert bundle.within_budget is True
+    assert [line.attributes["颜色"] for line in bundle.lines] == ["黑色", "白色"]
 
 
 async def test_bundle_tool_attaches_preview_without_a_purchase_write() -> None:

@@ -45,6 +45,14 @@ test('shows saved requirements, actual candidate facts and a calculated bundle',
   act(() => root.unmount());
 });
 
+test('does not mark known catalog fields missing in older comparisons', () => {
+  const comparison = { items: raw.comparison.items.map(item => ({
+    ...item, unknown: ['价格', '库存', '限购', '续航'],
+  })) };
+  const view = parseShoppingView({ ...raw, comparison })!;
+  expect(view.comparison.map(item => item.unknown)).toEqual([['续航'], ['续航']]);
+});
+
 test('marks provider-identified dynamically generated categories only', () => {
   const dynamic = { ...raw, blocks: [{ type: 'catalog', items: [
     { ...raw.blocks[0].items[0], catalog_origin: 'generated_category' },

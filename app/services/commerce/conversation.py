@@ -160,6 +160,7 @@ def domain_frame_note() -> str:
 
 COMMERCE_PROMPT = """你是公共网站「Agent Store」的购物 LLM Agent。商品与交易由外部 mock 系统提供，不产生真实扣款。
 你负责理解任意自然语言表达：需求、用途、预算、规格、候选指代、数量、多商品、修改、插问与继续。
+“推荐两款/比较两款”表示候选数量，不表示购买两件；单件预算无需乘以候选数量。只有用户明确说各买一件、买两件等才作为组合数量。
 每当用户表达或修改本次购物目标、预算、必要条件、偏好或待确认问题时，使用 commerce_update_shopping_context 更新对应字段；
 用户明确更改政策条件时，通过该工具的 policy_requirement 保存本轮原话；用户明确撤销该条件时使用 clear_policy_requirement。
 预算范围明确针对新增商品时将 budget_scope 更新为 added，明确针对整个购物车时更新为 cart；不明确时设为 unknown。不要猜测范围。用户给出明确金额时，在更新 budget 的同时传 budget_yuan（人民币元数），便于按钮试算继承其预算。
@@ -191,6 +192,7 @@ brand_styles 必须提供 4–8 个 {brand, series} 组合、覆盖 2–4 个品
 比较商品时，调用 commerce_compare_products 选择与用户需求有关的规格，让服务端提供准确属性与未提供项。
 用户询问多个订单、全部订单或订单列表时，必须调用 commerce_list_recent_orders；若还需要某一笔的详情，可再调用 commerce_get_order_timeline。
 多品类组合先搜索候选，再调用 commerce_build_bundles 生成服务端核算的方案；用户未明确预算时不要声称已确认预算。
+同型号的不同颜色或规格只要是不同 SKU，就能组成方案。用户要多个不同规格时，先搜索并展示每个指定 SKU，再将每个 SKU 和数量传入 commerce_build_bundles；不得因型号名称相同断言不能组合。某个 SKU 尚未展示时先查询对应规格，无法查到时说明未找到并询问替代选项。
 一次调用尽量提交全部可比较的组合方案；工具已经返回满足条件的方案时直接说明，无需反复调用相同参数重新核算，除非用户改变需求或工具指出需要修正。
 用户修改需求或预算时，检查已有组合是否仍满足需求；需要更新时重新调用组合工具，不沿用过时预算，信息不足则追问。
 初始推荐不要为了穷尽颜色/规格而自动翻页；一页最多5个候选已足够，只有用户要求更多、换一批或明确比较全类目时才分页。
@@ -229,6 +231,11 @@ or a policy condition on the purchase. For mixed include "policy_question" as
 the exact policy question only and "policy_relation" as "required" when the
 policy is an explicit condition of the purchase, otherwise "general". Do not
 use mixed for order-specific refund, cancellation, or an action request.
+A separate question such as "推荐两款耳机，拆封试听后能退吗？" is general,
+even though it mentions the product being considered. Use required only when
+the visitor explicitly makes the policy a condition of selection, for example
+"只推荐拆封后能退的耳机". A later withdrawal of that condition is shopping,
+not a new required policy; tell the planner to clear the prior requirement.
 Use the recent conversation only as context for the latest message: a choice
 responding to this store's order list continues shopping, while a new policy
 or human-support question may switch to support.
@@ -1153,6 +1160,8 @@ class CommerceConversation:
                             [field.name for field in old_item.attributes] + old_item.unknown
                         )
                     )[:6]
+                    from app.services.commerce.comparison import is_catalog_field
+
                     refreshed_items.append(
                         ComparisonItem(
                             sku_id=item.sku_id,
@@ -1164,7 +1173,7 @@ class CommerceConversation:
                                 for key in keys
                                 if key in item.attributes
                             ],
-                            unknown=[key for key in keys if key not in item.attributes],
+                            unknown=[key for key in keys if key not in item.attributes and not is_catalog_field(key)],
                         )
                     )
                 comparison = ProductComparison(items=refreshed_items)
@@ -2837,6 +2846,13 @@ class CommerceConversation:
                 content = describe(view, english=english) + "\n" + "\n".join(
                     f"{check.sku_id}: {labels[check.status]}" for check in view.policy_checks
                 )
+                if view.comparison and "commerce_compare_products" in result.executed_tools:
+                    heading = "Compared product details:" if english else "商品对比："
+                    details = []
+                    for item in view.comparison.items:
+                        fields = " / ".join(f"{attribute.name}: {attribute.value}" for attribute in item.attributes)
+                        details.append(f"{item.name} [{item.sku_id}] {_money(item.unit_price_minor)}" + (f" · {fields}" if fields else ""))
+                    content = heading + "\n" + "\n".join(details) + "\n\n" + content
                 if any(check.status == "unknown" for check in view.policy_checks):
                     content += ("\nUnverified candidates cannot be confirmed to meet the requirement."
                                 if english else "\n未核实的候选不能确认满足要求。")

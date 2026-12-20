@@ -47,3 +47,15 @@ async def test_comparison_rejects_stale_and_duplicate_skus_without_publishing():
         )
         assert not result.success
     assert displayed == []
+
+
+async def test_comparison_does_not_mark_catalog_price_and_stock_missing():
+    displayed: list[dict] = []
+    registry = ToolRegistry()
+    register_comparison_tool(registry, lambda: [item("A", 10000, {}), item("B", 20000, {})], displayed.append)
+    result = await registry.execute(
+        "commerce:compare_products",
+        {"sku_ids": ["A", "B"], "attribute_keys": ["价格", "库存", "限购", "续航"]},
+    )
+    assert result.success
+    assert all(entry["unknown"] == ["续航"] for entry in displayed[0]["items"])

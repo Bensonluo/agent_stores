@@ -873,8 +873,12 @@ def create_commerce_tools(
             "Create up to three preview shopping bundles using only SKUs from the most recently "
             "displayed catalog. The server calculates line subtotals, totals and stock/limit "
             "availability from provider facts. Use after searching when the visitor wants "
-            "multiple products together. Only pass budget_yuan if the visitor explicitly "
-            "provided a total budget. If quantity is unspecified, use one as an illustrative "
+            "multiple products together. "
+            "Different SKUs of the same product model, such as two colors, are valid together. "
+            "Search and show each requested variant first. Submit a repeated SKU only once, "
+            "with its total quantity. "
+            "Only pass budget_yuan if the visitor explicitly provided a total budget. "
+            "If quantity is unspecified, use one as an illustrative "
             "quantity, not an order. List requested products without a candidate in missing. "
             "This is a preview: it never adds to cart, reserves stock or places an order.",
             {
