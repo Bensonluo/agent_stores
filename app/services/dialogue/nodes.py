@@ -64,7 +64,7 @@ from app.services.chat.citations import (
     normalize_citations,
     sources_from_citations,
 )
-from app.services.commerce.capabilities import HIDDEN_PRICE_WATCH_POLICY
+from app.services.commerce.capabilities import HIDDEN_PRICE_WATCH_POLICY, PUBLIC_REFUND_POLICY
 from app.services.dialogue.boundary import classify_boundary, record_boundary_refusal, refusal_text
 from app.services.dialogue.emotion import assess_emotion, trajectory_escalation
 from app.services.dialogue.funnel_metrics import (
@@ -2566,7 +2566,7 @@ class NodeFactory:
 
         context_note = ""
         if config and (config.get("configurable") or {}).get("guest_support"):
-            context_note = HIDDEN_PRICE_WATCH_POLICY
+            context_note = HIDDEN_PRICE_WATCH_POLICY + "\n" + PUBLIC_REFUND_POLICY
         filled = state.get("filled_slots") or {}
         if not state.get("task_executed"):
             # A pronominal target is resolved here exactly as in the slot
@@ -3637,7 +3637,7 @@ class NodeFactory:
                 "\n" + HIDDEN_PRICE_WATCH_POLICY
                 + "\n本店是模拟演示，没有真实支付、物流或 App。订单配送费以本店报价为准，"
                 "退货运费与配送费不同。通用政策请标明适用范围，无法核实的事项不要承诺。"
-                "本店已模拟付款订单仅支持整单模拟退款，经用户再次确认后办理。"
+                + "\n" + PUBLIC_REFUND_POLICY
             )
         facts = await self._recall_user_facts(state)
         if facts:

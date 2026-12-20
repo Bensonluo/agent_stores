@@ -1139,6 +1139,45 @@ async def test_hidden_price_alert_request_does_not_start_or_advance_a_purchase(
     assert content in history["messages"][-1]["content"]
 
 
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("has_quote", [False, True])
+async def test_public_capability_overview_is_accurate_and_read_only(
+    shop: ShopHttp, monkeypatch: pytest.MonkeyPatch, stream: bool, has_quote: bool,
+) -> None:
+    client = shop.browsers.first
+    browser = await _boot(client)
+    if has_quote:
+        await _quoted(shop, client, browser)
+    before = await _business(shop)
+    planner_count = len(shop.provider.tool_messages)
+
+    async def route(messages: list[LLMMessage], **kwargs: Any) -> LLMResponse:
+        assert "capability_overview_only" in str(messages[0].content)
+        return LLMResponse(
+            content=json.dumps({"route": "support", "confidence": 0.97,
+                                "reason": "overview", "capability_overview_only": True}),
+            model="test",
+        )
+
+    monkeypatch.setattr(shop.provider, "generate", route)
+    message = "What can you do?" if stream else "你能帮我做些什么？"
+    payload, content = _turn_payload(await _chat(client, browser, message, stream=stream), stream=stream)
+    assert payload.get("ui") is None
+    if stream:
+        assert "full-order simulated refunds only" in content
+        assert "partial refunds are not supported" in content
+        assert "price alert" not in content.lower()
+    else:
+        assert "仅支持整单模拟退款" in content
+        assert "暂不支持按件或部分退款" in content
+        assert "价格提醒" not in content and "降价提醒" not in content
+    assert len(shop.provider.tool_messages) == planner_count
+    assert await _business(shop) == before
+    history = await _history(client, browser)
+    assert history["messages"][-2]["content"] == message
+    assert content in history["messages"][-1]["content"]
+
+
 async def test_public_history_hides_old_price_alert_card_without_deleting_record(shop: ShopHttp) -> None:
     client = shop.browsers.first
     browser = await _boot(client)
@@ -1169,8 +1208,9 @@ async def test_public_history_hides_old_price_alert_card_without_deleting_record
         assert row.message_metadata["commerce_ui"]["watch"] == card
 
 
-async def test_hidden_price_alert_side_question_preserves_pending_refund(
-    shop: ShopHttp, monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("overview", [False, True])
+async def test_capability_side_question_preserves_pending_refund(
+    shop: ShopHttp, monkeypatch: pytest.MonkeyPatch, overview: bool,
 ) -> None:
     client = shop.browsers.first
     browser = await _boot(client)
@@ -1185,13 +1225,15 @@ async def test_hidden_price_alert_side_question_preserves_pending_refund(
     assert response.status_code == 200 and "确认退款" in response.json()["content"]
 
     async def route(*args: Any, **kwargs: Any) -> LLMResponse:
+        flag = "capability_overview_only" if overview else "price_watch_only"
         return LLMResponse(content=json.dumps({"route": "support", "confidence": 0.97,
-                                               "reason": "price alert", "price_watch_only": True}),
+                                               "reason": "capability", flag: True, "refund_scope": "other"}),
                            model="test")
 
     monkeypatch.setattr(shop.provider, "generate", route)
-    reply = await _chat(client, browser, "以后耳机降价能提醒我吗？")
-    assert reply.status_code == 200 and "暂不提供价格提醒" in reply.json()["content"]
+    reply = await _chat(client, browser, "你能做什么？" if overview else "以后耳机降价能提醒我吗？")
+    expected = "仅支持整单模拟退款" if overview else "暂不提供价格提醒"
+    assert reply.status_code == 200 and expected in reply.json()["content"]
     assert await _operations(shop, "refund") == 0
     confirmed = await _chat(client, browser, "确认退款")
     assert _ui(confirmed.json())["stage"] == "refunded"
