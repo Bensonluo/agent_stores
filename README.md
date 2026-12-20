@@ -5,9 +5,9 @@
 **A shopping and customer-support agent demo: explore products, compare choices, review simulated transactions and ask for help in one conversation. Built with FastAPI and LangGraph.**
 
 [![Live Demo](https://img.shields.io/badge/LIVE-DEMO-brightgreen?style=for-the-badge&logo=vercel)](https://benluo.art/store/)
-[![Release](https://img.shields.io/github/v/release/Bensonluo/rag_chatbot?style=for-the-badge)](https://github.com/Bensonluo/rag_chatbot/releases)
-[![CI](https://img.shields.io/github/actions/workflow/status/Bensonluo/rag_chatbot/ci.yml?branch=main&style=for-the-badge)](https://github.com/Bensonluo/rag_chatbot/actions/workflows/ci.yml)
-[![GitHub stars](https://img.shields.io/github/stars/Bensonluo/rag_chatbot?style=for-the-badge)](https://github.com/Bensonluo/rag_chatbot/stargazers)
+[![Release](https://img.shields.io/github/v/release/Bensonluo/agent_stores?style=for-the-badge)](https://github.com/Bensonluo/agent_stores/releases)
+[![CI](https://img.shields.io/github/actions/workflow/status/Bensonluo/agent_stores/ci.yml?branch=main&style=for-the-badge)](https://github.com/Bensonluo/agent_stores/actions/workflows/ci.yml)
+[![GitHub stars](https://img.shields.io/github/stars/Bensonluo/agent_stores?style=for-the-badge)](https://github.com/Bensonluo/agent_stores/stargazers)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow?style=for-the-badge)](LICENSE)
 
 [![Python](https://img.shields.io/badge/Python-3.11+-blue?logo=python&logoColor=white)](https://www.python.org/)
@@ -19,9 +19,7 @@
 
 `support: intent routing → slot filling / tool call / FAQ fast path / agent loop / hybrid retrieval → claim-gated streaming → handoff`
 
-<img src="assets/store-hero.png" width="720" alt="Agent Store landing page: confirmation-gated buying and support flows, with quotes before orders and every irreversible action behind an explicit user confirmation" />
-
-*(the landing page of the bundled frontend — [live demo](https://benluo.art/store/); the UI is bilingual, following the visitor's language)*
+The bundled frontend is bilingual and follows the visitor's language. [Try the live demo](https://benluo.art/store/).
 
 </div>
 
@@ -44,7 +42,7 @@
 
 ## 💡 Why This Project
 
-Most agent demos stop at the tool call and pretend it succeeded. This project asks the harder question: **what has to be true before you can hand an LLM agent your wallet?** The answer here is a full transactional contract — a quote you confirm before an order exists, `expected_version` CAS and `request_key` idempotency on every write, staged registration for order and payment with separate explicit confirmations, reconnects that reconcile instead of double-charging, and server-authoritative cards that win whenever the model narrates something different.
+Agent Store demonstrates a shopping and support journey in one conversation. Visitors can explain a need, compare product attributes, preview combinations, review a quote, and ask about an order or return policy. The catalog, inventory, orders, payments and refunds are simulated: no real money is charged. Ordering and simulated payment require separate confirmations; version checks, idempotency keys and server-authoritative cards support recovery when a result is uncertain.
 
 The same engine solves the customer-service version of that trust problem: resolve business requests while keeping policy answers, task state, and staff handoffs consistent. Users interrupt a refund flow to ask a question; policies change after an answer was sent; human agents need the original context rather than a fresh conversation.
 
@@ -76,7 +74,7 @@ reference points:
 | [Agentic Commerce Protocol](https://github.com/agentic-commerce-protocol/agentic-commerce-protocol) | Open standard for agent ↔ merchant commerce interactions | Spec |
 | [Universal Commerce Protocol](https://github.com/universal-commerce-protocol/ucp) | Google-backed open standard for agent-initiated payments with cryptographic proof of user consent | Spec |
 
-This repo sits in a different lane: an end-to-end **transactional** customer-service and shopping agent — confirmation-gated commerce (quote → order → payment with CAS and idempotency), guardrailed streaming, human handoff with a staff workbench, deterministic evals, and a one-command demo. For general document-QA platforms the projects above are good fits; this project focuses on what it takes for an agent to safely touch orders and money. The ACP and UCP rows are complementary standards rather than competitors — they define how agents and merchants talk; this repo ships a complete store-side implementation (including an MCP server) where that class of protocol could plug in.
+This repo combines a simulated shopping journey with customer support: confirmation-gated quote → order → simulated payment, controlled streaming, human handoff, and a runnable demo. The ACP and UCP rows are complementary standards rather than competitors; this demo includes an MCP surface and does not claim a real payment or merchant integration.
 
 ---
 
@@ -84,9 +82,9 @@ This repo sits in a different lane: an end-to-end **transactional** customer-ser
 
 | Capability | Implementation | Business purpose |
 |---|---|---|
-| Transactional shopping agent | Open need → category mapping → tool loop (20 steps / 30 LLM calls), staged quote→order→payment with CAS + idempotency, server-authoritative cards | Let an agent complete purchases without double charges or unconfirmed money movement |
-| Shopping continuity and comparison | Session-scoped needs, refreshed candidate snapshots and provider-backed comparison fields | Keep the visitor's requirements and visible options clear across follow-up questions |
-| Bundle previews | Agent-selected visible SKUs with server-calculated subtotals, budget and stock checks | Compare multi-item combinations before choosing what to add to the cart |
+| Simulated shopping agent | Open need → category mapping → tool loop (20 steps / 30 LLM calls), staged quote→order→simulated payment with CAS + idempotency | Review a quote and separately confirm an order and its simulated payment |
+| Shopping continuity and comparison | Session-scoped needs, provider-backed comparison fields and requirement checks | Compare candidates; surface missing or unverified attributes for review |
+| Bundle previews | Server-calculated subtotals, budget and stock checks, with the existing cart retained | Compare combinations before adding the chosen items |
 | Order timeline | Full event chain rebuilt from authoritative purchase/operation/confirmation rows, read-only and owner-scoped | Answer "what happened to my order" from facts, not narration |
 | Stateful task execution | 14-node StateGraph, five-way routing, slot collection, task stack, ToolRegistry | Complete requests across interruptions without repeating completed actions |
 | Versioned support knowledge | Retained sources, immutable revisions, retryable ingestion, stable passage IDs | Trace an answer back to the policy version used at the time |
@@ -116,18 +114,21 @@ flowchart TB
     end
 
     subgraph buy["2 · Buy — transactional agent"]
-        search["Shopping agent search<br/>155,392-SKU catalog"]
+        search["Shopping agent search<br/>deterministic virtual catalog"]
         quote["Cart → itemized quote"]
-        confirm{"Explicit confirmation"}
-        pay["Order → payment<br/>CAS + idempotency keys"]
-        search --> quote --> confirm
-        confirm -- "approve" --> pay
-        confirm -- "change mind" --> quote
+        confirmOrder{"Confirm order"}
+        order["Simulated order"]
+        confirmPayment{"Confirm payment"}
+        pay["Simulated payment<br/>CAS + idempotency keys"]
+        search --> quote --> confirmOrder
+        confirmOrder -- "approve" --> order --> confirmPayment
+        confirmOrder -- "change mind" --> quote
+        confirmPayment -- "approve" --> pay
     end
 
     subgraph aftersale["3 · After-sale — customer service"]
         track["Order timeline<br/>from authoritative rows"]
-        refund["Refund / return / complaint<br/>confirmation-gated, terminal when done"]
+        refund["Support request<br/>confirmation when required"]
         resolved{"Resolved?"}
         staff["Human handoff<br/>staff workbench with full context"]
         done["Resolution recorded + QA sample"]
@@ -241,8 +242,8 @@ defaults `EMBEDDING_PROVIDER` to `local`, which the stock image does not include
 ### Option 1: Docker Compose (recommended)
 
 ```bash
-git clone https://github.com/Bensonluo/rag_chatbot.git
-cd rag_chatbot
+git clone https://github.com/Bensonluo/agent_stores.git
+cd agent_stores
 
 # Configure environment
 cp .env.example .env
@@ -274,7 +275,7 @@ Prefer `make`? `make install`, `make compose-up`, `make test`, `make lint` wrap 
 
 Don't want to deploy? **[Try it online →](https://benluo.art/store/)** — no signup, runs in your browser.
 
-> 🔑 **Note on API keys**: configure at least one supported LLM key. Embeddings default to the local [BAAI/bge-m3](https://huggingface.co/BAAI/bge-m3) model, so the first start downloads model weights and can take several minutes.
+The hosted demo does not require visitors to configure an API key. For a self-hosted stack, configure a supported model key; the Compose example uses GLM embeddings. Local BGE-M3 is optional and requires the additional local dependencies described above.
 
 ### Option 3: Local development
 
@@ -306,7 +307,7 @@ python -m app.commerce_provider.mcp_server --host 127.0.0.1 --port 8072 \
 # MCP endpoint: http://127.0.0.1:8072/mcp  (Bearer token when set; empty token disables auth)
 ```
 
-Read tools (`search_products`, `get_product`, `get_categories`, `discover_catalog`) answer directly; write tools (`update_cart` → `prepare_quote` → `create_order` → `sandbox_pay`) carry an elicitation-style confirmation and derive `request_key` structurally, so a declined or retried request can never double-charge. Every tool declares spec `annotations` (`readOnlyHint` on reads; `idempotentHint` + explicit `destructiveHint` on writes) so MCP hosts can risk-classify calls without reading docstrings.
+Read tools (`search_products`, `get_product`, `get_categories`, `discover_catalog`) answer directly; write tools (`update_cart` → `prepare_quote` → `create_order` → `sandbox_pay`) carry an elicitation-style confirmation and derive `request_key` structurally for idempotent retry handling. Payment is simulated. Every tool declares spec `annotations` (`readOnlyHint` on reads; `idempotentHint` + explicit `destructiveHint` on writes) so MCP hosts can risk-classify calls without reading docstrings.
 
 A runnable client is in [`examples/mcp_shopping_client.py`](examples/mcp_shopping_client.py) —
 it connects over Streamable HTTP with the official `mcp` SDK, lists the annotated
@@ -376,12 +377,10 @@ The product's own page is deployed and interactive at:
 
 > 🎯 **[benluo.art/store/](https://benluo.art/store/)** — the standalone Agent Store page (this repo's `frontend/`, deployed as its own unit); the [project write-up](https://benluo.art/projects/rag-chatbot/) lives on the author's portfolio.
 
-![Live demo: a gift-shopping turn with its full execution trace](assets/demo-live-turn.png)
-
-*A live shopping turn. Left: the agent proposes candidates under budget, adds nothing to the cart, and asks which color and quantity before ordering. Right: the real execution chain of that same turn — intent classification (shopping, 97% confidence), the agent tool loop with product searches and catalog lookups, per-stage latency, and turn metrics (TTFT, chunks, 27 trace events).*
+The [portfolio experience](https://benluo.art/projects/rag-chatbot/) also shows the execution chain for a live turn.
 
 Try these scenarios (the demo replies in your language — EN / 中文 both work):
-- 🛒 **Shop with confirmation gates**: Say "Gift: noise-cancelling earbuds under ¥400"（送女友一副降噪耳机，预算 400 以内）— the agent searches the catalog, proposes candidates, prepares a quote, and only orders after you explicitly confirm; payment is a separate confirmation
+- 🛒 **Shop with confirmation gates**: Say "Gift: noise-cancelling earbuds under ¥400"（送女友一副降噪耳机，预算 400 以内）— compare candidates, choose items and request a quote; ordering and simulated payment each require confirmation
 - 🧾 **Track the order**: Ask "Where is my order?"（我的订单怎么样了）— the timeline is rebuilt from authoritative rows (cart versions, quote TTL, order, payment, idempotency receipts)
 - 🔄 **Intent switch**: Ask "I want a refund"（我要退款）, partially answer, then ask "What's the return policy?"（退货政策是什么）
 - 📚 **RAG retrieval**: Ask about return policy, shipping, warranty
@@ -402,7 +401,7 @@ Try these scenarios (the demo replies in your language — EN / 中文 both work
 | **Relational DB** | PostgreSQL | Sessions, users, feedback |
 | **Cache** | Redis | Rate limiting + L0/L1/L2 answer/semantic/retrieval caches (epoch-scoped) |
 | **LLM** | GLM / OpenAI / Anthropic | Auto-fallback by API key availability |
-| **Embeddings** | BGE-M3 (local) | Free, multilingual, no API key |
+| **Embeddings** | GLM (Compose example); optional local BGE-M3 | Hosted or local embeddings according to configuration |
 | **Observability** | OpenTelemetry + Prometheus + Grafana | Inspect demo traces and metrics |
 
 ### System Components
@@ -427,7 +426,7 @@ flowchart LR
         Neo[("Neo4j<br/>(optional GraphRAG)")]
     end
 
-    Provider["commerce-provider<br/>155,392 SKUs · SQLite WAL<br/>quote → order → pay (CAS + idempotency)"]
+    Provider["commerce-provider<br/>virtual catalog · SQLite WAL<br/>quote → order → simulated pay (CAS + idempotency)"]
 
     subgraph obs["Observability (optional)"]
         Prom["Prometheus<br/>dns_sd scrape"]
@@ -445,7 +444,7 @@ flowchart LR
     API -.metrics.-> Prom --> Graf
 ```
 
-Embeddings run in-process (local BGE-M3) — no external embedding service in the default deployment.
+The Compose quick start selects GLM embeddings via `.env.example`; local BGE-M3 is an optional configuration with additional dependencies.
 
 ### LangGraph Dialogue Graph
 
@@ -483,13 +482,13 @@ flowchart TD
 Three wiring details worth knowing (all enforced by tests):
 
 - A knowledge intent tries the curated FAQ fast path **first**; only a miss falls through to full RAG retrieval.
-- Irreversible tools **stage** the action and end the turn with a fixed confirmation question — no LLM rewording between the user and the money.
+- Confirmation-gated tools **stage** the action and end the turn with a fixed confirmation question before execution.
 - A failed agent run (provider without function calling, LLM outage) falls back to the deterministic slot pipeline mid-flow, so the user is still served.
 
 ### Project Structure
 
 ```
-rag_chatbot/
+agent_stores/
 ├── app/
 │   ├── api/v1/              # REST endpoints (chat, auth, feedback, docs)
 │   ├── services/
@@ -681,7 +680,7 @@ Backup and restore follow the [backup and recovery runbook](docs/operations/back
 ## 🧪 Testing & Quality
 
 ```bash
-# Maintained core suite (70% minimum; currently 4148 passed + 3 opt-in skipped / 93.71%; frontend adds 147)
+# Maintained core suite (70% minimum; see the dated CI result below)
 pytest
 
 # Targeted runs
@@ -723,19 +722,21 @@ mypy app/
 
 ### Public visitor chat and text commerce
 
-The public page needs no signup: each browser gets its own private conversation.
-Shopping happens entirely in chat, with no purchase buttons.
+The public page needs no signup. Visitors can use chat together with product comparison, preview, add-to-cart and checkout controls.
 
-- **Search by need.** Describe what you want in plain words; the agent maps it to catalog categories and shows at most five products per turn, with bundle advice built only from those.
-- **Confirm before money moves.** Cart, quote, order and payment are separate steps. Ordering and paying each need a fresh, explicit confirmation; the server rechecks owner, stage and version before acting.
-- **Facts come from the server.** Products, prices and orders come from the separate `commerce-provider` service and are rendered by the server, so the model cannot invent a purchase.
-- **Nothing repeats.** Clearing the chat never deletes or repeats a purchase; an unknown result only queries the original operation.
+- **Search and compare.** Describe your budget and requirements; compare visible products by available catalog attributes. When an identified requirement cannot be verified, the interface can ask the visitor to check it; not every natural-language condition can be mapped reliably.
+- **Preview and confirm.** Preview combinations with the current cart and budget, then review the quote. Ordering and simulated payment require separate confirmations; expired quotes need a fresh calculation.
+- **Continue across tasks.** Ask a policy question while shopping, look up an earlier order, or cancel a pending refund. A new cart can be started while an earlier order awaits simulated payment.
+- **Check server facts.** Structured product cards and transaction records use the separate `commerce-provider` service. Check model narration against these facts; a purchase requires the service-side workflow.
+- **Recover before retrying.** The UI can check an uncertain operation before retrying, and service-side version checks and idempotency keys guard supported actions against duplicate execution.
 
-All commerce is simulated. Real payments, supplier integration and production capacity are not verified. See the [public commerce contract](docs/design/public-commerce.md).
+All commerce is simulated, including full-order refunds for eligible paid orders. Real payments, supplier integration and production capacity are not verified. Policy sources can be shown when available; an answer should state when evidence is insufficient. See the [public commerce contract](docs/design/public-commerce.md).
+
+**CI snapshot (2026-12-20, commit `df9e41c`):** the configured Python suite reported 8,870 passed, 16 failed, 10 skipped and 6 expected failures. The 16 failing tests matched the previous baseline; the full CI run was not green. Frontend, image build, migration and Prometheus checks passed; the full-tree Ruff format and dependency-audit checks failed. These automated results do not establish real-model or browser acceptance.
 
 ### Quality baseline (2026-11-14)
 
-**4148 backend tests** passed (3 opt-in skipped, 4 xfailed) plus 147 frontend tests, with **93.71% coverage** on the maintained core (70% minimum). The dialogue path is part of the measured core; the number is not whole-system coverage.
+In the recorded 2026-11-14 run, **4148 backend tests** passed (3 opt-in skipped, 4 xfailed) plus 147 frontend tests, with **93.71% coverage** on the maintained core (70% minimum). The dialogue path is part of the measured core; the number is not whole-system coverage or the current CI result.
 
 | Evaluation | Result |
 |---|---|
@@ -767,7 +768,7 @@ conditional on a concrete integration or evaluation need.
 - [x] Hybrid retrieval (vector + BM25 + rerank)
 - [x] GraphRAG with Neo4j (optional)
 - [x] OpenTelemetry tracing + Prometheus metrics
-- [x] 4,100+ passing tests, 93.5%+ coverage; routing golden-set eval (19 cases / 31 turns over the real compiled graph) + retrieval baseline; runtime dependency lock (requirements-lock.txt) + pip-audit in CI
+- [x] Routing golden-set and retrieval baseline; runtime dependency lock (`requirements-lock.txt`) and CI checks. See the dated quality results above for their scope and failures.
 - [x] Public shopping agent: semantic routing, deterministic virtual-catalog provider, staged quote → order → payment with expected_version CAS + request_key idempotency
 - [x] Server-authoritative approval cards assembled from durable rows + provider facts, riding the SSE completion receipt; the card wins over narration
 - [x] Order timeline: full event chain rebuilt from authoritative purchase/operation/confirmation rows as a read-only owner-scoped tool
@@ -814,19 +815,20 @@ If this project helped you, please ⭐ star the repo — it helps others discove
 
 - 💼 **Portfolio**: [benluo.art](https://benluo.art)
 - 🐙 **GitHub**: [@Bensonluo](https://github.com/Bensonluo)
-- 💬 **Issues**: [GitHub Issues](https://github.com/Bensonluo/rag_chatbot/issues)
+- 💬 **Issues**: [GitHub Issues](https://github.com/Bensonluo/agent_stores/issues)
 
 ---
 
 ## 🇨🇳 中文说明
 
-**Agent Store — 可托付的购物 Agent 与企业级智能客服** — 一套可信 Agent 引擎,两种业务:面向公众的购物 Agent 完成「检索 → 报价确认 → 幂等下单 → 付款确认」全链交易,并提供订单时间线;同一引擎支撑企业知识服务与业务办理,连接多轮任务、版本化知识、可追溯回答与人工工单,覆盖对话编排、检索治理、安全门控和运维观测。
+**Agent Store — 购物与售后 Agent 演示** — 在同一段对话中描述需求、比较商品、试算组合、查看报价，并咨询订单和退货政策。商品、库存、订单、付款和退款均为模拟，不会发生真实扣款；下单和模拟付款分别需要确认。系统结合服务端交易状态、知识检索与人工衔接，展示跨流程的连续体验。
 
 ### 核心亮点
 
-- **交易型购物 Agent**:开放需求 → 类目映射 → 工具循环(20 步 / 30 次 LLM 调用双预算),报价 → 下单 → 付款分阶段注册并各自显式确认,expected_version CAS + request_key 幂等,断线重连不重复扣款
-- **购物需求与对比**:会话级记录本次需求,恢复候选时重新读取商品事实；比较展示相关规格和未提供项
-- **组合方案预览**:Agent 选择已展示商品,服务端计算小计和预算,用户选择后再进入购物车与确认流程
+- **模拟购物流程**:开放需求 → 类目映射 → 工具循环(20 步 / 30 次 LLM 调用双预算),报价、下单与模拟付款分阶段处理并分别确认；使用版本校验和幂等键核对不确定结果。
+- **购物需求与对比**:记录预算和需求，比较服务端提供的商品规格；已识别的必要条件无法核实时可提示用户检查，并非所有自然语言条件都能可靠映射。
+- **组合方案预览**:服务端计算商品金额和预算，选择方案时保留已有购物车；报价过期需重新计算后再确认。
+- **跨流程与售后**:可在购物时咨询政策、查看旧订单或取消待确认的退款；旧订单待付款时也可开始新的购物车。符合条件的已付款订单支持整单模拟退款，政策有可用依据时可展示来源，依据不足时应说明。
 - **确定性虚拟目录**:SKU 事实按纯函数从稳定地址空间按需投影,SQLite 只存交易与 delta;每轮最多呈现 5 个 typed SKU
 - **检索韧性三态**:空知识库如实回答「未找到」而非假报服务中断;切换 embedding 供应商后维度漂移自动检测——空库按新维度重建、非空库给出含两个维度值与修复路径的明确报错;运行中 collection 被删(卷清/误操作)时,搜索与写入各获得一次闩锁对账重试,无需重启进程
 - **MCP 服务器**:商店事实层内建 Model Context Protocol 面(Streamable HTTP):只读工具(search/详情/类目/目录导览)直答,写工具(加购→报价→下单→沙箱支付)带确认门控,结构化 request_key 幂等——任何 MCP 宿主可直接对话本店
@@ -852,8 +854,8 @@ If this project helped you, please ⭐ star the repo — it helps others discove
 ### 快速开始
 
 ```bash
-git clone https://github.com/Bensonluo/rag_chatbot.git
-cd rag_chatbot
+git clone https://github.com/Bensonluo/agent_stores.git
+cd agent_stores
 cp .env.example .env  # 填入 GLM_API_KEY
 docker compose up -d
 ```
@@ -870,6 +872,8 @@ docker compose -f docker-compose.fullstack.yml up -d
 访问 http://localhost:8000/docs 查看 API 文档。
 
 **在线演示**：[benluo.art/store/](https://benluo.art/store/) — 无需注册，中英文均可对话。
+
+**CI 记录（2026-12-20，提交 `df9e41c`）**：配置的 Python 测试集 8,870 通过、16 失败、10 跳过、6 项预期失败；16 个失败项与上一基线相同，全量 CI 未通过。前端、镜像构建、迁移与 Prometheus 检查通过，全仓 Ruff 格式和依赖审计检查失败。自动测试结果不能替代真实模型和浏览器验收。
 
 **更新记录**：重要变更见 [CHANGELOG.md](CHANGELOG.md)；常用命令 `make help` 一键查看。
 
