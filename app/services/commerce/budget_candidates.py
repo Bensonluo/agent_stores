@@ -7,7 +7,9 @@ from app.services.commerce.bundles import shopping_budget
 
 
 def project_budget_candidates(
-    view: CommerceView, context: Any, message: str,
+    view: CommerceView,
+    context: Any,
+    message: str,
 ) -> tuple[CommerceView, bool]:
     """Hide unaffordable suggestions while retaining requested comparisons.
 
@@ -30,8 +32,10 @@ def project_budget_candidates(
         for item in block.items:
             # Exact names and IDs supplied by the visitor are explicit requests
             # to inspect that product, rather than unsolicited alternatives.
-            named = any(len(value) >= 4 and value.casefold() in text
-                        for value in (item.sku_id, item.product_id, item.name))
+            named = any(
+                len(value) >= 4 and value.casefold() in text
+                for value in (item.sku_id, item.product_id, item.name)
+            )
             if item.unit_price_minor > budget and item.sku_id not in compared and not named:
                 removed = True
             else:

@@ -27,16 +27,26 @@ async def require_review_for_conflicting_additions(
     additions = {sku.upper() for sku, qty in after.items() if qty > before.get(sku, 0)}
     if not additions or not context:
         return
-    source = next((
-        source for source in sources
-        if source.purchase_id == purchase.purchase_id and source.version == purchase.version
-        and any(isinstance(block, CatalogBlock) for block in source.blocks)
-    ), None)
+    source = next(
+        (
+            source
+            for source in sources
+            if source.purchase_id == purchase.purchase_id
+            and source.version == purchase.version
+            and any(isinstance(block, CatalogBlock) for block in source.blocks)
+        ),
+        None,
+    )
     if source is None:
         return
-    items = [item for block in source.blocks if isinstance(block, CatalogBlock)
-             for item in block.items if item.sku_id.upper() in additions
-             and (item.requirement_conditions or item.requirement_conflicts)]
+    items = [
+        item
+        for block in source.blocks
+        if isinstance(block, CatalogBlock)
+        for item in block.items
+        if item.sku_id.upper() in additions
+        and (item.requirement_conditions or item.requirement_conflicts)
+    ]
     warnings: list[str] = []
     for item in items[:10]:
         live = await service.port.get_product(owner, item.sku_id)
@@ -44,12 +54,15 @@ async def require_review_for_conflicting_additions(
         for conflict in checked.requirement_conflicts[:8]:
             warnings.append(
                 f"{item.name}: {conflict.attribute} requested {conflict.expected}, listed {conflict.actual}"
-                if english else
-                f"{item.name}：{conflict.attribute} 你要求 {conflict.expected}，商品标注 {conflict.actual}"
+                if english
+                else f"{item.name}：{conflict.attribute} 你要求 {conflict.expected}，商品标注 {conflict.actual}"
             )
     if warnings:
         raise ValidationError(
-            ("An item may conflict with your requirements. Check the acknowledgement box on its product or combination card before continuing: "
-             if english else "商品与必要条件可能不一致，请在商品或方案卡勾选已核对差异后再继续：")
+            (
+                "An item may conflict with your requirements. Check the acknowledgement box on its product or combination card before continuing: "
+                if english
+                else "商品与必要条件可能不一致，请在商品或方案卡勾选已核对差异后再继续："
+            )
             + "；".join(warnings[:10])
         )

@@ -73,10 +73,12 @@ async def resolve_refund_target(
             PurchaseSession.stage == "paid",
         )
         if purchase_id is not None:
-            statement = statement.where(or_(
-                PurchaseSession.id == purchase_id,
-                PurchaseSession.order_id == purchase_id,
-            ))
+            statement = statement.where(
+                or_(
+                    PurchaseSession.id == purchase_id,
+                    PurchaseSession.order_id == purchase_id,
+                )
+            )
         identifiers = list((await db.scalars(statement.limit(2))).all())
     if not identifiers:
         return RefundTarget("unavailable")
