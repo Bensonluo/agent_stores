@@ -9,7 +9,10 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, TypeVar, cast
+
+import httpx
 
 from app.services.retrieval.metrics import RETRIEVAL_COLLECTION_SELF_HEALS
 from app.services.retrieval.vector_base import (
@@ -93,6 +96,9 @@ class QdrantClient(VectorClient):
         self._client_injected = client is not None
         self._collection_ready = False
         self._collection_lock = asyncio.Lock()
+        # None until the server's capability is known; True when it lacks
+        # /points/query (Qdrant < 1.10).
+        self._legacy_search: bool | None = None
 
         # Use provided client or create new one
         if client:
@@ -199,7 +205,9 @@ class QdrantClient(VectorClient):
         try:
             return await self._search_once(request)
         except VectorClientError as e:
-            if not self._is_collection_missing(e):
+            # 404 + empty body = the server lacks /points/query; the fallback
+            # already ran inside _search_once, so nothing is left to reconcile.
+            if self._is_unsupported_query_api(e) or not self._is_collection_missing(e):
                 raise
             # The collection vanished after the process-lifetime latch
             # closed (Qdrant volume wipe / manual delete while the api
@@ -228,18 +236,12 @@ class QdrantClient(VectorClient):
                 )
 
             # Search in Qdrant (query_points: the universal query API —
-            # client.search was removed in qdrant-client 1.20)
-            response = await self.client.query_points(
-                collection_name=self.collection_name,
-                query=query_embedding,
-                limit=request.top_k,
-                query_filter=search_filter,
-            )
+            # client.search was removed in qdrant-client 1.20). Servers older
+            # than 1.10 do not expose /points/query; see _search_points.
+            hits = await self._search_points(query_embedding, search_filter, request.top_k)
 
-            # Convert to SearchResult objects (query_points returns a
-            # QueryResponse envelope; the hits live in .points)
             results = []
-            for hit in response.points:
+            for hit in hits:
                 payload = hit.payload or {}
                 result = SearchResult(
                     document_id=str(payload.get("document_id", hit.id)),
@@ -255,6 +257,113 @@ class QdrantClient(VectorClient):
             raise VectorClientError(
                 f"Search failed: {str(e)}", details={"query": request.query}
             ) from e
+
+    async def _search_points(
+        self,
+        query_embedding: list[float],
+        search_filter: object,
+        top_k: int,
+    ) -> list[Any]:
+        """Return scored points through the newest API the server supports.
+
+        qdrant-client 1.20 only speaks /points/query (server >= 1.10). The
+        capability is read from the server version first: on an older server
+        a /points/query attempt answers 404 and leaves the pooled connection
+        stalled for the next request (scroll times out), so it is never sent.
+        """
+        if self._legacy_search is None:
+            self._legacy_search = (
+                False if self._client_injected else await self._server_lacks_query_api()
+            )
+            if self._legacy_search:
+                logger.error(
+                    "Qdrant at %s is older than 1.10 and has no /points/query; "
+                    "vector search uses /points/search for this process.",
+                    self.url,
+                )
+        if not self._legacy_search:
+            try:
+                response = await self.client.query_points(
+                    collection_name=self.collection_name,
+                    query=query_embedding,
+                    limit=top_k,
+                    query_filter=search_filter,
+                )
+                hits: list[Any] = response.points
+                return hits
+            except Exception as e:
+                if not self._is_unsupported_query_api(e):
+                    raise
+                original = e
+                self._legacy_search = True
+                try:
+                    return await self._legacy_search_points(query_embedding, search_filter, top_k)
+                except Exception:
+                    # The legacy route failed too: report the original error so
+                    # the caller's recovery logic (e.g. vanished collection) sees it.
+                    self._legacy_search = False
+                    raise original from None
+        return await self._legacy_search_points(query_embedding, search_filter, top_k)
+
+    def _rest_headers(self) -> dict[str, str] | None:
+        return {"api-key": self.api_key} if self.api_key else None
+
+    async def _server_lacks_query_api(self) -> bool:
+        """True when ``GET /`` reports a Qdrant 1.x version below 1.10.
+
+        Any failure to read the version answers False: the regular
+        /points/query call then decides, with the 404 fallback behind it.
+        """
+        try:
+            async with httpx.AsyncClient(timeout=5.0) as http:
+                response = await http.get(f"{self.url.rstrip('/')}/", headers=self._rest_headers())
+                response.raise_for_status()
+                version = str(response.json().get("version", ""))
+            major, minor = (int(part) for part in version.split(".")[:2])
+        except Exception:  # noqa: BLE001 - unknown version: let the query call decide
+            return False
+        return major == 1 and minor < 10
+
+    @staticmethod
+    def _is_unsupported_query_api(error: BaseException) -> bool:
+        node: BaseException | None = error
+        while node is not None:
+            if getattr(node, "status_code", None) == 404:
+                text = str(node)
+                named = "doesn't exist" in text or "Not found" in text
+                return not getattr(node, "content", b"") and not named
+            node = node.__cause__ or node.__context__
+        return False
+
+    async def _legacy_search_points(
+        self,
+        query_embedding: list[float],
+        search_filter: object,
+        top_k: int,
+    ) -> list[Any]:
+        """Call the REST route ``POST /collections/{name}/points/search``."""
+        body: dict[str, Any] = {
+            "vector": query_embedding,
+            "limit": top_k,
+            "with_payload": True,
+        }
+        if search_filter is not None:
+            body["filter"] = search_filter.model_dump(  # type: ignore[attr-defined]
+                mode="json", exclude_none=True
+            )
+        headers = self._rest_headers()
+        async with httpx.AsyncClient(timeout=30.0) as http:
+            response = await http.post(
+                f"{self.url.rstrip('/')}/collections/{self.collection_name}/points/search",
+                json=body,
+                headers=headers,
+            )
+            response.raise_for_status()
+        hits = response.json()["result"]
+        return [
+            SimpleNamespace(id=hit["id"], score=hit["score"], payload=hit.get("payload") or {})
+            for hit in hits
+        ]
 
     async def delete(
         self,

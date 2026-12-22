@@ -24,6 +24,7 @@ from app.models.enums.message import MessageRole, MessageStatus
 from app.repositories.message_repository import MessageRepository
 from app.services.llm.base import LLMMessage, LLMServiceBase
 from app.services.llm.prompt_templates import PromptTemplates
+from app.services.llm.reasoning_filter import strip_reasoning
 
 logger = logging.getLogger(__name__)
 
@@ -121,7 +122,9 @@ class SessionCompressor:
                 Message(
                     session_id=session_id,
                     role=MessageRole.SYSTEM,
-                    content=response.content,
+                    # Reasoning models may prefix the summary with a <think> span;
+                    # it must not enter the transcript the next turns read.
+                    content=strip_reasoning(response.content),
                     status=MessageStatus.COMPLETED,
                 )
             )

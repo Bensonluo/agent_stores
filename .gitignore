@@ -137,3 +137,4 @@ docker-compose.override.yml
 /docs/roadmap/
 /docs/local/
 /.claude/
+/docs
