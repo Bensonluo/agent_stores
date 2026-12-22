@@ -714,3 +714,78 @@ async def test_inference_cannot_replace_explicit_and_unverified_evidence_is_infe
     third = await talk.respond(OWNER, SESSION_ID, SESSION_KEY, "不要预算限制")
     assert "budget" not in third.ui.shopping_context["fields"]
     await engine.dispose()
+
+
+async def test_explicit_free_text_field_must_be_verbatim_user_wording():
+    talk, _, _, engine = await make_conversation(RecordingPlanner(script=[]))
+    try:
+        from app.services.dialogue.tools import ToolRegistry
+
+        registry = ToolRegistry()
+        talk._register_shopping_context_tools(registry, OWNER, SESSION_ID, "我想买一副耳机")
+        tool = registry.get_tool_by_name("commerce_update_shopping_context")
+        assert tool is not None
+        result = await tool.handler(
+            {
+                "changes": [
+                    {
+                        "key": "goal",
+                        "value": "buy headphones as a gift",
+                        "source": "explicit",
+                        "evidence": "buy headphones",
+                    }
+                ]
+            }
+        )
+        # The excerpt exists, but "as a gift" is the model's addition: the
+        # field may not be recorded as an explicit visitor statement.
+        assert result["shopping_context"]["fields"]["goal"]["source"] == "inferred"
+    finally:
+        await engine.dispose()
+
+
+async def test_explicit_free_text_field_verbatim_in_message_stays_explicit():
+    talk, _, _, engine = await make_conversation(RecordingPlanner(script=[]))
+    try:
+        from app.services.dialogue.tools import ToolRegistry
+
+        registry = ToolRegistry()
+        talk._register_shopping_context_tools(registry, OWNER, SESSION_ID, "买耳机 送礼")
+        tool = registry.get_tool_by_name("commerce_update_shopping_context")
+        assert tool is not None
+        result = await tool.handler(
+            {
+                "changes": [
+                    {
+                        "key": "goal",
+                        "value": "买耳机 送礼",
+                        "source": "explicit",
+                        "evidence": "买耳机",
+                    }
+                ]
+            }
+        )
+        assert result["shopping_context"]["fields"]["goal"]["source"] == "explicit"
+    finally:
+        await engine.dispose()
+
+
+async def test_paid_order_status_question_keeps_planner_answer_before_facts():
+    from app.tests.unit.services.commerce.test_refund_and_listing import paid_journey
+
+    planner = RecordingPlanner(script=[("get_order_timeline", {"purchase_id": "pending"}), None])
+    talk, _, _, engine = await make_conversation(planner, price_watches_enabled=False)
+    try:
+        paid = await paid_journey(talk.purchases, OWNER)
+        planner.script = [("get_order_timeline", {"purchase_id": paid.purchase_id}), None]
+        planner.calls.clear()
+
+        reply = await talk.respond(OWNER, SESSION_ID, SESSION_KEY, "我的订单现在什么状态？")
+
+        # The planner's answer is kept, ahead of the authoritative order facts.
+        assert reply.content.startswith("回答（以下订单事实为准）：好的，已了解。")
+        assert reply.content.count("好的，已了解。") == 1
+        body = reply.content.split("\n\n", 1)[1]
+        assert "模拟付款已确认" in body
+    finally:
+        await engine.dispose()

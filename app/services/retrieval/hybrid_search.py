@@ -368,7 +368,9 @@ class HybridSearchService:
         try:
             vector_results = await self.vector_client.search(request)
         except Exception:
-            logger.warning("Vector search leg failed", exc_info=True)
+            # A whole retrieval leg is down: this is the 2026-11-14 outage shape
+            # (unsupported /points/query on Qdrant 1.7.4), not a transient blip.
+            logger.error("Vector search leg failed", exc_info=True)
             vector_results = []
             vector_failed = True
 
@@ -377,7 +379,7 @@ class HybridSearchService:
             if self.ensure_keyword_fresh is None or await self.ensure_keyword_fresh():
                 keyword_results = await self.keyword_search.search(request)
         except Exception:
-            logger.warning("Keyword search leg failed", exc_info=True)
+            logger.error("Keyword search leg failed", exc_info=True)
             keyword_results = []
             keyword_failed = True
 
@@ -395,6 +397,15 @@ class HybridSearchService:
                 [*vector_results, *keyword_results]
             )
             approved_ids = {id(result) for result in approved}
+            raw_hits = len(vector_results) + len(keyword_results)
+            if raw_hits and not approved:
+                # Evidence exists in the stores but none of it maps to a
+                # published document row (the 2026-12 empty-documents-table shape).
+                logger.error(
+                    "Publication guard dropped all %d retrieval hits; the documents/"
+                    "document_versions tables likely do not match the vector store",
+                    raw_hits,
+                )
             vector_results = [result for result in vector_results if id(result) in approved_ids]
             keyword_results = [result for result in keyword_results if id(result) in approved_ids]
 

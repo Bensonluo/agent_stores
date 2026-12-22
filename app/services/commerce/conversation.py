@@ -1508,6 +1508,9 @@ class CommerceConversation:
         requirement_refresh: Callable[[dict[str, Any]], list[Any]] | None = None,
     ) -> None:
         keys = {"goal", "budget", "budget_scope", "must_have", "preferences", "open_questions"}
+        # The goal restates the request in prose; other fields are structured
+        # values the model may normalise (e.g. "主动降噪、蓝牙连接").
+        _GROUNDED_CONTEXT_KEYS = {"goal"}
 
         async def update_context(args: dict[str, Any]) -> dict[str, Any]:
             changes = args.get("changes", [])
@@ -1557,6 +1560,11 @@ class CommerceConversation:
                     if key == "budget_scope" and value not in {"added", "cart", "unknown"}:
                         raise ValidationError("Invalid budget scope")
                     if source == "explicit" and (not evidence or evidence not in message):
+                        source = "inferred"
+                    if source == "explicit" and key in _GROUNDED_CONTEXT_KEYS and value.strip() not in message:
+                        # The excerpt is real but the goal text adds to it
+                        # (production 2026-12-21: goal "… as a gift" for a message
+                        # that never mentions a gift).
                         source = "inferred"
                     if source == "inferred" and fields.get(key, {}).get("source") == "explicit":
                         continue
@@ -2912,7 +2920,9 @@ class CommerceConversation:
                         else
                         "\nPolicy information or an availability notice is added to the same reply. "
                         "Handle only the shopping request; do not answer the policy question or treat it as a shopping requirement. "
-                        "Do not describe this internal handoff, promise a later reply, or say someone else will answer."
+                        "Do not describe this internal handoff, promise a later reply, or say someone else will answer. "
+                        "Do not say the policy question is outside your scope, do not apologize for it, and do not "
+                        "send the visitor to a human agent because of it; leave the policy question unmentioned."
                         if policy_question is not None and planner_message == message
                         else ""
                     )
@@ -3183,6 +3193,23 @@ class CommerceConversation:
                             "product facts below are authoritative:\n"
                             if is_english(message)
                             else "推荐建议（尚未加购；以下商品事实为准）：\n"
+                        )
+                        content = f"{label}{advice}\n\n{facts}"
+                    elif (
+                        view is not None
+                        and view.stage != "awaiting_payment"
+                        and advice
+                        and not transaction_tools.intersection(result.executed_tools)
+                    ):
+                        # Informational read of an existing purchase (order
+                        # status, timeline): the planner's answer IS the reply
+                        # (production 2026-12-20: "两个订单分别是什么状态" lost it).
+                        # No purchase state changed this turn; the facts below
+                        # remain the authoritative record.
+                        label = (
+                            "Answer — the order facts below are authoritative:\n"
+                            if is_english(message)
+                            else "回答（以下订单事实为准）："
                         )
                         content = f"{label}{advice}\n\n{facts}"
                     else:

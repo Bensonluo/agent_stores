@@ -2,7 +2,7 @@
 
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import pytest
 
@@ -827,3 +827,222 @@ class TestSelfHealMetrics:
             await client.search(VectorSearchRequest("refund", top_k=3))
 
         assert self._count("vanished") == before + 1
+
+
+class TestLegacySearchFallback:
+    """Qdrant servers older than 1.10 answer 404 with an empty body for
+    /points/query. The client then falls back to /points/search."""
+
+    @staticmethod
+    def _not_found() -> Any:
+        from qdrant_client.http.exceptions import UnexpectedResponse
+
+        return UnexpectedResponse(404, "Not Found", b"", {"content-type": "text/plain"})
+
+    @pytest.mark.asyncio
+    async def test_search_falls_back_to_legacy_endpoint_and_latches(self):
+        from app.services.retrieval.qdrant_client import QdrantClient
+        from app.services.retrieval.vector_base import VectorSearchRequest
+
+        mock_client = Mock()
+        mock_client.query_points = AsyncMock(side_effect=self._not_found())
+        client = QdrantClient(
+            url="http://qdrant:6333/", collection_name="documents", client=mock_client
+        )
+        client.embedding_service = Mock(dimensions=3)
+        post = AsyncMock(
+            return_value=SimpleNamespace(
+                status_code=200,
+                json=lambda: {
+                    "result": [
+                        {
+                            "id": "chunk1",
+                            "score": 0.91,
+                            "payload": {
+                                "document_id": "doc1",
+                                "chunk_id": "chunk1",
+                                "content": "Test content",
+                                "metadata": {"category": "test"},
+                            },
+                        }
+                    ],
+                    "status": "ok",
+                },
+                raise_for_status=lambda: None,
+            )
+        )
+        legacy = MagicMock()
+        legacy.__aenter__.return_value = SimpleNamespace(post=post)
+        entered = legacy.__aenter__.return_value
+
+        with (
+            patch.object(client, "_generate_embedding", return_value=[0.1, 0.2, 0.3]),
+            patch.object(client, "_server_lacks_query_api", new=AsyncMock(return_value=False)),
+            patch("app.services.retrieval.qdrant_client.httpx.AsyncClient", return_value=legacy),
+        ):
+            results = await client.search(VectorSearchRequest("test query", top_k=1))
+            await client.search(VectorSearchRequest("second query", top_k=1))
+
+        assert [(r.document_id, r.score) for r in results] == [("doc1", 0.91)]
+        assert results[0].metadata["chunk_id"] == "chunk1"
+        # The unsupported API is probed once per process, then never again.
+        assert mock_client.query_points.await_count == 1
+        assert entered.post.await_count == 2
+        body = entered.post.call_args_list[0].kwargs["json"]
+        assert body["vector"] == [0.1, 0.2, 0.3]
+        assert body["limit"] == 1
+        assert "filter" not in body
+        assert entered.post.call_args_list[0].args[0] == (
+            "http://qdrant:6333/collections/documents/points/search"
+        )
+
+    @pytest.mark.asyncio
+    async def test_search_serializes_filter_for_legacy_endpoint(self):
+        pytest.importorskip("qdrant_client")
+
+        from app.services.retrieval.qdrant_client import QdrantClient
+        from app.services.retrieval.vector_base import VectorSearchRequest
+
+        client = QdrantClient(url="http://qdrant:6333", collection_name="documents", client=Mock())
+        post = AsyncMock(
+            return_value=SimpleNamespace(
+                status_code=200, json=lambda: {"result": []}, raise_for_status=lambda: None
+            )
+        )
+        legacy = MagicMock()
+        legacy.__aenter__.return_value = SimpleNamespace(post=post)
+        client._legacy_search = True
+
+        with (
+            patch.object(client, "_generate_embedding", return_value=[0.1, 0.2, 0.3]),
+            patch("app.services.retrieval.qdrant_client.httpx.AsyncClient", return_value=legacy),
+        ):
+            await client.search(VectorSearchRequest("q", top_k=3, filters={"category": "tech"}))
+
+        body = post.call_args.kwargs["json"]
+        assert body["filter"] == {
+            "must": [
+                {
+                    "key": "metadata.category",
+                    "match": {"value": "tech"},
+                }
+            ]
+        }
+
+    @pytest.mark.asyncio
+    async def test_missing_collection_404_is_not_treated_as_legacy(self):
+        from app.services.retrieval.qdrant_client import QdrantClient
+        from app.services.retrieval.vector_base import VectorClientError, VectorSearchRequest
+
+        mock_client = Mock()
+        # A missing collection answers 404 with an explanatory body.
+        mock_client.query_points = AsyncMock(
+            side_effect=RuntimeError("Not found: Collection `documents` doesn't exist")
+        )
+        client = QdrantClient(
+            url="http://qdrant:6333", collection_name="documents", client=mock_client
+        )
+        client._legacy_search = False
+
+        with (
+            patch.object(client, "_generate_embedding", return_value=[0.1, 0.2, 0.3]),
+            patch.object(
+                client, "_reconcile_and_retry", new=AsyncMock(side_effect=VectorClientError("x"))
+            ),
+            pytest.raises(VectorClientError),
+        ):
+            await client.search(VectorSearchRequest("q"))
+
+        assert client._legacy_search is False
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("version", "legacy_expected"),
+        [("1.7.4", True), ("1.9.9", True), ("1.10.0", False), ("1.20.4", False)],
+    )
+    async def test_server_version_decides_the_route_before_any_query(
+        self, version, legacy_expected
+    ):
+        from app.services.retrieval.qdrant_client import QdrantClient
+        from app.services.retrieval.vector_base import VectorSearchRequest
+
+        mock_client = Mock()
+        mock_client.query_points = AsyncMock(
+            return_value=SimpleNamespace(
+                points=[SimpleNamespace(id="c1", score=0.5, payload={"document_id": "d"})]
+            )
+        )
+        client = QdrantClient(
+            url="http://qdrant:6333/", collection_name="documents", client=mock_client
+        )
+        # Injected clients skip the probe; a real SDK client does not.
+        client._client_injected = False
+        client._collection_ready = True
+        get = AsyncMock(
+            return_value=SimpleNamespace(
+                status_code=200,
+                json=lambda: {"title": "qdrant", "version": version},
+                raise_for_status=lambda: None,
+            )
+        )
+        http = MagicMock()
+        http.__aenter__.return_value = SimpleNamespace(get=get)
+        post = AsyncMock(
+            return_value=SimpleNamespace(
+                status_code=200,
+                json=lambda: {
+                    "result": [{"id": "c1", "score": 0.9, "payload": {"document_id": "d"}}]
+                },
+                raise_for_status=lambda: None,
+            )
+        )
+        http_post = MagicMock()
+        http_post.__aenter__.return_value = SimpleNamespace(post=post)
+        routes = [http, http_post, http_post]
+
+        with (
+            patch.object(client, "_generate_embedding", return_value=[0.1, 0.2, 0.3]),
+            patch(
+                "app.services.retrieval.qdrant_client.httpx.AsyncClient",
+                side_effect=lambda **kwargs: routes.pop(0),
+            ),
+        ):
+            results = await client.search(VectorSearchRequest("q", top_k=1))
+            await client.search(VectorSearchRequest("q2", top_k=1))
+
+        assert results[0].document_id == "d"
+        # The version is read once per process.
+        assert get.await_count == 1
+        assert get.call_args.args[0] == "http://qdrant:6333/"
+        if legacy_expected:
+            # The request that stalls the pooled connection is never sent to an old server.
+            mock_client.query_points.assert_not_awaited()
+            assert post.await_count == 2
+        else:
+            assert mock_client.query_points.await_count == 2
+            post.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_unreadable_server_version_falls_through_to_the_query_call(self):
+        from app.services.retrieval.qdrant_client import QdrantClient
+        from app.services.retrieval.vector_base import VectorSearchRequest
+
+        mock_client = Mock()
+        mock_client.query_points = AsyncMock(return_value=SimpleNamespace(points=[]))
+        client = QdrantClient(
+            url="http://qdrant:6333", collection_name="documents", client=mock_client
+        )
+        client._client_injected = False
+        client._collection_ready = True
+        http = MagicMock()
+        http.__aenter__.return_value = SimpleNamespace(
+            get=AsyncMock(side_effect=RuntimeError("unreachable"))
+        )
+        with (
+            patch.object(client, "_generate_embedding", return_value=[0.1, 0.2, 0.3]),
+            patch("app.services.retrieval.qdrant_client.httpx.AsyncClient", return_value=http),
+        ):
+            assert await client.search(VectorSearchRequest("q")) == []
+
+        assert client._legacy_search is False
+        mock_client.query_points.assert_awaited_once()

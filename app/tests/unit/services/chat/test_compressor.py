@@ -142,6 +142,22 @@ class TestCompressionTrigger:
         assert summary.role == MessageRole.SYSTEM
         assert summary.content == "用户咨询了退货，客服已受理"
 
+    async def test_summary_drops_reasoning_span(self, session_maker):
+        await _seed_messages(session_maker, session_id=1, count=20)
+        llm = _llm_returning(
+            "<think>the user asked about returns</think>用户咨询了退货，客服已受理"
+        )
+
+        compressor = SessionCompressor(
+            session_maker=session_maker, llm_service=llm, threshold=20, interval=10
+        )
+        wrote = await compressor.maybe_compress(session_id=1)
+
+        assert wrote is True
+        summary = await _latest_summary(session_maker, 1)
+        assert summary is not None
+        assert summary.content == "用户咨询了退货，客服已受理"
+
     async def test_interval_crossing_writes_summary(self, session_maker):
         await _seed_messages(session_maker, session_id=1, count=30)
         llm = _llm_returning("摘要")

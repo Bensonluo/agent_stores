@@ -6,6 +6,7 @@ into business intent categories.
 """
 
 import json
+import logging
 import re
 from typing import Any
 
@@ -18,6 +19,8 @@ from app.services.intent.base import (
     IntentResult,
 )
 from app.services.llm.base import LLMMessage, LLMServiceBase
+
+logger = logging.getLogger(__name__)
 
 # Reasoning-capable GLM models (the deployment serves glm-5.3-flash)
 # spend internal chain-of-thought tokens before emitting content: at a
@@ -208,6 +211,9 @@ primary_query empty, co_detected [].
         }
 
         def invalid() -> IntentDetection:
+            # Production 2026-12-21: three verdicts were rejected with no record
+            # of what the model actually returned, so the cause was unrecoverable.
+            logger.error("Multi-intent verdict rejected for query %r: %s", query, response[:4000])
             return IntentDetection(
                 primary=IntentResult(
                     Intent.UNKNOWN, 0.0, {"method": "llm", "invalid_response": True}
