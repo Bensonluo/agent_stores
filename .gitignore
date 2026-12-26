@@ -138,3 +138,6 @@ docker-compose.override.yml
 /docs/local/
 /.claude/
 /docs
+
+# Local development operating procedures are personal workspace files.
+/LOCAL_DEV_SOP.md
