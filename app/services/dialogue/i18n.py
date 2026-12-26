@@ -258,6 +258,11 @@ CONFIRM_NOTHING_WAITING: dict[str, str] = {
     LANG_EN: "Okay, confirmed. One moment please, I'm on it.",
 }
 
+NO_PENDING_ACTION: dict[str, str] = {
+    LANG_ZH: "当前没有待确认的操作。本轮没有更改订单或提交申请。",
+    LANG_EN: "There is no action awaiting confirmation. No order was changed or request submitted.",
+}
+
 # The hint that names a suspended task after an answer that interrupted it
 # (fixed copy as well). It follows the language of the turn. The English
 # gate asks for the word "confirm": it is the one the hint names, as "确认"

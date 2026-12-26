@@ -158,12 +158,22 @@ def _check_numeric_claim(
 
     def eligible_topics(scope: str) -> dict[str, list[PolicyFact]]:
         groups: dict[str, list[PolicyFact]] = {}
-        for fact in facts:
-            if fact.unit != unit or not fact.value:
+        # A term embedded in a more specific topic (e.g. 运费 in 运费险)
+        # cannot supply a correction for it. Keep independent occurrences.
+        spans = [
+            (match.start(), match.end(), fact)
+            for fact in facts
+            if fact.unit == unit and fact.value
+            for keyword in fact.topic_keywords
+            if keyword
+            for match in re.finditer(re.escape(keyword), scope)
+        ]
+        for start, end, fact in spans:
+            if any(a <= start and b >= end and (a, b) != (start, end) for a, b, _ in spans):
                 continue
-            if not any(keyword in scope for keyword in fact.topic_keywords):
-                continue
-            groups.setdefault(fact.topic, []).append(fact)
+            group = groups.setdefault(fact.topic, [])
+            if fact not in group:
+                group.append(fact)
         return groups
 
     groups = eligible_topics(clause) or eligible_topics(sentence)

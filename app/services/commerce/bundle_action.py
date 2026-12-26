@@ -38,7 +38,8 @@ async def add_displayed_bundle(
     session_id: int,
     current: CommerceView | None,
     action: tuple[int, int, int],
-    *, purchase_id: str | None = None,
+    *,
+    purchase_id: str | None = None,
 ) -> CommerceView:
     """Merge an explicitly chosen saved preview against the current cart."""
     index, message_id, version = action
@@ -93,13 +94,18 @@ async def add_displayed_bundle(
     # only facts actually captured in the preview, so newly supplied details
     # do not make a previously unknown specification look like a change.
     if any(
-        any(facts[line.sku_id].attributes.get(key) != value for key, value in line.attributes.items())
+        any(
+            facts[line.sku_id].attributes.get(key) != value
+            for key, value in line.attributes.items()
+        )
         for line in bundle.lines
     ):
         raise ConflictError("方案商品规格已变化，请重新核算。")
     from app.services.commerce.policy_applicability import require_supported_additions
 
-    await require_supported_additions(conversation, owner, session_id, current.purchase_id, current.version, list(facts))
+    await require_supported_additions(
+        conversation, owner, session_id, current.purchase_id, current.version, list(facts)
+    )
     changes = calculate_cart_changes(
         cart,
         [CartEdit("add", line.sku_id, line.quantity) for line in bundle.lines],
@@ -110,7 +116,9 @@ async def add_displayed_bundle(
     )
     preview = bundle.cart_preview
     if preview and (changes.before_minor, changes.delta_minor, changes.after_minor) != (
-        preview.before_minor, preview.delta_minor, preview.after_minor
+        preview.before_minor,
+        preview.delta_minor,
+        preview.after_minor,
     ):
         raise ConflictError("方案或购物车金额已变化，请重新核算。")
     require_bundle_budget(bundle, changes.after_minor)

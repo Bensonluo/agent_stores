@@ -281,7 +281,13 @@ def _graph_with_registry(
         intent_detector=RuleBasedIntentDetector(),
         slot_filler=None,
         tool_registry=create_default_tool_registry(),
-        retrieval_pipeline={"hybrid_search": _LexicalHybridSearch(_EVAL_CORPUS)},
+        # This suite exercises the generation persona. Use independent document
+        # IDs so a synthetic demo FAQ cannot satisfy a visitor turn before generation.
+        retrieval_pipeline={
+            "hybrid_search": _LexicalHybridSearch(
+                [{**doc, "id": "variant-test-" + doc["id"]} for doc in _EVAL_CORPUS]
+            )
+        },
         llm_service=llm,  # type: ignore[arg-type]
         guardrail_service=GuardrailService(input_guard=DefaultInputGuardrail()),
         checkpointer=MemorySaver(),
@@ -323,7 +329,7 @@ class TestVariantIntegration:
             intent_detector=Mock(),
             slot_filler=None,
             tool_registry=Mock(),
-            llm_service=llm,
+            llm_service=Mock(generate=llm.generate),
             system_prompt="自定义客服",
         )
         await node._call_llm("你好", {"configurable": {"guest_support": True}})

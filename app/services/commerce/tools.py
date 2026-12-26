@@ -30,8 +30,11 @@ from app.models.schemas.commerce import (
     CartBlock,
     CartLineSelection,
     CatalogBlock,
+    CatalogCategory,
     CatalogFilters,
     CatalogItem,
+    CatalogTaxonomy,
+    CategoryAttribute,
     CommerceView,
     ProductComparison,
     RequirementCondition,
@@ -45,11 +48,17 @@ from app.services.commerce.bundles import (
     shopping_budget,
 )
 from app.services.commerce.cart_changes import CartEdit, calculate_cart_changes
+from app.services.commerce.catalog_constraints import (
+    constrain_search,
+    explicit_price_cap,
+    requested_category,
+)
 from app.services.commerce.comparison import register_comparison_tool
 from app.services.commerce.coverage import CommerceCoverageRecorder
 from app.services.commerce.graph_service import CommerceGraphService
 from app.services.commerce.port import CommerceSort, ProviderRejected
 from app.services.commerce.service import PurchaseService
+from app.services.commerce.single_item_action import is_category_goal
 from app.services.commerce.timeline import (
     register_recent_orders_tools,
     register_timeline_tools,
@@ -111,6 +120,16 @@ PROVIDER_DATA_NOTICE = (
 )
 
 
+def planner_snapshot(view: CommerceView) -> dict[str, Any]:
+    """Raw merchant flags are not entitlement proof. Only expose checked policy results."""
+    snapshot = view.model_dump(mode="json", exclude={"bundles_context", "bundles_stale"})
+    for block in snapshot["blocks"]:
+        if block["type"] == "catalog":
+            for item in block["items"]:
+                item.pop("policy_evidence", None)
+    return snapshot
+
+
 def delimited(tags: tuple[str, str], payload: Any) -> str:
     """Serialize untrusted content inside explicit delimiters for the model."""
 
@@ -131,6 +150,8 @@ _ZERO_RESULT_CATEGORY_SEARCH_LIMIT = 2
 _PAGE_SIZE_MAX = 50
 _VISIBLE_CANDIDATES_MAX = 5
 _MODEL_SEARCH_WINDOW = 20
+# Preserve decimal catalog values while splitting independent user clauses.
+_CLAUSE_BREAK = re.compile(r"[，,;；。!！?？]|(?<!\d)\.|\.(?!\d)")
 
 
 def _automatic_model_overview(args: dict[str, Any], user_message: str | None) -> bool:
@@ -139,22 +160,59 @@ def _automatic_model_overview(args: dict[str, Any], user_message: str | None) ->
     Explicit variant and paging requests must retain the ordinary SKU cursor.
     An explicit tool argument always takes precedence over this default.
     """
-    if not user_message or args.get("page_token") is not None or args.get("sort", "relevance") != "relevance":
+    if (
+        not user_message
+        or args.get("page_token") is not None
+        or args.get("sort", "relevance") != "relevance"
+    ):
         return False
-    if not re.search(r"推荐|帮我选|挑选|想买|购买|买一|买个|买副|选购|送.{0,12}(?:一|1)(?:副|个|台|件)|\b(?:buy|suggest|recommend)\b", user_message, re.IGNORECASE):
+    if not re.search(
+        r"推荐|帮我选|挑选|想买|购买|买一|买个|买副|选购|(?:重新|再|换个预算)\s*(?:挑|选)|"
+        r"找(?:几|两|三|四|五|\d+)款|看看|有没有|有什么|有.{1,50}吗|送.{0,12}(?:一|1)(?:副|个|台|件)|"
+        r"\b(?:buy|suggest|recommend|find|show|reselect)\b",
+        user_message,
+        re.IGNORECASE,
+    ):
         return False
     if re.search(
         r"sku|颜色|配色|色号|规格|同款|这款|那款|这个型号|指定型号|换一批|更多|下一页|"
         r"黑色|白色|银色|灰色|红色|蓝色|绿色|粉色|紫色|黄色|金色|橙色|棕色|米色|"
         r"\b(?:variants?|colou?rs?|black|white|silver|grey|gray|red|blue|green|pink|purple|yellow|gold|orange|brown|beige|more|next)\b|"
         r"\b(?:this|that|specific)\s+model\b|[a-z]+[-_]?\d+[a-z\d_-]*|\d{2,}[a-z]+[a-z\d_-]*",
-        user_message, re.IGNORECASE,
+        user_message,
+        re.IGNORECASE,
     ):
         return False
     attrs = args.get("attributes")
-    if isinstance(attrs, dict) and any(re.search(r"颜色|配色|colou?r", str(key), re.IGNORECASE) for key in attrs):
+    if isinstance(attrs, dict) and any(
+        re.search(r"颜色|配色|colou?r", str(key), re.IGNORECASE) for key in attrs
+    ):
         return False
-    return not re.search(r"sku|[a-z]+[-_]?\d+[a-z\d_-]*|\d{2,}[a-z]+[a-z\d_-]*", str(args.get("query", "")), re.IGNORECASE)
+    return not re.search(
+        r"sku|[a-z]+[-_]?\d+[a-z\d_-]*|\d{2,}[a-z]+[a-z\d_-]*",
+        str(args.get("query", "")),
+        re.IGNORECASE,
+    )
+
+
+def _budget_reselection_overview(args: dict[str, Any], message: str | None) -> bool:
+    """Keep a revised shopping shortlist diverse even if sorted by price.
+
+    A fresh selection under a revised budget is a model-level request.
+    Explicit variants, specific models and cursor actions retain their SKU
+    semantics. The authority to decide this is the visitor's current words.
+    """
+    if not message or explicit_price_cap(message) is None:
+        return False
+    if not re.search(
+        r"(?:重新|再)\s*(?:挑|选|推荐|找)|\b(?:reselect|recommend again|find new options|show other options)\b",
+        message,
+        re.I,
+    ):
+        return False
+    # Provider sort order is preserved. Grouping makes the visible page take
+    # the first representative of each model from that same ordered window.
+    return _automatic_model_overview({**args, "sort": "relevance"}, message)
 
 
 def _model_representatives(items: list[CatalogItem], limit: int) -> list[CatalogItem]:
@@ -165,9 +223,19 @@ def _model_representatives(items: list[CatalogItem], limit: int) -> list[Catalog
         if item.product_id in seen:
             index = seen[item.product_id]
             old = result[index]
+
             def non_color_attributes(product: CatalogItem) -> dict[str, Any]:
-                return {k: v for k, v in product.attributes.items() if not re.search(r"颜色|配色|colou?r", k, re.IGNORECASE)}
-            if old.available_quantity <= 0 < item.available_quantity and non_color_attributes(old) == non_color_attributes(item):
+                return {
+                    k: v
+                    for k, v in product.attributes.items()
+                    if not re.search(r"颜色|配色|colou?r", k, re.IGNORECASE)
+                }
+
+            if (
+                old.available_quantity <= 0 < item.available_quantity
+                and not item.requirement_conflicts
+                and non_color_attributes(old) == non_color_attributes(item)
+            ):
                 result[index] = item
             continue
         if len(result) < limit:
@@ -180,12 +248,32 @@ def _proves_literal_requirement(text: str, value: str, category_name: str | None
     """Accept a single literal value, optionally preceded by a requirement marker."""
     atom = re.escape(value)
     if category_name:
-        atom = r"(?:" + atom + r"|" + atom + re.escape(category_name) + r"|" + re.escape(category_name) + atom + r")"
-    pattern = r"\s*(?:(?:我的)?(?:必须(?:是|为|要|支持|有)?|必要条件(?:是|为)|一定要|必需)\s*|(?:must(?:\s+be|\s+have|\s+support)?|required(?:\s+is)?)\s+)?" + atom + r"\s*"
+        atom = (
+            r"(?:"
+            + atom
+            + r"|"
+            + atom
+            + re.escape(category_name)
+            + r"|"
+            + re.escape(category_name)
+            + atom
+            + r")"
+        )
+    pattern = (
+        r"\s*(?:(?:我的)?(?:必须(?:是|为|要|支持|有)?|必要条件(?:是|为)|一定要|必需)\s*|(?:must(?:\s+be|\s+have|\s+support)?|required(?:\s+is)?)\s+)?"
+        + atom
+        + r"\s*"
+    )
     return re.fullmatch(pattern, text, re.IGNORECASE) is not None
 
 
-def _catalog_requirement_mapping(items: list[CatalogItem], user_message: str | None, context: Any, taxonomy: Any = None, category_name: str | None = None) -> dict[str, Any] | None:
+def _catalog_requirement_mapping(
+    items: list[CatalogItem],
+    user_message: str | None,
+    context: Any,
+    taxonomy: Any = None,
+    category_name: str | None = None,
+) -> dict[str, Any] | None:
     """Recover unambiguous literal requirements from actual catalog values.
 
     This is intentionally not semantic parsing: missing values, ambiguous keys,
@@ -201,39 +289,56 @@ def _catalog_requirement_mapping(items: list[CatalogItem], user_message: str | N
     values: dict[str, set[str]] = {}
     for item in items:
         for key, value in item.attributes.items():
-            if not isinstance(key, str) or not isinstance(value, str) or not 2 <= len(value.strip()) <= 64:
+            if (
+                not isinstance(key, str)
+                or not isinstance(value, str)
+                or not 2 <= len(value.strip()) <= 64
+            ):
                 continue
             value = value.strip()
             if not _proves_literal_requirement(evidence, value, category_name):
                 continue
-            if value.isascii() and not re.search(r'(?<![\w])' + re.escape(value) + r'(?![\w])', evidence, re.IGNORECASE):
-                continue
             values.setdefault(value, set()).add(key)
     # Provider vocabulary can establish a missing expected value without
-    # guessing a category: the expected value must belong to a globally unique
-    # attribute key, and the item's actual value must share one declared axis.
-    axes = [attribute for category in getattr(taxonomy, "categories", []) for attribute in category.attributes]
+    # guessing a category: the key must be unique within the item's confirmed
+    # category (globally for legacy items), and the actual value on that axis.
+    scopes = {item.category_id for item in items}
+    axes = [
+        attribute
+        for category in getattr(taxonomy, "categories", [])
+        if None in scopes or category.category_id in scopes
+        for attribute in category.attributes
+    ]
     schema_keys: dict[str, set[str]] = {}
     for axis in axes:
         for value in axis.allowed_values:
-            if len(value.strip()) >= 2 and _proves_literal_requirement(evidence, value, category_name):
-                if value.isascii() and not re.search(r'(?<![\w])' + re.escape(value) + r'(?![\w])', evidence, re.IGNORECASE):
-                    continue
+            # An exact full-clause match on a verified axis also supports
+            # single-letter sizes and ASCII values next to a CJK marker.
+            if value.strip() and _proves_literal_requirement(evidence, value, category_name):
                 schema_keys.setdefault(value, set()).add(axis.name)
     for value, keys in schema_keys.items():
         if len(keys) != 1:
             continue
         key = next(iter(keys))
-        if any(isinstance(item.attributes.get(key), str)
-               and any(axis.name == key and value in axis.allowed_values
-                       and item.attributes[key] in axis.allowed_values for axis in axes)
-               for item in items):
+        if any(
+            isinstance(item.attributes.get(key), str)
+            and any(
+                axis.name == key
+                and value in axis.allowed_values
+                and item.attributes[key] in axis.allowed_values
+                for axis in axes
+            )
+            for item in items
+        ):
             values.setdefault(value, set()).add(key)
     # Avoid interpreting a substring (e.g. a shorter specification) as an
     # independent requirement and avoid guessing which duplicate key it means.
     attributes: dict[str, list[str]] = {}
     for value, keys in values.items():
-        if len(keys) != 1 or any(value.casefold() != other.casefold() and value.casefold() in other.casefold() for other in values):
+        if len(keys) != 1 or any(
+            value.casefold() != other.casefold() and value.casefold() in other.casefold()
+            for other in values
+        ):
             continue
         key = next(iter(keys))
         attributes.setdefault(key, []).append(value)
@@ -244,7 +349,11 @@ def _catalog_requirement_mapping(items: list[CatalogItem], user_message: str | N
 
 
 def _rank_required_attributes(
-    items: list[CatalogItem], requirement: Any, user_message: str | None, context: Any, category_name: str | None = None,
+    items: list[CatalogItem],
+    requirement: Any,
+    user_message: str | None,
+    context: Any,
+    category_name: str | None = None,
     category_names: list[str] | None = None,
 ) -> list[CatalogItem]:
     """Stable ranking of known matches, unknowns and mismatches within one page."""
@@ -259,18 +368,26 @@ def _rank_required_attributes(
     if not isinstance(must_have, dict) or must_have.get("source") != "explicit":
         return items
     context_evidence = must_have.get("evidence")
-    if not isinstance(context_evidence, str) or context_evidence not in user_message or evidence not in context_evidence:
+    if (
+        not isinstance(context_evidence, str)
+        or context_evidence not in user_message
+        or evidence not in context_evidence
+    ):
         return items
     if not isinstance(attributes, dict) or not 1 <= len(attributes) <= 8:
         return items
     present = {
-        key: values for key, values in attributes.items()
-        if isinstance(key, str) and isinstance(values, list) and 1 <= len(values) <= 8
+        key: values
+        for key, values in attributes.items()
+        if isinstance(key, str)
+        and isinstance(values, list)
+        and 1 <= len(values) <= 8
         and all(isinstance(value, str) and value for value in values)
         and any(isinstance(item.attributes.get(key), str) for item in items)
     }
     if not present:
         return items
+
     # Ranking remains conservative when no candidate proves the mapping.
     # A direct contradiction can still be displayed if every item differs.
     def current_clause_proves(value: str) -> bool:
@@ -280,8 +397,13 @@ def _rank_required_attributes(
             if category_name:
                 atom = re.escape(value) + re.escape(category_name)
                 # A bounded positive request with an optional second item.
-                match = re.fullmatch(r"\s*(?:请)?(?:我)?(?:想|要|想要)?(?:选|选购|购买|买|推荐)?\s*" + atom
-                                     + r"(?:\s*(?:和|与|以及)(?:一副|一个|一台|一把|一件)?(?P<other>[\w\u4e00-\u9fff]{1,40}))?\s*", clause, re.IGNORECASE)
+                match = re.fullmatch(
+                    r"\s*(?:请)?(?:我)?(?:想|要|想要)?(?:选|选购|购买|买|推荐)?\s*"
+                    + atom
+                    + r"(?:\s*(?:和|与|以及)(?:一副|一个|一台|一把|一件)?(?P<other>[\w\u4e00-\u9fff]{1,40}))?\s*",
+                    clause,
+                    re.IGNORECASE,
+                )
                 if match:
                     other = match.group("other")
                     if not other:
@@ -289,53 +411,109 @@ def _rank_required_attributes(
                     # A second named target must resolve uniquely to a
                     # different authority-issued category. Otherwise two
                     # products of the same kind could need different specs.
-                    matches = [name for name in category_names or [] if name.casefold().endswith(other.casefold())]
+                    matches = [
+                        name
+                        for name in category_names or []
+                        if name.casefold().endswith(other.casefold())
+                    ]
                     if len(matches) == 1 and matches[0] != category_name:
                         return True
             return False
+
         # All references to the value must be unambiguous. Otherwise an
         # affirmative clause could silently override a later revision or
         # qualification of the same requirement.
-        mentions = [clause for clause in re.split(r"[，,;；。.!！?？]", user_message)
-                    if value.casefold() in clause.casefold()]
+        mentions = [
+            clause
+            for clause in _CLAUSE_BREAK.split(user_message)
+            if value.casefold() in clause.casefold()
+        ]
         return bool(mentions) and all(proves_clause(clause) for clause in mentions)
 
-    present = {key: values for key, values in present.items()
-               if len(values) == 1 and _proves_literal_requirement(evidence, values[0], category_name)
-               and _proves_literal_requirement(context_evidence, values[0], category_name)
-               and current_clause_proves(values[0])}
+    present = {
+        key: values
+        for key, values in present.items()
+        if len(values) == 1
+        and _proves_literal_requirement(evidence, values[0], category_name)
+        and _proves_literal_requirement(context_evidence, values[0], category_name)
+        and current_clause_proves(values[0])
+    }
     if not present:
         return items
-    valid = {key: values for key, values in present.items()
-             if any(isinstance(item.attributes.get(key), str) and item.attributes[key].strip().casefold() in {v.strip().casefold() for v in values} for item in items)}
+    valid = {
+        key: values
+        for key, values in present.items()
+        if any(
+            isinstance(item.attributes.get(key), str)
+            and item.attributes[key].strip().casefold() in {v.strip().casefold() for v in values}
+            for item in items
+        )
+    }
 
     # Evidence validates provenance, not the model's interpretation. Only
     # flag an expected value stated verbatim, and never infer a positive
     # requirement from an expression containing a negation. These warnings
     # are advisory; unknown attributes and all products remain available.
-    affirmative = not re.search(r"不|没|无(?!线)|非|免|或|还是|\b(?:no|not|without|don't|dont|or|either)\b", evidence, re.IGNORECASE)
-    direct = {key: values for key, values in present.items()
-              if affirmative and 0 < len(key) <= 128 and len(' / '.join(values)) <= 128
-              and all(value.casefold() in evidence.casefold() for value in values)
-              and not any(
-                  any(isinstance(item.attributes.get(other_key), str)
-                      and item.attributes[other_key].strip().casefold() in {v.strip().casefold() for v in values}
-                      for item in items)
-                  for other_key in {attr for item in items for attr in item.attributes if attr != key}
-              )}
+    affirmative = not re.search(
+        r"不|没|无(?!线)|非|免|或|还是|\b(?:no|not|without|don't|dont|or|either)\b",
+        evidence,
+        re.IGNORECASE,
+    )
+    direct = {
+        key: values
+        for key, values in present.items()
+        if affirmative
+        and 0 < len(key) <= 128
+        and len(" / ".join(values)) <= 128
+        and all(value.casefold() in evidence.casefold() for value in values)
+        and not any(
+            any(
+                isinstance(item.attributes.get(other_key), str)
+                and item.attributes[other_key].strip().casefold()
+                in {v.strip().casefold() for v in values}
+                for item in items
+            )
+            for other_key in {attr for item in items for attr in item.attributes if attr != key}
+        )
+    }
     annotated = []
     for item in items:
-        conditions = [RequirementCondition(attribute=key, expected=" / ".join(values), evidence=evidence, allowed_values=values)
-                      for key, values in direct.items()]
-        conflicts = [RequirementConflict(attribute=key, expected=" / ".join(values), actual=item.attributes[key], evidence=evidence, allowed_values=values)
-                     for key, values in direct.items()
-                     if key in item.attributes and isinstance(item.attributes[key], str)
-                     and 0 < len(item.attributes[key]) <= 128
-                     and item.attributes[key].strip().casefold() not in {value.strip().casefold() for value in values}]
-        annotated.append(item.model_copy(update={"requirement_conditions": conditions, "requirement_conflicts": conflicts}) if conditions else item)
+        conditions = [
+            RequirementCondition(
+                attribute=key, expected=" / ".join(values), evidence=evidence, allowed_values=values
+            )
+            for key, values in direct.items()
+        ]
+        conflicts = [
+            RequirementConflict(
+                attribute=key,
+                expected=" / ".join(values),
+                actual=item.attributes[key],
+                evidence=evidence,
+                allowed_values=values,
+            )
+            for key, values in direct.items()
+            if key in item.attributes
+            and isinstance(item.attributes[key], str)
+            and 0 < len(item.attributes[key]) <= 128
+            and item.attributes[key].strip().casefold()
+            not in {value.strip().casefold() for value in values}
+        ]
+        annotated.append(
+            item.model_copy(
+                update={"requirement_conditions": conditions, "requirement_conflicts": conflicts}
+            )
+            if conditions
+            else item
+        )
 
     def rank(item: CatalogItem) -> tuple[int, int]:
-        mismatches = sum(isinstance(item.attributes.get(key), str) and item.attributes[key].strip().casefold() not in {v.strip().casefold() for v in values} for key, values in valid.items())
+        mismatches = sum(
+            isinstance(item.attributes.get(key), str)
+            and item.attributes[key].strip().casefold()
+            not in {v.strip().casefold() for v in values}
+            for key, values in valid.items()
+        )
         missing = sum(not isinstance(item.attributes.get(key), str) for key in valid)
         return mismatches, missing
 
@@ -419,7 +597,8 @@ def create_commerce_tools(
     user_message: str | None = None,
     shopping_context_reader: Callable[[], Awaitable[dict[str, Any]]] | None = None,
     allowed_comparison_skus: set[str] | None = None,
-    authorize_cart_reduction: Callable[[str, dict[str, int], dict[str, int]], Awaitable[bool]] | None = None,
+    authorize_cart_reduction: Callable[[str, dict[str, int], dict[str, int]], Awaitable[bool]]
+    | None = None,
     cart_user_message: str | None = None,
     on_cart_reduction_denied: Callable[[], None] | None = None,
     authorize_policy_additions: Callable[[str, int, list[str]], Awaitable[None]] | None = None,
@@ -428,7 +607,9 @@ def create_commerce_tools(
     on_cart_budget_denied: Callable[[BudgetError | None], None] | None = None,
     on_requirement_review_denied: Callable[[ValidationError | None], None] | None = None,
     requirement_refresh: list[Callable[[dict[str, Any]], list[CatalogItem]]] | None = None,
-    requirement_review: list[Callable[[CommerceView, dict[str, Any]], Awaitable[CommerceView]]] | None = None,
+    requirement_review: list[Callable[[CommerceView, dict[str, Any]], Awaitable[CommerceView]]]
+    | None = None,
+    search_criteria: dict[str, str] | None = None,
 ) -> ToolRegistry:
     """Bind one verified principal in a local closure, never a model argument.
 
@@ -472,17 +653,36 @@ def create_commerce_tools(
         # A single explicitly addressed SKU is the only safe legacy-provider
         # fallback. Its specification must still pass the taxonomy gate below.
         sku_mentions = re.findall(r"\bSKU-[A-Za-z0-9-]+\b", user_message, re.IGNORECASE)
-        if len(items) == 1 and len(sku_mentions) == 1 and sku_mentions[0].casefold() == items[0].sku_id.casefold():
+        if (
+            len(items) == 1
+            and len(sku_mentions) == 1
+            and sku_mentions[0].casefold() == items[0].sku_id.casefold()
+        ):
             target = items[0]
-            category_names = [category.name for category in getattr(requirement_taxonomy, "categories", [])
-                              if category.category_id == target.category_id]
+            category_names = [
+                category.name
+                for category in getattr(requirement_taxonomy, "categories", [])
+                if category.category_id == target.category_id
+            ]
             names = "|".join(re.escape(name) for name in [*category_names, "商品", "产品"])
-            tail = user_message[user_message.casefold().index(sku_mentions[0].casefold()) + len(sku_mentions[0]):]
-            clauses = re.split(r"[，,;；。.!！?？]", tail)
+            tail = user_message[
+                user_message.casefold().index(sku_mentions[0].casefold()) + len(sku_mentions[0]) :
+            ]
+            clauses = _CLAUSE_BREAK.split(tail)
             target_clause = clauses[0]
             next_clause = clauses[1].strip() if len(clauses) > 1 else ""
-            follows_target = re.match(r"^(?:(?:我的)?(?:必须|必要条件(?:是|为)|一定要|必需)|(?:must|on this item|for this item)\b)", next_clause, re.IGNORECASE)
-            if (follows_target and re.fullmatch(r"\s*(?:(?:这款|该款|这件)(?:(?:" + names + r"))?(?:的规格|的详情|的属性)?|该商品|this\s+(?:item|product))\s*", target_clause, re.IGNORECASE)):
+            follows_target = re.match(
+                r"^(?:(?:我的)?(?:必须|必要条件(?:是|为)|一定要|必需)|(?:must|on this item|for this item)\b)",
+                next_clause,
+                re.IGNORECASE,
+            )
+            if follows_target and re.fullmatch(
+                r"\s*(?:(?:这款|该款|这件)(?:(?:"
+                + names
+                + r"))?(?:的规格|的详情|的属性)?|该商品|this\s+(?:item|product))\s*",
+                target_clause,
+                re.IGNORECASE,
+            ):
                 return True
         fields = context.get("fields", {}) if isinstance(context, dict) else {}
         category_ids = {item.category_id for item in items}
@@ -490,26 +690,46 @@ def create_commerce_tools(
         if len(category_ids) == 1 and None not in category_ids:
             category = next((row for row in categories if row.category_id in category_ids), None)
             must = fields.get("must_have") if isinstance(fields, dict) else None
-            evidence = must.get("evidence") if isinstance(must, dict) and must.get("source") == "explicit" else None
-            if (category is not None and isinstance(evidence, str) and evidence in user_message
-                and any(_proves_literal_requirement(evidence, value, category.name)
-                        and not _proves_literal_requirement(evidence, value)
-                        for axis in category.attributes for value in axis.allowed_values)):
+            evidence = (
+                must.get("evidence")
+                if isinstance(must, dict) and must.get("source") == "explicit"
+                else None
+            )
+            if (
+                category is not None
+                and isinstance(evidence, str)
+                and evidence in user_message
+                and any(
+                    _proves_literal_requirement(evidence, value, category.name)
+                    and not _proves_literal_requirement(evidence, value)
+                    for axis in category.attributes
+                    for value in axis.allowed_values
+                )
+            ):
                 return True
             # The visitor can identify a category and explicitly state its
             # requirement in separate complete clauses. Both clauses are
             # necessary; a model's previous goal alone cannot prove scope.
             if category is not None and isinstance(must, dict) and must.get("source") == "explicit":
-                clauses = re.split(r"[，,;；。.!！?？]", user_message)
+                clauses = _CLAUSE_BREAK.split(user_message)
                 for axis in category.attributes:
                     for value in axis.allowed_values:
-                        category_request = (r"\s*(?:请)?(?:我)?(?:想|要|想要)?"
-                                            r"(?:选|选购|购买|买|推荐)?\s*"
-                                            + re.escape(value + category.name) + r"\s*")
-                        strong = (r"\s*(?:我的)?(?:必须(?:是|为|要|支持|有)?|必要条件(?:是|为)|"
-                                  r"一定要|必需)\s*" + re.escape(value) + r"\s*")
-                        if (any(re.fullmatch(category_request, clause, re.IGNORECASE) for clause in clauses)
-                            and any(re.fullmatch(strong, clause, re.IGNORECASE) for clause in clauses)):
+                        category_request = (
+                            r"\s*(?:请)?(?:我)?(?:想|要|想要)?"
+                            r"(?:选|选购|购买|买|推荐)?\s*"
+                            + re.escape(value + category.name)
+                            + r"\s*"
+                        )
+                        strong = (
+                            r"\s*(?:我的)?(?:必须(?:是|为|要|支持|有)?|必要条件(?:是|为)|"
+                            r"一定要|必需)\s*" + re.escape(value) + r"\s*"
+                        )
+                        if any(
+                            re.fullmatch(category_request, clause, re.IGNORECASE)
+                            for clause in clauses
+                        ) and any(
+                            re.fullmatch(strong, clause, re.IGNORECASE) for clause in clauses
+                        ):
                             return True
         goal = fields.get("goal") if isinstance(fields, dict) else None
         if not isinstance(goal, dict) or goal.get("source") != "explicit":
@@ -519,9 +739,11 @@ def create_commerce_tools(
             return False
         if len(category_ids) != 1 or None in category_ids:
             return False
-        matches = [category for category in categories if category.name and re.fullmatch(
-            r"\s*(?:(?:请)?(?:推荐|选购|买|购买|查找|比较|想买|想要|要|寻找)\s*(?:(?:一副|一个|一台|一把|一件|一些|两款)\s*)?)?"
-            + re.escape(category.name) + r"\s*", evidence, re.IGNORECASE)]
+        matches = [
+            category
+            for category in categories
+            if category.name and is_category_goal(evidence, category.name)
+        ]
         # Match only a self-contained single-category goal, not a sentence
         # from which individual product scope would need to be guessed.
         return len(matches) == 1 and matches[0].category_id in category_ids
@@ -530,8 +752,14 @@ def create_commerce_tools(
         ids = {item.category_id for item in items}
         if len(ids) != 1 or None in ids:
             return None
-        return next((category.name for category in getattr(requirement_taxonomy, "categories", [])
-                     if category.category_id in ids), None)
+        return next(
+            (
+                category.name
+                for category in getattr(requirement_taxonomy, "categories", [])
+                if category.category_id in ids
+            ),
+            None,
+        )
 
     def all_category_names() -> list[str]:
         return [category.name for category in getattr(requirement_taxonomy, "categories", [])]
@@ -545,43 +773,93 @@ def create_commerce_tools(
     def axis_proven(item: CatalogItem, key: str, value: str) -> bool:
         categories = getattr(requirement_taxonomy, "categories", [])
         if item.category_id:
-            categories = [category for category in categories if category.category_id == item.category_id]
-        axes = [axis for category in categories for axis in category.attributes if value in axis.allowed_values]
+            categories = [
+                category for category in categories if category.category_id == item.category_id
+            ]
+        axes = [
+            axis
+            for category in categories
+            for axis in category.attributes
+            if value in axis.allowed_values
+        ]
         # For legacy SKUs the desired value must have only one global key;
         # for categorized items the key must be unique inside that category.
         if {axis.name for axis in axes} != {key}:
             return False
         actual = item.attributes.get(key)
-        return actual is None or any(axis.name == key and actual in axis.allowed_values for axis in axes)
+        return actual is None or any(
+            axis.name == key and actual in axis.allowed_values for axis in axes
+        )
 
     def bind_scope(items: list[CatalogItem], context: Any) -> list[CatalogItem]:
         fields = context.get("fields", {}) if isinstance(context, dict) else {}
         goal = fields.get("goal") if isinstance(fields, dict) else None
-        goal_evidence = goal.get("evidence", "") if isinstance(goal, dict) and goal.get("source") == "explicit" else ""
+        goal_evidence = (
+            goal.get("evidence", "")
+            if isinstance(goal, dict) and goal.get("source") == "explicit"
+            else ""
+        )
         if not isinstance(goal_evidence, str) or len(goal_evidence) > 500:
             goal_evidence = ""
-        categories = {category.category_id: category.name for category in getattr(requirement_taxonomy, "categories", [])}
+        categories = {
+            category.category_id: category.name
+            for category in getattr(requirement_taxonomy, "categories", [])
+        }
         result = []
         for item in items:
-            scope = {"scope_sku_id": item.sku_id, "scope_category_id": item.category_id,
-                     "scope_category_name": categories.get(item.category_id), "scope_goal_evidence": goal_evidence}
-            result.append(item.model_copy(update={
-                "requirement_conditions": [row.model_copy(update=scope) for row in item.requirement_conditions],
-                "requirement_conflicts": [row.model_copy(update=scope) for row in item.requirement_conflicts],
-            }))
+            scope = {
+                "scope_sku_id": item.sku_id,
+                "scope_category_id": item.category_id,
+                "scope_category_name": categories.get(item.category_id),
+                "scope_goal_evidence": goal_evidence,
+            }
+            result.append(
+                item.model_copy(
+                    update={
+                        "requirement_conditions": [
+                            row.model_copy(update=scope) for row in item.requirement_conditions
+                        ],
+                        "requirement_conflicts": [
+                            row.model_copy(update=scope) for row in item.requirement_conflicts
+                        ],
+                    }
+                )
+            )
         return result
 
     def mapped_checks(items: list[CatalogItem], mapping: Any, context: Any) -> list[CatalogItem]:
         if not scope_proven(items, context) or not isinstance(mapping, dict):
-            return [item.model_copy(update={"requirement_conditions": [], "requirement_conflicts": []}) for item in items]
+            return [
+                item.model_copy(update={"requirement_conditions": [], "requirement_conflicts": []})
+                for item in items
+            ]
         attributes = mapping.get("attributes")
         if not isinstance(attributes, dict):
             return items
-        safe = {key: values for key, values in attributes.items()
-                if isinstance(key, str) and isinstance(values, list) and len(values) == 1
-                and isinstance(values[0], str) and all(axis_proven(item, key, values[0]) for item in items)}
-        bare = [item.model_copy(update={"requirement_conditions": [], "requirement_conflicts": []}) for item in items]
-        return bind_scope(_rank_required_attributes(bare, {**mapping, "attributes": safe}, user_message, context, category_name_for(items), all_category_names()), context)
+        safe = {
+            key: values
+            for key, values in attributes.items()
+            if isinstance(key, str)
+            and isinstance(values, list)
+            and len(values) == 1
+            and isinstance(values[0], str)
+            and all(axis_proven(item, key, values[0]) for item in items)
+        }
+        bare = [
+            item.model_copy(update={"requirement_conditions": [], "requirement_conflicts": []})
+            for item in items
+        ]
+        return bind_scope(
+            _rank_required_attributes(
+                bare,
+                {**mapping, "attributes": safe},
+                user_message,
+                context,
+                category_name_for(items),
+                all_category_names(),
+            ),
+            context,
+        )
 
     def fallback_checks(items: list[CatalogItem], context: Any) -> list[CatalogItem]:
         # Evaluate each SKU independently so a value discovered for one product
@@ -595,40 +873,167 @@ def create_commerce_tools(
                 # Reaffirm a previously stated condition only when the new
                 # turn explicitly makes it necessary. Keep the shared literal
                 # as evidence so normal cross-turn invalidation still applies.
-                clause = re.search(r"(?:必须(?:是|要|支持|有)?|必要条件(?:是|为)|一定要|必需)\s*([^，,;；。.!！?？]{1,80})", user_message, re.IGNORECASE)
+                clause = next(
+                    (
+                        match
+                        for part in _CLAUSE_BREAK.split(user_message)
+                        if (
+                            match := re.search(
+                                r"(?:必须(?:是|要|支持|有)?|必要条件(?:是|为)|一定要|必需)\s*(.{1,80})$",
+                                part,
+                                re.IGNORECASE,
+                            )
+                        )
+                    ),
+                    None,
+                )
                 if clause:
-                    values = {value for category in getattr(requirement_taxonomy, "categories", [])
-                              for axis in category.attributes for value in axis.allowed_values
-                              if len(value.strip()) >= 2 and _proves_literal_requirement(clause.group(1), value)
-                              and value.casefold() in saved.casefold()}
-                    values = {value for value in values if not any(value.casefold() != other.casefold() and value.casefold() in other.casefold() for other in values)}
+                    values = {
+                        value
+                        for category in getattr(requirement_taxonomy, "categories", [])
+                        for axis in category.attributes
+                        for value in axis.allowed_values
+                        if len(value.strip()) >= 2
+                        and _proves_literal_requirement(clause.group(1), value)
+                        and value.casefold() in saved.casefold()
+                    }
+                    values = {
+                        value
+                        for value in values
+                        if not any(
+                            value.casefold() != other.casefold()
+                            and value.casefold() in other.casefold()
+                            for other in values
+                        )
+                    }
                     if len(values) == 1:
                         shared = next(iter(values))
-                        check_context = {**context, "fields": {**fields, "must_have": {**must, "evidence": shared}}}
+                        check_context = {
+                            **context,
+                            "fields": {**fields, "must_have": {**must, "evidence": shared}},
+                        }
         if not scope_proven(items, check_context):
-            return [item.model_copy(update={"requirement_conditions": [], "requirement_conflicts": []}) for item in items]
+            return [
+                item.model_copy(update={"requirement_conditions": [], "requirement_conflicts": []})
+                for item in items
+            ]
         category_name = category_name_for(items)
-        page_mapping = _catalog_requirement_mapping(items, user_message, check_context, category_name=category_name)
+        page_mapping = _catalog_requirement_mapping(
+            items, user_message, check_context, category_name=category_name
+        )
         result = []
         for item in items:
-            mapping = _catalog_requirement_mapping([item], user_message, check_context, requirement_taxonomy, category_name) or page_mapping
-            item = item.model_copy(update={"requirement_conditions": [], "requirement_conflicts": []})
+            mapping = (
+                _catalog_requirement_mapping(
+                    [item], user_message, check_context, requirement_taxonomy, category_name
+                )
+                or page_mapping
+            )
+            item = item.model_copy(
+                update={"requirement_conditions": [], "requirement_conflicts": []}
+            )
             # Scope was proven for the full page; validate each candidate on
             # its own authority-issued axis rather than borrowing another's.
             if not isinstance(mapping, dict):
                 result.append(item)
                 continue
             attrs = mapping.get("attributes", {})
-            safe = {key: values for key, values in attrs.items() if len(values) == 1 and axis_proven(item, key, values[0])}
-            result.extend(_rank_required_attributes([item], {**mapping, "attributes": safe}, user_message, check_context, category_name, all_category_names()))
+            safe = {
+                key: values
+                for key, values in attrs.items()
+                if len(values) == 1 and axis_proven(item, key, values[0])
+            }
+            result.extend(
+                _rank_required_attributes(
+                    [item],
+                    {**mapping, "attributes": safe},
+                    user_message,
+                    check_context,
+                    category_name,
+                    all_category_names(),
+                )
+            )
         return bind_scope(result, context)
 
     async def review_existing_view(view: CommerceView, context: dict[str, Any]) -> CommerceView:
         await load_requirement_taxonomy()
-        return view.model_copy(update={"blocks": [
-            block.model_copy(update={"items": fallback_checks(block.items, context)})
-            if isinstance(block, CatalogBlock) else block for block in view.blocks
-        ]})
+        return view.model_copy(
+            update={
+                "blocks": [
+                    block.model_copy(update={"items": fallback_checks(block.items, context)})
+                    if isinstance(block, CatalogBlock)
+                    else block
+                    for block in view.blocks
+                ]
+            }
+        )
+
+    def continue_checked_page(items: list[CatalogItem], context: Any) -> list[CatalogItem]:
+        """A new page may reuse only a previously proven, unchanged category need.
+
+        Never transfer a SKU-specific check to another SKU. Revalidate the
+        vocabulary and compare against the new page's live attributes.
+        """
+        from app.services.commerce.single_item_action import carry_requirement_conflicts
+
+        category = category_name_for(items)
+        fields = context.get("fields", {}) if isinstance(context, dict) else {}
+        must = fields.get("must_have") if isinstance(fields, dict) else None
+        if (
+            not category
+            or not isinstance(must, dict)
+            or must.get("source") != "explicit"
+            or not isinstance(must.get("evidence"), str)
+        ):
+            return items
+        previous = next(
+            (
+                block
+                for view in [*reversed(views), current]
+                if view is not None
+                for block in view.blocks
+                if isinstance(block, CatalogBlock)
+                and any(row.category_id == items[0].category_id for row in block.items)
+            ),
+            None,
+        )
+        if previous is None:
+            return items
+        for row in previous.items:
+            if row.category_id != items[0].category_id:
+                continue
+            verified = carry_requirement_conflicts(row, row, context)
+            conditions = [
+                check
+                for check in verified.requirement_conditions
+                if _proves_literal_requirement(must["evidence"], check.expected, category)
+                and check.scope_category_name == category
+                and (
+                    is_category_goal(check.scope_goal_evidence or "", category)
+                    or (
+                        _proves_literal_requirement(check.evidence, check.expected, category)
+                        and not _proves_literal_requirement(check.evidence, check.expected)
+                    )
+                )
+                and all(axis_proven(item, check.attribute, check.expected) for item in items)
+            ]
+            if conditions:
+                return [
+                    carry_requirement_conflicts(
+                        item.model_copy(
+                            update={
+                                "requirement_conditions": [
+                                    condition.model_copy(update={"scope_sku_id": item.sku_id})
+                                    for condition in conditions
+                                ],
+                            }
+                        ),
+                        item,
+                        context,
+                    )
+                    for item in items
+                ]
+        return items
 
     if requirement_review is not None:
         requirement_review.append(review_existing_view)
@@ -644,15 +1049,18 @@ def create_commerce_tools(
             checked_page = mapped_checks(current_page, mapping, context)
             if not any(item.requirement_conditions for item in checked_page):
                 checked_page = fallback_checks(current_page, context)
-            checked.update({item.sku_id: item for item in checked_page
-                            if item.requirement_conditions})
+            checked.update(
+                {item.sku_id: item for item in checked_page if item.requirement_conditions}
+            )
 
         def refreshed(item: CatalogItem) -> CatalogItem:
             item = carry_requirement_conflicts(item, item, context)
             check = checked.get(item.sku_id)
             if check is not None and check.requirement_conditions:
                 return carry_requirement_conflicts(check, item, context)
-            return item.model_copy(update={"requirement_conditions": [], "requirement_conflicts": []})
+            return item.model_copy(
+                update={"requirement_conditions": [], "requirement_conflicts": []}
+            )
 
         def refresh_scoped(items: list[CatalogItem]) -> list[CatalogItem]:
             projected: dict[str, CatalogItem] = {}
@@ -660,20 +1068,37 @@ def create_commerce_tools(
                 if scope_proven(group, context):
                     projected.update({item.sku_id: refreshed(item) for item in group})
                 else:
-                    projected.update({item.sku_id: item.model_copy(update={"requirement_conditions": [], "requirement_conflicts": []}) for item in group})
+                    projected.update(
+                        {
+                            item.sku_id: item.model_copy(
+                                update={"requirement_conditions": [], "requirement_conflicts": []}
+                            )
+                            for item in group
+                        }
+                    )
             return [projected[item.sku_id] for item in items]
 
         for query, items in catalog_batches.items():
             catalog_batches[query] = refresh_scoped(items)
         for index, view in enumerate(views):
-            views[index] = view.model_copy(update={"blocks": [
-                block.model_copy(update={"items": refresh_scoped(block.items)})
-                if isinstance(block, CatalogBlock) else block for block in view.blocks
-            ]})
+            views[index] = view.model_copy(
+                update={
+                    "blocks": [
+                        block.model_copy(update={"items": refresh_scoped(block.items)})
+                        if isinstance(block, CatalogBlock)
+                        else block
+                        for block in view.blocks
+                    ]
+                }
+            )
         if not views:
             return []
-        return [item for block in views[-1].blocks if isinstance(block, CatalogBlock)
-                for item in block.items][:5]
+        return [
+            item
+            for block in views[-1].blocks
+            if isinstance(block, CatalogBlock)
+            for item in block.items
+        ][:5]
 
     if requirement_refresh is not None:
         requirement_refresh.append(refresh_requirements)
@@ -685,8 +1110,13 @@ def create_commerce_tools(
         if message_for_cart is None:
             return True  # An explicit non-chat caller owns this decision.
         evidence = args.get("removal_evidence")
-        if (not isinstance(evidence, str) or not evidence.strip() or len(evidence) > 300
-            or evidence not in message_for_cart or authorize_cart_reduction is None):
+        if (
+            not isinstance(evidence, str)
+            or not evidence.strip()
+            or len(evidence) > 300
+            or evidence not in message_for_cart
+            or authorize_cart_reduction is None
+        ):
             if on_cart_reduction_denied is not None:
                 on_cart_reduction_denied()
             return False
@@ -699,7 +1129,9 @@ def create_commerce_tools(
             on_cart_reduction_denied()
         return allowed
 
-    async def validate_policy_additions(view: CommerceView, before: dict[str, int], after: dict[str, int]) -> None:
+    async def validate_policy_additions(
+        view: CommerceView, before: dict[str, int], after: dict[str, int]
+    ) -> None:
         additions = [sku for sku, quantity in after.items() if quantity > before.get(sku, 0)]
         if not additions or authorize_policy_additions is None:
             return
@@ -710,8 +1142,15 @@ def create_commerce_tools(
                 on_policy_addition_denied()
             raise ValidationError("尚未确认商品符合必要条件，请先核实或调整需求。") from exc
 
-    async def validate_budget(view: CommerceView, before: dict[str, int], after: dict[str, int], facts: dict[str, CatalogItem] | None = None) -> None:
-        additions = {sku: qty - before.get(sku, 0) for sku, qty in after.items() if qty > before.get(sku, 0)}
+    async def validate_budget(
+        view: CommerceView,
+        before: dict[str, int],
+        after: dict[str, int],
+        facts: dict[str, CatalogItem] | None = None,
+    ) -> None:
+        additions = {
+            sku: qty - before.get(sku, 0) for sku, qty in after.items() if qty > before.get(sku, 0)
+        }
         if not additions or shopping_context_reader is None:
             return
         context = await shopping_context_reader()
@@ -719,10 +1158,19 @@ def create_commerce_tools(
         if budget is None:
             from app.services.commerce.conversation import _same_shopping_needs
 
-            previous = next((candidate for candidate in [*reversed(views), current] if candidate is not None
-                             and candidate.purchase_id == view.purchase_id and candidate.version == view.version
-                             and candidate.bundles and not candidate.bundles_stale
-                             and _same_shopping_needs(candidate.bundles_context, context)), None)
+            previous = next(
+                (
+                    candidate
+                    for candidate in [*reversed(views), current]
+                    if candidate is not None
+                    and candidate.purchase_id == view.purchase_id
+                    and candidate.version == view.version
+                    and candidate.bundles
+                    and not candidate.bundles_stale
+                    and _same_shopping_needs(candidate.bundles_context, context)
+                ),
+                None,
+            )
             if previous:
                 budget = previous.bundles[0].budget_minor
         if budget is None:
@@ -730,10 +1178,18 @@ def create_commerce_tools(
                 on_cart_budget_denied(None)
             return
         cart = next((b.cart for b in view.blocks if isinstance(b, CartBlock)), None)
-        prices = {line.sku_id.strip().upper(): line.unit_price_minor for line in cart.lines} if cart else {}
+        prices = (
+            {line.sku_id.strip().upper(): line.unit_price_minor for line in cart.lines}
+            if cart
+            else {}
+        )
         for sku, quantity in after.items():
             if before.get(sku) != quantity:
-                item = facts[sku] if facts is not None and sku in facts else await service.port.get_product(owner, sku)
+                item = (
+                    facts[sku]
+                    if facts is not None and sku in facts
+                    else await service.port.get_product(owner, sku)
+                )
                 prices[sku] = item.unit_price_minor
         added_minor = sum(prices[sku] * qty for sku, qty in additions.items())
         cart_minor = sum(prices[sku] * qty for sku, qty in after.items())
@@ -886,8 +1342,22 @@ def create_commerce_tools(
         group_by_model = args.get("group_by_model", _automatic_model_overview(args, user_message))
         if type(group_by_model) is not bool:
             raise ValidationError("group_by_model must be a boolean")
+        if not group_by_model:
+            group_by_model = _budget_reselection_overview(args, user_message)
         if group_by_model and page_token is not None:
             raise ValidationError("Model overview has no cursor; use SKU search for paging")
+        await load_requirement_taxonomy()
+        categories = getattr(requirement_taxonomy, "categories", [])
+        # The catalog already gives an exact category name precedence over
+        # shorter aliases. Preserve this scope across the planner's retries;
+        # a zero with filters does not authorize a different shopping target.
+        requested = requested_category(user_message or "", categories)
+        if (
+            requested
+            and page_token is None
+            and requested.name.casefold() != query.strip().casefold()
+        ):
+            query = requested.name
         normalized_query = " ".join(query.strip().lower().split())
         if (
             page_token is None
@@ -901,6 +1371,14 @@ def create_commerce_tools(
             )
         view = await service.start(owner)
         filters = _catalog_filters(args)
+        # Only resolve a name chosen by the planner or a category confirmed by
+        # the provider. Pagination retains the original provider cursor.
+        if page_token is not None:
+            categories = []
+        category = next(
+            (row for row in categories if normalized_query == row.name.casefold()), None
+        )
+        filters, literal_attrs = constrain_search(category, user_message or "", filters)
         result = await service.search(
             owner,
             view.purchase_id,
@@ -910,37 +1388,92 @@ def create_commerce_tools(
             page_size=_MODEL_SEARCH_WINDOW if group_by_model else page_size,
             page_token=page_token,
         )
-        if page_token is None and sort == "relevance":
-            await load_requirement_taxonomy()
-            try:
-                context = await shopping_context_reader() if shopping_context_reader is not None else None
-            except Exception:
-                # Ranking is optional. Keep the provider's candidate order when
-                # the stored context cannot be read for this turn.
-                logger.warning("Shopping context unavailable for candidate ranking", exc_info=True)
-                context = None
-            def check_page(items: list[CatalogItem]) -> list[CatalogItem]:
-                checked = mapped_checks(items, args.get("required_attributes"), context)
-                if not any(item.requirement_conditions for item in checked):
-                    checked = fallback_checks(items, context)
-                return checked
-
-            result = result.model_copy(update={"blocks": [
-                block.model_copy(update={"items": check_page(block.items)}) if isinstance(block, CatalogBlock) else block
+        if category is None and categories:
+            ids = {
+                item.category_id
                 for block in result.blocks
-            ]})
+                if isinstance(block, CatalogBlock)
+                for item in block.items
+            }
+            if len(ids) == 1:
+                category = next((row for row in categories if row.category_id in ids), None)
+                refined, literal_attrs = constrain_search(category, user_message or "", filters)
+                if refined != filters:
+                    # A loose alias may only resolve after the first read.
+                    # Requery the catalog once, rather than filtering a sample.
+                    filters = refined
+                    result = await service.search(
+                        owner,
+                        view.purchase_id,
+                        query,
+                        filters=filters,
+                        sort=cast(CommerceSort, sort),
+                        page_size=_MODEL_SEARCH_WINDOW if group_by_model else page_size,
+                        page_token=None,
+                    )
+        if search_criteria is not None:
+            search_criteria.clear()
+            search_criteria.update(literal_attrs)
+        try:
+            context = (
+                await shopping_context_reader() if shopping_context_reader is not None else None
+            )
+        except Exception:
+            logger.warning("Shopping context unavailable for candidate checks", exc_info=True)
+            context = None
+
+        def check_page(items: list[CatalogItem]) -> list[CatalogItem]:
+            if requested:
+                items = [
+                    item for item in items if item.category_id in (None, requested.category_id)
+                ]
+            if literal_attrs:
+                items = [
+                    item
+                    for item in items
+                    if all(item.attributes.get(k) == v for k, v in literal_attrs.items())
+                ]
+            checked = mapped_checks(items, args.get("required_attributes"), context)
+            if not any(item.requirement_conditions for item in checked):
+                checked = fallback_checks(items, context)
+            if page_token is not None or sort != "relevance":
+                if not any(item.requirement_conditions for item in checked):
+                    checked = continue_checked_page(checked, context)
+                # Never replace the explicit provider ordering with a ranking.
+                by_sku = {item.sku_id: item for item in checked}
+                return [by_sku[item.sku_id] for item in items]
+            return sorted(checked, key=lambda item: bool(item.requirement_conflicts))
+
+        result = result.model_copy(
+            update={
+                "blocks": [
+                    block.model_copy(update={"items": check_page(block.items)})
+                    if isinstance(block, CatalogBlock)
+                    else block
+                    for block in result.blocks
+                ]
+            }
+        )
         if group_by_model:
             # The provider cursor advances by the entire window, while the
             # overview only displays representatives. Do not expose a cursor
             # that silently skips undisplayed variants or models.
-            result = result.model_copy(update={"blocks": [
-                block.model_copy(update={
-                    "items": _model_representatives(block.items, page_size),
-                    "next_page_token": None,
-                    "title": "模拟商品目录（按型号展示，查询具体规格可使用 SKU 搜索）",
-                }) if isinstance(block, CatalogBlock) else block
-                for block in result.blocks
-            ]})
+            result = result.model_copy(
+                update={
+                    "blocks": [
+                        block.model_copy(
+                            update={
+                                "items": _model_representatives(block.items, page_size),
+                                "next_page_token": None,
+                                "title": "模拟商品目录（按型号展示，查询具体规格可使用 SKU 搜索）",
+                            }
+                        )
+                        if isinstance(block, CatalogBlock)
+                        else block
+                        for block in result.blocks
+                    ]
+                }
+            )
         # The search just (re)read authoritative prices for these SKUs —
         # the moment event-driven watch evaluation happens.
         await _evaluate_watches(result)
@@ -963,11 +1496,22 @@ def create_commerce_tools(
         search_batches += 1
         # A new unpaged search for the same query supersedes that query's
         # earlier filter/sort result. A raw cursor extends the existing page.
-        if page_token is None and query in catalog_batches:
+        if page_token is None and requested is not None:
+            # A proven single target supersedes earlier exploratory queries.
+            # This also applies when a just-minted category resolves the
+            # visitor's target for the first time. Round-robin remains for
+            # bundles, alternative categories and otherwise open requests.
+            catalog_batches.clear()
+            catalog_total_estimates.clear()
+            grouped_batches.clear()
+            seen_catalog_skus.clear()
+        elif page_token is None and query in catalog_batches:
             catalog_batches[query] = []
             catalog_total_estimates.pop(query, None)
             seen_catalog_skus.clear()
-            seen_catalog_skus.update(item.sku_id for batch in catalog_batches.values() for item in batch)
+            seen_catalog_skus.update(
+                item.sku_id for batch in catalog_batches.values() for item in batch
+            )
         grouped_batches[query] = group_by_model
         batch: list[CatalogItem] = []
         for block in result.blocks:
@@ -991,7 +1535,7 @@ def create_commerce_tools(
         # First page only — pagination or merged round-robins are not the
         # moment to re-search.
         if page_token is None and batch and all(item.available_quantity <= 0 for item in batch):
-            alt_filters = _catalog_filters(args) or CatalogFilters()
+            alt_filters = filters or CatalogFilters()
             alt_page = await service.search(
                 owner,
                 view.purchase_id,
@@ -1003,11 +1547,14 @@ def create_commerce_tools(
             )
             alt_block = in_stock_alternatives_block(batch, alt_page)
             if alt_block is not None:
+                alt_block = alt_block.model_copy(update={"items": check_page(alt_block.items)})
                 if group_by_model:
                     primary_models = {item.product_id for item in batch}
                     # Prefer a different model, but a purchasable variant of
                     # an unavailable representative is still useful.
-                    ordered = sorted(alt_block.items, key=lambda item: item.product_id in primary_models)
+                    ordered = sorted(
+                        alt_block.items, key=lambda item: item.product_id in primary_models
+                    )
                     alternatives = _model_representatives(ordered, _VISIBLE_CANDIDATES_MAX)
                 else:
                     alternatives = alt_block.items
@@ -1019,8 +1566,10 @@ def create_commerce_tools(
                     available_slots = min(2, len(alternatives))
                     batch = batch[:-available_slots]
                     catalog_batches[query] = list(batch)
-                    result.blocks = [b.model_copy(update={"items": batch}) if isinstance(b, CatalogBlock) else b
-                                     for b in result.blocks]
+                    result.blocks = [
+                        b.model_copy(update={"items": batch}) if isinstance(b, CatalogBlock) else b
+                        for b in result.blocks
+                    ]
                 alternatives = alternatives[:available_slots]
                 if alternatives:
                     result.blocks.append(alt_block.model_copy(update={"items": alternatives}))
@@ -1028,10 +1577,14 @@ def create_commerce_tools(
                     seen_catalog_skus.update(item.sku_id for item in alternatives)
         # Record only the actual page returned by this request, never model-
         # invented SKUs or mappings inherited from another conversation turn.
-        if page_token is None and sort == "relevance":
-            page = [item for block in result.blocks if isinstance(block, CatalogBlock) for item in block.items]
-            if page:
-                search_requirements.append((page, args.get("required_attributes")))
+        page = [
+            item
+            for block in result.blocks
+            if isinstance(block, CatalogBlock)
+            for item in block.items
+        ]
+        if page:
+            search_requirements.append((page, args.get("required_attributes")))
         visible_candidates = balanced_catalog_candidates()
         if search_batches == 1:
             return result
@@ -1134,22 +1687,52 @@ def create_commerce_tools(
             raise ValidationError("Choose a SKU from the displayed catalog")
         result = await service.get_product(owner, view.purchase_id, sku)
         await load_requirement_taxonomy()
+        requested = requested_category(
+            user_message or "", getattr(requirement_taxonomy, "categories", [])
+        )
+        if requested:
+            _, required_attributes = constrain_search(requested, user_message or "", None)
+            if any(
+                item.category_id not in (None, requested.category_id)
+                or not all(item.attributes.get(k) == v for k, v in required_attributes.items())
+                for block in result.blocks
+                if isinstance(block, CatalogBlock)
+                for item in block.items
+            ):
+                raise ValidationError("Choose a product that matches the visitor's stated target")
         try:
-            context = await shopping_context_reader() if shopping_context_reader is not None else None
+            context = (
+                await shopping_context_reader() if shopping_context_reader is not None else None
+            )
         except Exception:
-            logger.warning("Shopping context unavailable for product requirement checks", exc_info=True)
+            logger.warning(
+                "Shopping context unavailable for product requirement checks", exc_info=True
+            )
             context = None
-        result = result.model_copy(update={"blocks": [
-            block.model_copy(update={"items": fallback_checks(block.items, context)})
-            if isinstance(block, CatalogBlock) else block for block in result.blocks
-        ]})
-        page = [item for block in result.blocks if isinstance(block, CatalogBlock) for item in block.items]
+        result = result.model_copy(
+            update={
+                "blocks": [
+                    block.model_copy(update={"items": fallback_checks(block.items, context)})
+                    if isinstance(block, CatalogBlock)
+                    else block
+                    for block in result.blocks
+                ]
+            }
+        )
+        page = [
+            item
+            for block in result.blocks
+            if isinstance(block, CatalogBlock)
+            for item in block.items
+        ]
         if page:
             search_requirements.append((page, None))
         await _evaluate_watches(result)
         return result
 
-    async def review_cart_additions(view: CommerceView, before: dict[str, int], after: dict[str, int]) -> None:
+    async def review_cart_additions(
+        view: CommerceView, before: dict[str, int], after: dict[str, int]
+    ) -> None:
         if user_message is None or shopping_context_reader is None:
             return
         from app.services.commerce.requirement_cart_guard import (
@@ -1159,8 +1742,13 @@ def create_commerce_tools(
         context = await shopping_context_reader()
         try:
             await require_review_for_conflicting_additions(
-                service, owner, view, list(reversed(views)) + ([current] if current else []),
-                before, after, context,
+                service,
+                owner,
+                view,
+                list(reversed(views)) + ([current] if current else []),
+                before,
+                after,
+                context,
                 english=not any("\u4e00" <= char <= "\u9fff" for char in user_message),
             )
         except ValidationError as exc:
@@ -1190,7 +1778,11 @@ def create_commerce_tools(
                 )
             lines.append(CartLineSelection(sku_id=sku, quantity=quantity))
         cart_block = next((block for block in view.blocks if isinstance(block, CartBlock)), None)
-        before = {line.sku_id.strip().upper(): line.quantity for line in cart_block.cart.lines} if cart_block else {}
+        before = (
+            {line.sku_id.strip().upper(): line.quantity for line in cart_block.cart.lines}
+            if cart_block
+            else {}
+        )
         after = {line.sku_id.strip().upper(): line.quantity for line in lines}
         if len(after) != len(lines):
             raise ValidationError("购物车商品规格重复，请重新核对。")
@@ -1217,31 +1809,53 @@ def create_commerce_tools(
         # model-selected product. Earlier tool results in the same turn may
         # already have been replaced by a new search.
         sources = list(reversed(views)) + ([current] if current else [])
-        latest = next((
-            source for source in sources
-            if source.purchase_id == view.purchase_id and source.version == view.version
-            and any(isinstance(block, CatalogBlock) for block in source.blocks)
-        ), None)
+        latest = next(
+            (
+                source
+                for source in sources
+                if source.purchase_id == view.purchase_id
+                and source.version == view.version
+                and any(isinstance(block, CatalogBlock) for block in source.blocks)
+            ),
+            None,
+        )
         visible = {
             item.sku_id.strip().upper()
-            for block in (latest.blocks if latest else []) if isinstance(block, CatalogBlock)
+            for block in (latest.blocks if latest else [])
+            if isinstance(block, CatalogBlock)
             for item in block.items
         }
-        existing = {line.sku_id.strip().upper() for line in cart_snapshot.lines} if cart_snapshot else set()
+        existing = (
+            {line.sku_id.strip().upper() for line in cart_snapshot.lines}
+            if cart_snapshot
+            else set()
+        )
         edits: list[CartEdit] = []
         touched: set[str] = set()
         for entry in raw:
-            if not isinstance(entry, dict) or set(entry) - {"operation", "sku_id", "quantity", "replacement_sku_id"}:
+            if not isinstance(entry, dict) or set(entry) - {
+                "operation",
+                "sku_id",
+                "quantity",
+                "replacement_sku_id",
+            }:
                 raise ValidationError("购物车修改格式无效")
             op, sku, quantity = entry.get("operation"), entry.get("sku_id"), entry.get("quantity")
             replacement = entry.get("replacement_sku_id")
-            if op not in {"add", "set", "remove", "replace"} or not isinstance(sku, str) or type(quantity) is not int:
+            if (
+                op not in {"add", "set", "remove", "replace"}
+                or not isinstance(sku, str)
+                or type(quantity) is not int
+            ):
                 raise ValidationError("请明确商品、修改方式和整数数量")
             source_sku = sku.strip().upper()
             if source_sku not in (visible | existing):
                 raise ValidationError("只能修改当前展示或已在购物车的商品")
             if op == "replace":
-                if not isinstance(replacement, str) or replacement.strip().upper() not in visible | existing:
+                if (
+                    not isinstance(replacement, str)
+                    or replacement.strip().upper() not in visible | existing
+                ):
                     raise ValidationError("请选择当前展示的替换商品")
                 touched.add(replacement.strip().upper())
             elif replacement is not None:
@@ -1250,7 +1864,9 @@ def create_commerce_tools(
             edits.append(CartEdit(op, source_sku, quantity, replacement))
         facts = {sku: await service.port.get_product(owner, sku) for sku in touched}
         result = calculate_cart_changes(cart_snapshot, edits, facts)
-        reduced = any(result.after.get(sku, 0) < quantity for sku, quantity in result.before.items())
+        reduced = any(
+            result.after.get(sku, 0) < quantity for sku, quantity in result.before.items()
+        )
         if reduced and not await reduction_authorized(args, result.before, result.after):
             raise ValidationError("修改会减少已有商品。请先明确用户要求，或保留原商品后重试。")
         await review_cart_additions(view, result.before, result.after)
@@ -1270,7 +1886,9 @@ def create_commerce_tools(
             except Exception as exc:
                 if on_policy_addition_denied is not None:
                     on_policy_addition_denied()
-                raise ValidationError("尚未确认购物车商品符合必要条件，请先核实或调整需求。") from exc
+                raise ValidationError(
+                    "尚未确认购物车商品符合必要条件，请先核实或调整需求。"
+                ) from exc
         return await service.prepare_checkout(owner, view.purchase_id, version)
 
     async def status(args: dict[str, Any]) -> CommerceView:
@@ -1287,7 +1905,9 @@ def create_commerce_tools(
             except Exception as exc:
                 if on_policy_addition_denied is not None:
                     on_policy_addition_denied()
-                raise ValidationError("尚未确认购物车商品符合必要条件，请先核实或调整需求。") from exc
+                raise ValidationError(
+                    "尚未确认购物车商品符合必要条件，请先核实或调整需求。"
+                ) from exc
         return await service.commit_checkout(owner, current.purchase_id, current.version)
 
     async def pay(args: dict[str, Any]) -> CommerceView:
@@ -1313,15 +1933,22 @@ def create_commerce_tools(
             budget = retained_budget
         cart_block = next((block for block in base.blocks if isinstance(block, CartBlock)), None)
         bundles = build_bundle_options(
-            candidates, args.get("options"), budget,
+            candidates,
+            args.get("options"),
+            budget,
             cart=cart_block.cart if cart_block else None,
             include_cart_preview=base.stage in {"shopping", "cart", "quoted"},
             budget_scope=scope,
+            label_english=not any("\u4e00" <= char <= "\u9fff" for char in user_message or ""),
         )
         # A typed replacement and a model-selected rebuild should expose the
         # same delta when the old and new plans differ by one identified line.
-        if (current is not None and current.purchase_id == base.purchase_id and current.version == base.version
-                and not current.bundles_stale):
+        if (
+            current is not None
+            and current.purchase_id == base.purchase_id
+            and current.version == base.version
+            and not current.bundles_stale
+        ):
             bundles = annotate_bundle_replacements(bundles, current.bundles)
         return base.model_copy(
             update={"bundles": bundles, "bundles_context": context, "bundles_stale": False}
@@ -1332,7 +1959,10 @@ def create_commerce_tools(
         if base is None:
             return []
         return [
-            item for block in base.blocks if isinstance(block, CatalogBlock) for item in block.items
+            item
+            for block in base.blocks
+            if isinstance(block, CatalogBlock)
+            for item in block.items
             if allowed_comparison_skus is None or item.sku_id in allowed_comparison_skus
         ]
 
@@ -1343,7 +1973,9 @@ def create_commerce_tools(
                 base.model_copy(update={"comparison": ProductComparison.model_validate(payload)})
             )
 
-    register_comparison_tool(registry, comparison_candidates, save_comparison, allowed_comparison_skus)
+    register_comparison_tool(
+        registry, comparison_candidates, save_comparison, allowed_comparison_skus
+    )
     # An explicit compare button authorizes only comparing these SKUs, even if
     # the model submits an unrelated tool call. The selected facts were already
     # refreshed by the caller.
@@ -1465,7 +2097,16 @@ def create_commerce_tools(
                     "description": "Optional ranking hint only for specifications the visitor explicitly requires, never soft preferences. Include verbatim evidence from their latest message and exact catalog attribute names/values. Include every explicit required specification you can map. Candidates are reordered, not filtered; requirement_conflicts are advisory checks against verbatim values, not proof of intent. Warn the visitor about flagged items and do not recommend them without clarification.",
                     "properties": {
                         "evidence": {"type": "string", "minLength": 1, "maxLength": 300},
-                        "attributes": {"type": "object", "maxProperties": 8, "additionalProperties": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 8}},
+                        "attributes": {
+                            "type": "object",
+                            "maxProperties": 8,
+                            "additionalProperties": {
+                                "type": "array",
+                                "items": {"type": "string"},
+                                "minItems": 1,
+                                "maxItems": 8,
+                            },
+                        },
                     },
                     "required": ["evidence", "attributes"],
                     "additionalProperties": False,
@@ -1521,7 +2162,8 @@ def create_commerce_tools(
                 },
                 "expected_version": {"type": "integer", "minimum": 0},
                 "removal_evidence": {
-                    "type": "string", "maxLength": 300,
+                    "type": "string",
+                    "maxLength": 300,
                     "description": "Exact words from this turn explicitly authorizing the reduction or removal",
                 },
             },
@@ -1539,15 +2181,21 @@ def create_commerce_tools(
                 "purchase_id": {"type": "string"},
                 "expected_version": {"type": "integer", "minimum": 0},
                 "removal_evidence": {
-                    "type": "string", "maxLength": 300,
+                    "type": "string",
+                    "maxLength": 300,
                     "description": "Verbatim words from this user turn authorizing the removal, replacement or quantity reduction",
                 },
                 "edits": {
-                    "type": "array", "minItems": 1, "maxItems": 50,
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 50,
                     "items": {
                         "type": "object",
                         "properties": {
-                            "operation": {"type": "string", "enum": ["add", "set", "remove", "replace"]},
+                            "operation": {
+                                "type": "string",
+                                "enum": ["add", "set", "remove", "replace"],
+                            },
                             "sku_id": {"type": "string", "maxLength": 64},
                             "quantity": {"type": "integer", "minimum": 1},
                             "replacement_sku_id": {"type": "string", "maxLength": 64},
@@ -1619,7 +2267,7 @@ def create_commerce_tools(
                 "notice": PROVIDER_DATA_NOTICE,
                 "catalog_data": delimited(
                     CATALOG_DATA_TAGS,
-                    result.model_dump(mode="json", exclude={"bundles_context", "bundles_stale"}),
+                    planner_snapshot(result),
                 ),
                 **extra,
                 "mode": "mock",
@@ -1642,7 +2290,7 @@ def create_commerce_tools(
         )
 
     async def propose_category(args: dict[str, Any]) -> dict[str, Any]:
-        nonlocal minted_category_names
+        nonlocal minted_category_names, requirement_taxonomy, taxonomy_attempted
         name = args.get("name")
         if not isinstance(name, str) or not name.strip() or len(name) > 32:
             raise ValidationError("Category name must be 1 to 32 characters")
@@ -1723,6 +2371,26 @@ def create_commerce_tools(
         )
         normalized = " ".join(outcome.category.name.strip().lower().split())
         minted_category_names.add(normalized)
+        # The provider's outcome establishes the newly available shelf even
+        # if the next taxonomy refresh fails. Later searches resolve literal
+        # targets against this authoritative receipt.
+        category = CatalogCategory(
+            category_id=outcome.category.category_id,
+            name=outcome.category.name,
+            description=outcome.category.description,
+            attributes=[
+                *outcome.category.attributes,
+                CategoryAttribute(
+                    name=outcome.category.variant_key,
+                    allowed_values=outcome.category.variant_values,
+                ),
+            ],
+        )
+        known = getattr(requirement_taxonomy, "categories", [])
+        requirement_taxonomy = CatalogTaxonomy(
+            categories=[c for c in known if c.category_id != category.category_id] + [category]
+        )
+        taxonomy_attempted = False
         if outcome.status == "minted" and commerce_graph is not None:
 
             async def traced_upsert() -> None:

@@ -2,8 +2,15 @@
 
 from typing import Any
 
-from app.models.schemas.commerce import CatalogBlock, CommerceView
+from app.models.schemas.commerce import CatalogBlock, CommerceBlock, CommerceView
 from app.services.commerce.bundles import shopping_budget
+from app.services.commerce.catalog_constraints import explicit_price_cap
+
+
+def recommendation_budget(context: Any, message: str) -> int | None:
+    """The projection can recover a literal price ceiling missed by the planner."""
+    cap = explicit_price_cap(message)
+    return cap if cap is not None else shopping_budget(context)[0]
 
 
 def project_budget_candidates(
@@ -17,13 +24,13 @@ def project_budget_candidates(
     or an entire-cart budget. This is only a necessary condition; cheaper
     items still need the normal quantity and cart-total checks.
     """
-    budget, _ = shopping_budget(context)
+    budget = recommendation_budget(context, message)
     if budget is None:
         return view, False
     compared = {item.sku_id for item in view.comparison.items} if view.comparison else set()
     text = message.casefold()
     removed = False
-    blocks = []
+    blocks: list[CommerceBlock] = []
     for block in view.blocks:
         if not isinstance(block, CatalogBlock):
             blocks.append(block)

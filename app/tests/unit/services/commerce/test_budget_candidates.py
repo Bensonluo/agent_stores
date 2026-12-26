@@ -19,7 +19,7 @@ def product(sku: str, price: int) -> CatalogItem:
     )
 
 
-def context(scope: str, *, source: str = "explicit") -> dict:
+def context(scope: str, *, source: str = "explicit") -> dict[str, object]:
     return {
         "budget_minor": 10000,
         "fields": {
@@ -45,6 +45,7 @@ def view() -> CommerceView:
 def test_single_item_above_total_cannot_fit_any_scope(scope):
     result, removed = project_budget_candidates(view(), context(scope), "推荐商品")
     assert removed
+    assert isinstance(result.blocks[0], CatalogBlock)
     assert [p.sku_id for p in result.blocks[0].items] == ["SKU-A"]
 
 
@@ -56,6 +57,7 @@ def test_inferred_or_missing_budget_is_not_a_hard_price_filter():
 def test_explicitly_named_product_and_comparison_remain_visible():
     named, removed = project_budget_candidates(view(), context("cart"), "请查看 SKU-B")
     assert not removed
+    assert isinstance(named.blocks[0], CatalogBlock)
     assert len(named.blocks[0].items) == 2
     comparison = ProductComparison.model_validate(
         {
@@ -83,4 +85,5 @@ def test_explicitly_named_product_and_comparison_remain_visible():
         view().model_copy(update={"comparison": comparison}), context("added"), "比较它们"
     )
     assert not removed
+    assert isinstance(compared.blocks[0], CatalogBlock)
     assert len(compared.blocks[0].items) == 2

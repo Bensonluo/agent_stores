@@ -10,6 +10,7 @@ export interface ShoppingItem {
   sku_id: string; name: string; unit_price_minor: number; available_quantity: number;
   max_order_quantity: number; attributes: Record<string, string>;
   catalog_origin?: 'generated_category';
+  requirement_conditions?: { attribute: string; allowed_values: string[] }[];
   requirement_conflicts?: { attribute: string; expected: string; actual: string }[];
   snapshot_inconsistent?: boolean;
 }
@@ -84,7 +85,19 @@ export function parseShoppingView(value: unknown): ShoppingView | null {
       for (const [key, item] of Object.entries(row.attributes).slice(0, 16)) {
         if (short(key) && short(item)) attributes[key] = item;
       }
+      // A condition only covers its mapped attribute. Unmapped needs are not
+      // proof of a match, even if the server returned no explicit conflicts.
+      const conditions: NonNullable<ShoppingItem['requirement_conditions']> = [];
+      if (Array.isArray(row.requirement_conditions)) for (const condition of row.requirement_conditions.slice(0, 8)) {
+        if (!object(condition) || !short(condition.attribute) || !short(condition.evidence) ||
+            !Array.isArray(condition.allowed_values) || !condition.allowed_values.length ||
+            condition.allowed_values.length > 8 || !condition.allowed_values.every(short) ||
+            (condition.scope_sku_id != null && condition.scope_sku_id !== row.sku_id) ||
+            (condition.scope_category_id != null && condition.scope_category_id !== row.category_id)) continue;
+        conditions.push({ attribute: condition.attribute, allowed_values: condition.allowed_values });
+      }
       const candidate: ShoppingItem = {
+        ...(conditions.length ? { requirement_conditions: conditions } : {}),
         sku_id: row.sku_id, name: row.name, unit_price_minor: row.unit_price_minor,
         available_quantity: row.available_quantity, max_order_quantity: row.max_order_quantity, attributes,
         ...(row.catalog_origin === 'generated_category' ? { catalog_origin: 'generated_category' as const } : {}),
@@ -101,6 +114,8 @@ export function parseShoppingView(value: unknown): ShoppingView | null {
           item.name, item.unit_price_minor, item.available_quantity, item.max_order_quantity,
           item.catalog_origin ?? null,
           Object.entries(item.attributes).sort(([a], [b]) => a.localeCompare(b)),
+          (item.requirement_conditions ?? []).map(entry => [entry.attribute, [...entry.allowed_values].sort()])
+            .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))),
           (item.requirement_conflicts ?? []).map(entry => [entry.attribute, entry.expected, entry.actual])
             .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))),
         ]);

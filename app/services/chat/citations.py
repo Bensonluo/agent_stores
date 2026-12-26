@@ -1,12 +1,11 @@
 """Build public citation snapshots without exposing arbitrary retrieval metadata."""
 
-import hashlib
 import json
 from typing import Any
 
 from pydantic import ValidationError
 
-from app.models.schemas.citation import SourceCitation
+from app.models.schemas.citation import SourceCitation, faq_version
 
 _GRAPH_TYPES = {"graph_embedding", "text_to_cypher", "community_summary", "graph"}
 MAX_CITATIONS = 20
@@ -92,16 +91,13 @@ def citations_from_documents(documents: list[dict[str, Any]]) -> list[dict[str, 
 
 def faq_citations(faq_id: str, question: str, answer: str) -> list[dict[str, Any]]:
     """Version a curated answer by content; no document-revision claim is implied."""
-    digest = hashlib.sha256(
-        json.dumps([faq_id, question, answer], ensure_ascii=False).encode()
-    ).hexdigest()
     return normalize_citations(
         [
             {
                 "source_type": "faq",
                 "faq_id": _identifier(faq_id),
                 "title": question[:500] or None,
-                "version_id": f"sha256:{digest}",
+                "version_id": faq_version(faq_id, question, answer),
                 "excerpt": answer[:800],
             }
         ]

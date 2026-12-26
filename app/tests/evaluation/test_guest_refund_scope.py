@@ -6,6 +6,7 @@ import pytest
 
 from app.services.llm.base import LLMResponse
 from app.tests.evaluation.test_guest_commerce_flow import (
+    ShopHttp,
     _boot,
     _chat,
     _operations,
@@ -26,15 +27,21 @@ from app.tests.evaluation.test_guest_commerce_flow import (
 )
 
 
-async def _staged_order(shop, client, browser):
+async def _staged_order(shop: ShopHttp, client, browser):
     quoted = await _quoted(shop, client, browser)
     paid = await _pay(shop, client, browser, await _order(shop, client, browser, quoted))
     shop.provider.plans.clear()
     shop.provider.routes.clear()
-    requested = await _chat(client, browser, "我要退整单", shop=shop, plan={
-        "tool": "refund_order",
-        "arguments": {"purchase_id": paid["purchase_id"], "refund_scope": "full"},
-    })
+    requested = await _chat(
+        client,
+        browser,
+        "我要退整单",
+        shop=shop,
+        plan={
+            "tool": "refund_order",
+            "arguments": {"purchase_id": paid["purchase_id"], "refund_scope": "full"},
+        },
+    )
     assert "确认退款" in requested.json()["content"]
     return paid
 
@@ -46,9 +53,10 @@ async def test_partial_change_cancels_pending_confirmation_over_http(shop, strea
     await _staged_order(shop, client, browser)
 
     async def router(messages, **kwargs):
-        return LLMResponse(content=json.dumps({
-            "route": "support", "confidence": 0.9, "refund_scope": "partial"
-        }), model="test")
+        return LLMResponse(
+            content=json.dumps({"route": "support", "confidence": 0.9, "refund_scope": "partial"}),
+            model="test",
+        )
 
     shop.provider.generate = router
     changed = await _chat(client, browser, "我改主意了，只退键盘", stream=stream)
@@ -67,9 +75,10 @@ async def test_policy_detour_and_other_visitor_do_not_clear_pending(shop):
     other = await _boot(second)
 
     async def router(messages, **kwargs):
-        return LLMResponse(content=json.dumps({
-            "route": "support", "confidence": 0.9, "refund_scope": "other"
-        }), model="test")
+        return LLMResponse(
+            content=json.dumps({"route": "support", "confidence": 0.9, "refund_scope": "other"}),
+            model="test",
+        )
 
     shop.provider.generate = router
     await _chat(first, browser, "退货运费谁承担？")

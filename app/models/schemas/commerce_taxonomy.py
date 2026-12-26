@@ -7,7 +7,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.models.schemas.commerce import CatalogCategory, CatalogTaxonomy
+from app.models.schemas.commerce import CatalogCategory, CatalogTaxonomy, CategoryAttribute
 
 
 class BrandStyle(BaseModel):
@@ -30,6 +30,7 @@ class RegistryCategory(CatalogCategory):
 
     model_config = ConfigDict(extra="forbid")
 
+    attributes: list[CategoryAttribute] = Field(default_factory=list, max_length=16)
     parent_id: str | None = Field(default=None, max_length=64)
     domain: str = Field(default="general", min_length=1, max_length=64)
     provider_policy: Literal["generated", "external", "unsupported"] = "generated"
@@ -46,6 +47,26 @@ class RegistryCategory(CatalogCategory):
         default_factory=lambda: ["黑色", "白色", "银色", "灰色"], min_length=1, max_length=8
     )
 
+    def catalog_entry(self) -> CatalogCategory:
+        """Expose a filterable variant just like any other verified attribute.
+
+        Only the generated provider owns this variant vocabulary. An external
+        adapter must never inherit the registry's default variant values.
+        """
+        attributes = list(self.attributes)
+        if self.provider_policy == "generated" and self.variant_key not in {
+            axis.name for axis in attributes
+        }:
+            attributes.append(
+                CategoryAttribute(name=self.variant_key, allowed_values=self.variant_values)
+            )
+        return CatalogCategory(
+            category_id=self.category_id,
+            name=self.name,
+            description=self.description,
+            attributes=attributes,
+        )
+
 
 class RegistryTaxonomy(BaseModel):
     """Versioned registry taxonomy consumed by generated providers and graph."""
@@ -58,7 +79,9 @@ class RegistryTaxonomy(BaseModel):
     def to_catalog_taxonomy(self) -> CatalogTaxonomy:
         """Project the public provider wire model without registry metadata."""
 
-        return CatalogTaxonomy(categories=self.categories)
+        return CatalogTaxonomy(
+            categories=[category.catalog_entry() for category in self.categories]
+        )
 
 
 class TaxonomyVersionCreateRequest(BaseModel):

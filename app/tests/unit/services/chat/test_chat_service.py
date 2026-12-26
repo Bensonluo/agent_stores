@@ -360,7 +360,6 @@ class TestStreamGuardrails:
     @pytest.mark.asyncio
     async def test_busy_before_support_execution_has_distinct_sentinel(self):
         from contextlib import asynccontextmanager
-        from types import SimpleNamespace
 
         from app.services.chat.chat_service import CONVERSATION_BUSY
         from app.services.chat.coordination import ConversationBusyError
@@ -370,7 +369,7 @@ class TestStreamGuardrails:
             raise ConversationBusyError("busy")
             yield
 
-        service = ChatService(graph=Mock(), coordinator=SimpleNamespace(hold=busy))
+        service = ChatService(graph=Mock(), coordinator=Mock(hold=busy))
         chunks = [chunk async for chunk in service.process_message_stream(1, "退货政策", 1)]
         assert chunks == [CONVERSATION_BUSY]
 

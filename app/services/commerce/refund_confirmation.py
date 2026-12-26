@@ -39,6 +39,7 @@ class PendingRefund:
     total_minor: int
     staged_at: float
     explicit_target: bool = False
+    review_required: bool = False
 
     @classmethod
     def for_view(
@@ -90,6 +91,7 @@ class PendingRefund:
             total_minor=total,
             staged_at=float(staged_at),
             explicit_target=value.get("explicit_target") is True,
+            review_required=value.get("review_required") is True,
         )
 
     def as_metadata(self) -> dict[str, str | int | float]:
@@ -102,6 +104,7 @@ class PendingRefund:
             "total_minor": self.total_minor,
             "staged_at": self.staged_at,
             "explicit_target": self.explicit_target,
+            "review_required": self.review_required,
         }
 
     def matches(self, view: CommerceView) -> bool:

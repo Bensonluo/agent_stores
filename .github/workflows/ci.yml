@@ -68,6 +68,27 @@ jobs:
       - name: Run tests with coverage gate
         run: pytest
 
+      # Exercise the real React controls against the in-process guest API.
+      # The portfolio lives in a separate checkout and has its own local run.
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install storefront bridge dependencies
+        working-directory: frontend
+        run: npm ci --no-audit --no-fund
+
+      - name: Check visitor journey and independent confirmations
+        env:
+          RUN_COMMERCE_BRIDGE: "1"
+        run: >-
+          pytest --no-cov -q
+          app/tests/evaluation/test_guest_commerce_flow.py
+          app/tests/evaluation/test_guest_product_journey.py
+          -k 'test_react_confirmation_clicks_reach_guest_asgi or test_react_guest_product_journey'
+
       - name: Report offline multi-intent detection and admission safety
         if: always()
         run: python scripts/run_multi_intent_eval.py --json multi-intent-report.json

@@ -314,7 +314,7 @@ test.each([false, true])('replacement preview identifies both variants, english=
   const container = document.createElement('div');
   const root = createRoot(container);
   act(() => root.render(<ShoppingPanel view={view} isEn={isEn} stale={false} busy={false} onChoose={() => {}} onRefresh={() => {}} />));
-  expect(container.querySelector('[data-replacement-preview]')?.textContent).toContain('同款耳机 · 黑色 → 同款耳机 · 白色 × 1');
+  expect(container.querySelector('[data-replacement-preview]')?.textContent).toContain(isEn ? '同款耳机 · Black → 同款耳机 · White × 1' : '同款耳机 · 黑色 → 同款耳机 · 白色 × 1');
   act(() => root.unmount());
 });
 
@@ -627,5 +627,61 @@ test.each([
   const root = createRoot(container);
   act(() => root.render(<ShoppingPanel view={parseShoppingView(raw)!} isEn={isEn} stale={false} busy={false} onChoose={() => {}} onRefresh={() => {}} />));
   expect(container.textContent).toContain(hint);
+  act(() => root.unmount());
+});
+
+// Visitor journey regression: review consent is scoped to a specific action and option.
+test('a preview check cannot select an add or replacement acknowledgement', () => {
+  const flagged = { ...raw.blocks[0].items[0], requirement_conflicts: [{ attribute: '连接', expected: '有线', actual: '蓝牙' }] };
+  const view = parseShoppingView({ ...raw, blocks: [{ type: 'catalog', items: [flagged] }],
+    bundles: [raw.bundles[0], { ...raw.bundles[0], label: '方案 B' }],
+    replacement_preview: { old_sku_id: 'OLD', new_sku_id: 'A', old_name: '旧商品', new_name: '耳机 A', quantity: 1,
+      preview: { before_minor: 20000, delta_minor: 5000, after_minor: 25000, scope: 'unknown',
+        remaining_minor: null, orderable: true, changes: [{ sku_id: 'OLD', before_qty: 1, after_qty: 0 }, { sku_id: 'A', before_qty: 0, after_qty: 1 }] } },
+  })!;
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  const choose = jest.fn(), replace = jest.fn();
+  act(() => root.render(<ShoppingPanel view={view} isEn={false} stale={false} busy={false} onChoose={choose} onApplyReplacement={replace} onRefresh={() => {}} onPreview={() => {}} />));
+  const preview = container.querySelector<HTMLInputElement>('[data-shopping-item] [role="note"] input')!;
+  const checks = container.querySelectorAll<HTMLInputElement>('[data-shopping-bundle] input[type=checkbox]');
+  const add = container.querySelectorAll<HTMLButtonElement>('[data-shopping-bundle] button');
+  const apply = container.querySelector<HTMLButtonElement>('[data-replacement-preview] button')!;
+  act(() => preview.click());
+  expect(checks[0].checked).toBe(false);
+  expect(add[0].disabled).toBe(true);
+  expect(apply.disabled).toBe(true);
+  act(() => checks[0].click());
+  expect(add[0].disabled).toBe(false);
+  expect(checks[1].checked).toBe(false);
+  expect(add[1].disabled).toBe(true);
+  expect(apply.disabled).toBe(true);
+  act(() => container.querySelector<HTMLInputElement>('[data-replacement-preview] input')!.click());
+  expect(apply.disabled).toBe(false);
+  expect(choose).not.toHaveBeenCalled();
+  expect(replace).not.toHaveBeenCalled();
+  act(() => root.unmount());
+});
+
+test('mapped attributes, unsupported facts and conflicts stay distinct in the original comparison order', () => {
+  const condition = { attribute: '连接', allowed_values: ['蓝牙'], evidence: '必须蓝牙', expected: '蓝牙' };
+  const items = [
+    { ...raw.blocks[0].items[1], requirement_conditions: [condition], requirement_conflicts: [{ attribute: '连接', expected: '蓝牙', actual: '有线' }] },
+    { ...raw.blocks[0].items[0], requirement_conditions: [condition] },
+    { ...raw.blocks[0].items[0], sku_id: 'C', attributes: { 颜色: '白色' }, requirement_conditions: [condition] },
+    { ...raw.blocks[0].items[0], sku_id: 'D', requirement_conditions: [{ ...condition, scope_sku_id: 'A' }] },
+  ];
+  const view = parseShoppingView({ ...raw, blocks: [{ type: 'catalog', items }],
+    shopping_context: { fields: { must_have: { value: '蓝牙', source: 'explicit', evidence: '必须蓝牙' } } },
+  })!;
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  act(() => root.render(<ShoppingPanel view={view} isEn stale={false} busy={false} onChoose={() => {}} onRefresh={() => {}} onCompare={() => {}} />));
+  const cards = [...container.querySelectorAll<HTMLElement>('[data-shopping-item]')];
+  expect(cards.map(item => item.dataset.shoppingItem)).toEqual(['B', 'A', 'C', 'D']);
+  expect(cards.map(item => item.dataset.requirementState)).toEqual(['conflict', 'matched-attributes', 'unverified', 'unverified']);
+  expect(cards[0].querySelector<HTMLInputElement>('input[aria-label^="Select for comparison"]')!.disabled).toBe(false);
+  expect(cards[1].textContent).toContain('Connectivity: Bluetooth');
+  expect(cards[2].textContent).toContain('Color:White');
   act(() => root.unmount());
 });

@@ -74,7 +74,9 @@ async def test_full_purchase_flow(core: CommerceProviderCore) -> None:
     assert (await core.get_status(OWNER, payment.payment_id)).status == "paid"
 
 
-async def test_guest_demo_low_value_quote_has_no_generic_shipping_fee(core: CommerceProviderCore) -> None:
+async def test_guest_demo_low_value_quote_has_no_generic_shipping_fee(
+    core: CommerceProviderCore,
+) -> None:
     cable_id = "SKU-00012288"
     product = await core.get_product(OWNER, cable_id)
     assert product.unit_price_minor == 3200

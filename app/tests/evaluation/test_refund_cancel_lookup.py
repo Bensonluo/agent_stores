@@ -152,6 +152,7 @@ async def test_question_or_hypothetical_keeps_pending(shop: ShopHttp, stream: bo
         owner = await db.scalar(
             select(ChatSession.user_id).where(ChatSession.id == browser["session"]["id"])
         )
+        assert owner is not None
     before = await shop.conversation.refund_confirmations.load(owner, browser["session"]["id"])
     assert before is not None
     await _chat(client, browser, text.format(order=order), stream=stream)

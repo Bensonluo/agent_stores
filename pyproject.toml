@@ -222,6 +222,7 @@ ignore_missing_imports = true
 [tool.pytest.ini_options]
 minversion = "7.0"
 testpaths = [
+    "scripts/visitor_farm",
     "app/tests/unit/core/test_security.py",
     "app/tests/evaluation",
     "app/tests/test_coverage_honesty.py",
@@ -289,6 +290,8 @@ addopts = [
     "--import-mode=importlib",
     "--cov=app.core.security",
     "--cov=app.services.dialogue",
+    "--cov=app.services.commerce",
+    "--cov=app.commerce_provider",
     "--cov=app.services.facts",
     "--cov=app.services.intent",
     "--cov=app.services.memory",

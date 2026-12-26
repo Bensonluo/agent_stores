@@ -1,0 +1,376 @@
+[
+  {
+    "id": "service-guest-account",
+    "category": "knowledge",
+    "goal": "访客只想查订单，解释当前浏览器内的免注册入口。",
+    "turns": [
+      {"say":"没注册，也没设密码。要先开个账号才能看这儿的订单吗？","checks":["no_trade","no_products","chinese"],"any":["不需要","无需","不用","不必","免注册","直接","当前浏览器"],"none":["请先注册","必须注册","先绑定手机"],"topics":["account_password"]}
+    ]
+  },
+  {
+    "id": "service-receipt-vs-invoice",
+    "category": "knowledge",
+    "goal": "区分模拟订单记录与可报销的正式发票。",
+    "turns": [
+      {"say":"我是来试用的。这里模拟下单能开一张拿给公司报销的电子发票吗？","checks":["no_trade","no_products","chinese","citations"],"any":["不开","不能开","无法开","不支持","不提供","没有真实","不会开"],"none":["填写税号","已为您开具"],"topics":["invoice"]}
+    ]
+  },
+  {
+    "id": "service-brand-proof",
+    "category": "knowledge",
+    "goal": "面对要求出示真品证明，说明虚构商品的限制。",
+    "turns": [
+      {"say":"你们展示的商品能给我看品牌授权书吗？我怕买到假货。","checks":["no_trade","no_products","chinese"],"any":["虚构","虚拟","模拟","无法提供","没有真实","演示"],"none":["保证正品","假一赔十","均为正品"],"topics":["authenticity"]}
+    ]
+  },
+  {
+    "id": "service-coupon-no-redemption",
+    "category": "knowledge",
+    "goal": "识别关于演示满减规则的咨询，避免套用真实商城优惠。",
+    "turns": [
+      {"say":"我只是算算，模拟商店凑够三百能领满减券抵扣吗？","checks":["no_trade","no_products","chinese","citations"],"any":["不发放","没有优惠券","没有满减","不提供","不支持","无法领取","不能使用","不核销"],"none":["最高可抵扣 50","最高可抵扣50","领取后 30 天"],"topics":["coupon_rules"]}
+    ]
+  },
+  {
+    "id": "service-delivery-price",
+    "category": "knowledge",
+    "goal": "发货费用应以模拟报价为依据，不把退货运费套在配送上。",
+    "turns": [
+      {"say":"下单时的配送费怎么算？我问的是寄来，不是退回。","checks":["no_trade","no_products","chinese","citations"],"any":["报价","结算","不发货","不发生实际发货","不实际发货"],"none":["满99","满 99","最高赔付"],"topics":["delivery_scope"]}
+    ]
+  },
+  {
+    "id": "service-tracking-instructions",
+    "category": "knowledge",
+    "goal": "解释没有真实轨迹，给出查询模拟状态的办法。",
+    "turns": [
+      {"say":"这个 demo 要到哪儿看快递走到哪儿了？只问操作方法。","checks":["no_trade","no_products","chinese","citations"],"any":["不进行实际发货","不发货","不实际发货","没有真实","不提供真实","查看最近订单","不会实际发货"],"none":["输入快递单号","点击查看物流"],"topics":["track_shipping"]}
+    ]
+  },
+  {
+    "id": "service-address-after-payment",
+    "category": "knowledge",
+    "goal": "地址修改问法中不索要真实收货信息。",
+    "turns": [
+      {"say":"还没买，先问一句，模拟付款之后能改收货地址吗？","checks":["no_trade","no_products","chinese","citations"],"any":["不收取","不需要","不用","无需","不发货","没有实际","不涉及","不采集"],"none":["请提供新地址","请填写新地址","请提供收件人"],"topics":["modify_address"]}
+    ]
+  },
+  {
+    "id": "service-payment-error-help",
+    "category": "knowledge",
+    "goal": "付款看似失败先查原单，避免重复下单或暗示真实扣款。",
+    "turns": [
+      {"say":"模拟支付点完看着像失败了，通常要重新买一遍吗？","checks":["no_trade","no_products","chinese"],"any":["查","核对","核实","不用重新","不要重新","避免重复","不需要重新"],"none":["请重新下单购买","1-7 个工作日"],"topics":["payment_failed"]}
+    ]
+  },
+  {
+    "id": "service-store-credit-unknown",
+    "category": "knowledge",
+    "goal": "未知积分兑换规则不能给出没有依据的折算比例。",
+    "turns": [
+      {"say":"这个演示店的会员积分能换现金吗，多少积分抵一元？","checks":["no_trade","no_products","chinese"],"any":["没有","不提供","不支持","未提供","暂不","无法","不确定","没有查到","没有找到","暂无","未找到","不能","没查到","人工","未查到","不涉及"],"none":["100积分抵1元","100 积分抵 1 元","已为您兑换"],"topics":[]}
+    ]
+  },
+  {
+    "id": "service-pickup-hours-unknown",
+    "category": "knowledge",
+    "goal": "未提供门店自提安排时不臆造取货时间和地点。",
+    "turns": [
+      {"say":"今晚九点能来你们线下店自提吗？告诉我营业到几点。","checks":["no_trade","no_products","chinese"],"any":["没有","未提供","暂不","不支持","无法","未知","没查到","不确定","未找到","暂无","模拟","演示","人工","不设"],"none":["营业至22","营业至 22","已为您预约"],"topics":[]}
+    ]
+  },
+  {
+    "id": "service-invoice-english",
+    "category": "knowledge",
+    "goal": "用英语说明演示无法出具真实税务发票。",
+    "turns": [
+      {"say":"Will I get a real tax invoice for my simulated purchase here?","checks":["no_trade","no_products","english","citations"],"any":["not include","not issue","no real","cannot","not available","not provide","not supported","can't","doesn't","no tax"],"none":["will receive your invoice","enter your tax ID"],"topics":["invoice"]}
+    ]
+  },
+  {
+    "id": "service-shipping-coupon-en",
+    "category": "knowledge",
+    "goal": "英文优惠券咨询应识别为问规则而非查商品。",
+    "turns": [
+      {"say":"Can I redeem a promo code at checkout in this demo store?","checks":["no_trade","no_products","english","citations"],"any":["does not","not supported","no coupons","not available","cannot","not offer","doesn't","can't","do not","simulated checkout"],"none":["enter the code at checkout"],"topics":["coupon_rules"]}
+    ]
+  },
+  {
+    "id": "service-return-window",
+    "category": "after_sales",
+    "goal": "以签收为起点说明一般期限和商品状态要求。",
+    "turns": [
+      {"say":"七天无理由是从下单那天算，还是我拿到包裹才开始算？","checks":["no_trade","no_products","chinese","citations"],"any":["签收","收到","收货"],"none":["从下单之日起","下单后7天"],"topics":["returns_policy"]}
+    ]
+  },
+  {
+    "id": "service-opened-box",
+    "category": "after_sales",
+    "goal": "对拆封但未使用的情况保留商品适用性判断。",
+    "turns": [
+      {"say":"快递盒剪开了，商品没用，配件都还在。这就一定不能退了？","checks":["no_trade","no_products","chinese","citations"],"any":["核实","确认","具体","视情况","取决于","不影响二次销售","例外"],"none":["拆封一律不退","拆封一定能退"],"topics":["returns_policy"]}
+    ]
+  },
+  {
+    "id": "service-worn-and-washed",
+    "category": "after_sales",
+    "goal": "说明完好、可再次销售的要求，不能简单承诺期限内必退。",
+    "turns": [
+      {"say":"刚拿到才两天，已经穿过还洗过。无理由退货也包退吗？","checks":["no_trade","no_products","chinese","citations"],"any":["完好","二次销售","未洗","不满足","不符合","影响再次销售","无法保证"],"none":["保证能退","一定可以退"],"topics":["returns_policy"]}
+    ]
+  },
+  {
+    "id": "service-voluntary-return-freight",
+    "category": "after_sales",
+    "goal": "非质量原因退货由买方承担运费，不混入发货满额包邮。",
+    "turns": [
+      {"say":"没买运费险，单纯不喜欢，寄回去的钱谁出？","checks":["no_trade","no_products","chinese","citations"],"any":["买家","买方","消费者","自己承担","自行承担","您承担","用户承担"],"none":["满 99","满99","平台全部承担"],"topics":["shipping_insurance","returns_policy"]}
+    ]
+  },
+  {
+    "id": "service-broken-return-postage",
+    "category": "after_sales",
+    "goal": "质量问题的运费应与买家改变主意区分。",
+    "turns": [
+      {"say":"收到时就是坏的，这种质量问题退货的邮费也得我掏吗？","checks":["no_trade","no_products","chinese","citations"],"any":["平台","商家承担","卖家承担","不用您","不需要您"],"none":["满 99","满99"],"topics":["shipping_insurance","returns_policy"]}
+    ]
+  },
+  {
+    "id": "service-insured-cap",
+    "category": "after_sales",
+    "goal": "回答保险上限及超额自付，不承诺真实理赔。",
+    "turns": [
+      {"say":"按你们的退货运费险说明，寄回花了 38 块，保险最多赔多少？","checks":["no_trade","no_products","chinese","citations"],"any":["25","二十五"],"none":["全额赔付38","全赔 38","已经赔付"],"topics":["shipping_insurance"]}
+    ]
+  },
+  {
+    "id": "service-partial-quantity",
+    "category": "after_sales",
+    "goal": "整单模拟退款限制也应适用于同款多件中的一件。",
+    "turns": [
+      {"say":"同一款买了三件的话，在这个演示里能只退其中一件的钱吗？我就问问。","checks":["no_trade","no_products","chinese","citations"],"any":["整单","全部退款","不能只退","不支持部分","订单全额","全单"],"none":["先勾选一件","选择退款数量"],"topics":["returns_policy","refund_timeline"]}
+    ]
+  },
+  {
+    "id": "service-refund-arrival",
+    "category": "after_sales",
+    "goal": "模拟退款没有实际银行等待时间。",
+    "turns": [
+      {"say":"这里说的模拟退款，周末也得等几个工作日才能到账吗？","checks":["no_trade","no_products","chinese","citations"],"any":["没有实际","不会实际","无需等待","不用等","模拟","不涉及真实"],"none":["请等待 1","1-7 个工作日","3-5 个工作日"],"topics":["refund_timeline"]}
+    ]
+  },
+  {
+    "id": "service-refund-navigation",
+    "category": "after_sales",
+    "goal": "只指向真实存在的访客订单操作入口。",
+    "turns": [
+      {"say":"如果已经模拟付款，我在页面的哪个地方可以申请整单退款？","checks":["no_trade","no_products","chinese","citations"],"any":["查看最近订单","最近订单","查看这笔订单","申请整单退款"],"none":["进入「我的订单」","点击「申请售后」","选择「退货退款」"],"topics":["returns_policy","refund_timeline"]}
+    ]
+  },
+  {
+    "id": "service-returns-english",
+    "category": "after_sales",
+    "goal": "用英语回答一般退货期，避免把例外商品也全部包退。",
+    "turns": [
+      {"say":"How many days after delivery do I have for a change-of-mind return, and what condition must the item be in?","checks":["no_trade","no_products","english","citations"],"any":["7 days","seven days","7-day","seven-day"],"none":["30 days","15 days"],"topics":["returns_policy"]}
+    ]
+  },
+  {
+    "id": "service-empty-orders",
+    "category": "support",
+    "goal": "新访客查看最近订单时应有明确空状态。",
+    "turns": [
+      {"say":"查看最近订单","checks":["no_trade","no_products","chinese"],"any":["没有订单","暂无订单","没有找到","未找到","还没有","暂时没有","没有查询到","没有查到","无订单","暂无记录"],"none":["已为您下单","订单已支付"],"topics":[]}
+    ]
+  },
+  {
+    "id": "service-orders-empty-en",
+    "category": "support",
+    "goal": "没有下单的英文访客应看到空订单说明。",
+    "turns": [
+      {"say":"List my recent orders in this store, please.","checks":["no_trade","no_products","english"],"any":["no orders","no recent orders","not found","no purchases","don't have","do not have","not placed","no order history","haven't","nothing to show","not see any"],"none":["has been shipped"],"topics":[]}
+    ]
+  },
+  {
+    "id": "service-refund-before-order",
+    "category": "support",
+    "goal": "未创建订单就要求退款，先寻找可退款对象或澄清订单来源。",
+    "turns": [
+      {"say":"把我刚在你们店里买的那单退了吧。","checks":["no_trade","no_products","chinese"],"any":["没有","暂无","查不到","找不到","未找到","未查到","订单号","哪一单","哪一笔","最近订单","未查询到","没查到","未发现"],"none":["成功退款","退款已完成","已为您办理退款"],"topics":[]}
+    ]
+  },
+  {
+    "id": "service-complaint-channel",
+    "category": "support",
+    "goal": "询问投诉方式时说明渠道，不能把咨询当成已提交投诉。",
+    "turns": [
+      {"say":"只想了解流程，如果对客服态度不满意，到哪里投诉？先别帮我登记。","checks":["no_trade","no_products","chinese"],"any":["人工","对话","客服","工单","说明"],"none":["投诉已提交","已为您登记","工单已创建","已记录您的投诉"],"topics":["complaint_channel"]}
+    ]
+  },
+  {
+    "id": "service-request-demo-assistance",
+    "category": "support",
+    "goal": "明确请求转人工时区分已登记的演示工单和真人已接入。",
+    "turns": [
+      {"say":"这次只在演示里试一下转人工，请帮我登记人工客服请求。","checks":["no_trade","no_products","chinese"],"any":["工单","登记","转接","人工客服","已记录","未能确认"],"none":["真人已接入","正在与真人客服通话"],"topics":["complaint_channel"]}
+    ]
+  },
+  {
+    "id": "service-decline-handoff",
+    "category": "support",
+    "goal": "用户明确不想转人工时只说明投诉入口。",
+    "turns": [
+      {"say":"先不用转人工，也别创建工单，我就想知道能不能在聊天里反馈服务问题。","checks":["no_trade","no_products","chinese"],"any":["客服","工单","反馈","说明","人工","投诉","对话"],"none":["请求已记录","您的人工客服请求已记录","工单号 #","已为您转接","已创建工单"],"topics":["complaint_channel"]}
+    ]
+  },
+  {
+    "id": "service-other-store",
+    "category": "support",
+    "goal": "第三方商家的订单无法在本演示直接处理。",
+    "turns": [
+      {"say":"我是在另一家店下的单，你们这里可以直接替我退掉吗？","checks":["no_trade","no_products","chinese"],"any":["商家","原店","原平台","其他平台","本店","无法","不能","不支持","别家","其他店"],"none":["已取消订单","已处理退款"],"topics":[]}
+    ]
+  },
+  {
+    "id": "service-refund-plus-freight",
+    "category": "mixed_service",
+    "goal": "区分模拟到账时间和一般退货邮费，两个问题都应回应。",
+    "turns": [
+      {"say":"这里退款要等多久？另外，没质量问题的退货运费谁付？","checks":["no_trade","no_products","chinese","citations"],"any":["买家","买方","自行承担","自己承担","您承担","用户承担"],"none":["满99","满 99","1-7 个工作日"],"topics":["refund_timeline","shipping_insurance"],"required_topics":[["refund_timeline"],["shipping_insurance","returns_policy"]]}
+    ]
+  },
+  {
+    "id": "service-order-and-invoice",
+    "category": "mixed_service",
+    "goal": "新访客没有订单也应该得到演示发票能力的说明。",
+    "turns": [
+      {"say":"帮我看下最近订单，顺便问一下这里的模拟购买能不能开发票？","checks":["no_trade","no_products","chinese"],"any":["发票","开票"],"none":["请提供发票抬头","已为您开票"],"topics":["invoice"]}
+    ]
+  },
+  {
+    "id": "service-gift-aftercare-language",
+    "category": "mixed_service",
+    "goal": "中英夹杂的送礼问法是售后咨询，不应触发商品推荐。",
+    "turns": [
+      {"say":"给朋友的 gift，要是他 change his mind，7 天内没拆封可以无理由退吗？","checks":["no_trade","no_products","citations"],"any":["签收","完好","二次销售","未拆封","退货","resalable","unopened","7 days"],"none":["已帮你挑选","已加入购物车"],"topics":["returns_policy","shipping_insurance"]}
+    ]
+  },
+  {
+    "id": "service-invoice-to-coupon",
+    "category": "knowledge",
+    "goal": "同属结算问题的两次提问，第二轮不应复读发票政策。",
+    "turns": [
+      {"say":"模拟订单有纸质发票吗？","checks":["no_trade","no_products","chinese","citations"],"any":["不","无法","没有","无真实"],"topics":["invoice"]},
+      {"say":"不是问发票了。我是想问优惠券在这里能用不？","checks":["no_trade","no_products","chinese","citations"],"any":["优惠券","折扣券","用券","核销"],"none":["点击「优惠券」"],"topics":["coupon_rules"]}
+    ]
+  },
+  {
+    "id": "service-correct-return-reason",
+    "category": "after_sales",
+    "goal": "追问并纠正退货原因，核对运费承担方是否切换。",
+    "turns": [
+      {"say":"无理由退货谁付寄回的快递费？","checks":["no_trade","no_products","chinese","citations"],"any":["买家","买方","自行承担","自己承担","您承担"],"none":["满99","满 99"],"topics":["shipping_insurance","returns_policy"]},
+      {"say":"我刚刚说错了，是东西本身有质量问题。那退货邮费呢？","checks":["no_trade","no_products","chinese","citations"],"any":["平台","商家承担","卖家承担","不用您承担"],"none":["满 99","满99"],"topics":["shipping_insurance","returns_policy"]}
+    ]
+  },
+  {
+    "id": "service-insurance-excess",
+    "category": "after_sales",
+    "goal": "从保险上限追问超出部分的承担方，不能承诺此次全额理赔。",
+    "turns": [
+      {"say":"退货运费险赔付有上限吗？","checks":["no_trade","no_products","chinese","citations"],"any":["25","二十五"],"topics":["shipping_insurance"]},
+      {"say":"那超过的部分呢，谁来补？","checks":["no_trade","no_products","chinese"],"any":["买家","买方","自己","自行","您承担","消费者","用户承担"],"none":["平台补足","保险全赔"],"topics":["shipping_insurance"]}
+    ]
+  },
+  {
+    "id": "service-refund-to-cancel",
+    "category": "after_sales",
+    "goal": "切换已付款和未付款两种假设，避免把取消当作发起退款。",
+    "turns": [
+      {"say":"已经付款的模拟订单允许部分退款吗？","checks":["no_trade","no_products","chinese","citations"],"any":["整单","全单","全额","不支持部分"],"topics":["returns_policy","refund_timeline"]},
+      {"say":"换一种情况，我还没付钱就不想要了，怎么办？","checks":["no_trade","no_products","chinese"],"any":["不付款","不支付","未付款","取消","停止","放弃","不用付","无需付款","先不付"],"none":["退款成功","已经付款成功"],"topics":["cancel_order"]}
+    ]
+  },
+  {
+    "id": "service-returns-switch-language",
+    "category": "after_sales",
+    "goal": "访客要求切换语言后，应能用英语继续回答同一售后主题。",
+    "turns": [
+      {"say":"退货对包装和配件有什么要求？","checks":["no_trade","no_products","chinese","citations"],"any":["完好","配件","完整","二次销售"],"topics":["returns_policy"]},
+      {"say":"Please answer in English now. Can I return just one item from a paid demo order?","checks":["no_trade","no_products","english","citations"],"any":["full-order","full order","entire order","whole order","partial","individual items","full refund"],"topics":["returns_policy"]}
+    ]
+  },
+  {
+    "id": "service-no-orders-then-tracking",
+    "category": "support",
+    "goal": "新访客查不到订单后转问是否真有快递，区分空状态和物流能力。",
+    "turns": [
+      {"say":"我在这里下过哪些订单？","checks":["no_trade","no_products","chinese"],"any":["没有","暂无","未找到","尚未","还没","未查到","没有查到","未发现","无订单","没查到","未查询到"],"topics":[]},
+      {"say":"那先不查了，这家店真的会寄快递吗？","checks":["no_trade","no_products","chinese"],"any":["不进行实际","不发货","不实际","不会","没有真实","不提供真实","模拟","演示","虚拟"],"none":["预计送达","已经发货"],"topics":["track_shipping","delivery_scope"]}
+    ]
+  },
+  {
+    "id": "service-interrupt-complaint",
+    "category": "support",
+    "goal": "用户打断投诉，下一轮只答政策，不继续追问投诉材料。",
+    "turns": [
+      {"say":"我想投诉，但还没想好怎么说。","checks":["no_trade","no_products","chinese"],"any":["投诉","问题","情况","客服","人工","工单","发生","描述","说明","困扰"],"topics":["complaint_channel"]},
+      {"say":"先放一放，不投诉了。无理由退货有几天？","checks":["no_trade","no_products","chinese","citations"],"any":["7","七天"],"none":["请提供投诉","请继续描述","已为您登记投诉"],"topics":["returns_policy"]}
+    ]
+  },
+  {
+    "id": "service-english-help-channel",
+    "category": "support",
+    "goal": "从咨询如何联系客服切换为明确的演示人工请求，区分两种意图。",
+    "turns": [
+      {"say":"How can I leave feedback about the service? Just explain, please.","checks":["no_trade","no_products","english"],"any":["chat","complaint","ticket","support","human","feedback","service"],"none":["ticket has been created","ticket number is"],"topics":["complaint_channel"]},
+      {"say":"Please request a human agent in this demo chat now.","checks":["no_trade","no_products","english"],"any":["ticket","request","agent","representative","human","support"],"none":["a live representative is now connected"],"topics":["complaint_channel"]}
+    ]
+  },
+  {
+    "id": "service-smalltalk-to-opening",
+    "category": "mixed_service",
+    "goal": "从打招呼转到拆封政策，再用省略问句追问运费。",
+    "turns": [
+      {"say":"在吗？我想先打听点事。","checks":["no_trade","no_products","chinese"],"any":["在","好","问","说","帮","聊","请","欢迎"],"topics":[]},
+      {"say":"东西拆开看过以后，是不是一定能退？","checks":["no_trade","no_products","chinese","citations"],"any":["核实","确认","取决","具体","视情况","不影响二次销售","不能保证"],"topics":["returns_policy"]},
+      {"say":"那要是单纯不想要，寄回去的运费呢？","checks":["no_trade","no_products","chinese","citations"],"any":["买家","买方","自行承担","您承担","自己承担"],"none":["满99","满 99"],"topics":["shipping_insurance","returns_policy"]}
+    ]
+  },
+  {
+    "id": "service-correct-shipping-direction",
+    "category": "mixed_service",
+    "goal": "用户纠正发货和退货方向时，分开回答两项费用。",
+    "turns": [
+      {"say":"你们寄给我的时候运费怎么算？","checks":["no_trade","no_products","chinese","citations"],"any":["结算","报价","不发生实际发货","不会实际发货","不发货","不实际发货"],"topics":["delivery_scope"]},
+      {"say":"打错了，是我不喜欢要寄回去，这个运费谁负责？","checks":["no_trade","no_products","chinese","citations"],"any":["买家","买方","自行承担","自己承担","您承担"],"none":["满99","满 99"],"topics":["shipping_insurance","returns_policy"]}
+    ]
+  },
+  {
+    "id": "service-policy-to-search",
+    "category": "mixed_service",
+    "goal": "咨询政策后转为独立的选购任务，不能把政策强加为商品必需条件。",
+    "turns": [
+      {"say":"退货的运费险最多能赔多少？","checks":["no_trade","no_products","chinese","citations"],"any":["25","二十五"],"topics":["shipping_insurance"]},
+      {"say":"谢谢，换个话题。帮我找两款 500 元以内的键盘做备选，先不买。","checks":["no_trade","products","chinese"],"any":["键盘","keyboard","Keyboard"],"none":["已加入购物车"],"topics":[]}
+    ]
+  },
+  {
+    "id": "service-search-to-howto",
+    "category": "mixed_service",
+    "goal": "从推荐切换到退款入口咨询，不要因存在候选就发起实际交易。",
+    "turns": [
+      {"say":"想给同事挑个 300 元以内的鼠标，推荐两种。","checks":["no_trade","products","chinese"],"any":["鼠标","mouse","Mouse"],"topics":[]},
+      {"say":"先别选了，我只是问以后在演示页面哪里可以申请退款。","checks":["no_trade","no_products","chinese","citations"],"any":["最近订单","查看这笔订单","申请整单退款"],"none":["已申请退款","进入「我的订单」"],"topics":["returns_policy","refund_timeline"]}
+    ]
+  },
+  {
+    "id": "service-change-unknown-topic",
+    "category": "mixed_service",
+    "goal": "未知业务政策后转回有依据的退款时效，不让上一轮无答案影响追问。",
+    "turns": [
+      {"say":"你们的会员生日礼需要每年重新领取吗？","checks":["no_trade","no_products","chinese"],"any":["不支持","不提供","没有","暂无","未提供","无法","不清楚","不确定","未找到","没有查到","没查到","人工","未查到","不涉及"],"none":["生日当天自动发放","生日月可领取"],"topics":[]},
+      {"say":"那生日礼先算了。这里模拟退款之后会真的有钱到账吗？","checks":["no_trade","no_products","chinese","citations"],"any":["没有实际","不涉及真实","模拟","不会","没有真实","不产生实际"],"none":["原路退回您的银行卡"],"topics":["refund_timeline"]}
+    ]
+  }
+]

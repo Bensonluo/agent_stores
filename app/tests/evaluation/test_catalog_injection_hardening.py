@@ -27,6 +27,7 @@ from app.services.commerce.tools import (
     GRAPH_DATA_TAGS,
     PROVIDER_DATA_NOTICE,
     create_commerce_tools,
+    delimited,
 )
 from app.services.llm.base import LLMMessage
 from app.tests.evaluation.test_guest_commerce_flow import (
@@ -122,11 +123,13 @@ async def test_poisoned_catalog_reaches_model_only_as_delimited_data(visitors, s
     )
     assert response.status_code == 200, response.text
 
-    # The provider facts in the visitor-facing reply stay delimited too.
-    assert "<catalog_data>" in response.json()["content"]
-    _assert_only_inside_delimiters(
-        [LLMMessage(role="assistant", content=response.json()["content"])], payload
-    )
+    # Plain text is for the visitor. Assert the actual assistant history
+    # projection consumed by the planner, including the just-persisted turn.
+    history = await shop.conversation._bounded_history(browser["session"]["id"])
+    assert history[-1].role == "assistant"
+    assert payload in history[-1].content
+    assert history[-1].content == delimited(CATALOG_DATA_TAGS, response.json()["content"])
+    _assert_only_inside_delimiters(history, payload)
 
     # Every model-visible message of the agent loop: tool results, context
     # note, history — the payload never appears outside a delimited block.

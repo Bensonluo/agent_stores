@@ -373,6 +373,8 @@ Answering `n` at any gate instead prints the server's refusal —
 
 ## 🌐 Live Demo
 
+![Agent Store · 模拟选购与售后对话 / Shopping and support in the simulated store](assets/store-overview.png)
+
 The product's own page is deployed and interactive at:
 
 > 🎯 **[benluo.art/store/](https://benluo.art/store/)** — the standalone Agent Store page (this repo's `frontend/`, deployed as its own unit); the [project write-up](https://benluo.art/projects/rag-chatbot/) lives on the author's portfolio.

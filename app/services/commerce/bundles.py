@@ -1,5 +1,7 @@
 """Build preview bundles from displayed provider facts, never model-authored prices."""
 
+import re
+from decimal import Decimal
 from typing import Any, Literal
 
 from app.core.exceptions import ValidationError
@@ -9,9 +11,112 @@ from app.models.schemas.commerce import (
     CartPreview,
     CartPreviewLine,
     CartSnapshot,
+    CatalogBlock,
     CatalogItem,
+    CommerceView,
 )
 from app.services.commerce.cart_changes import CartEdit, calculate_cart_changes
+from app.services.commerce.catalog_advice import align_catalog_rows
+
+_NUMBER = r"(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?"
+_MONEY = re.compile(rf"(?:[¥￥]|CNY|RMB)\s*({_NUMBER})|({_NUMBER})\s*(?:元|CNY|RMB|yuan)", re.I)
+
+
+def _amount(minor: int) -> str:
+    return f"¥{minor // 100}" + (f".{minor % 100:02d}" if minor % 100 else "")
+
+
+def _bundle_summary(option: BundleOption, index: int, english: bool) -> str:
+    items = " + ".join(f"{line.name} × {line.quantity}" for line in option.lines)
+    prefix = f"Option {index}" if english else f"方案 {index}"
+    parts = [f"{prefix} · {items} = {_amount(option.total_minor)}"]
+    preview = option.cart_preview
+    if preview and preview.before_minor:
+        parts.append(
+            ("Cart after adding " if english else "加入后购物车共 ") + _amount(preview.after_minor)
+        )
+    if option.budget_minor is not None:
+        scope = preview.scope if preview else "unknown"
+        try:
+            require_bundle_budget(option, preview.after_minor if preview else option.total_minor)
+        except BudgetError as exc:
+            parts.append(exc.english if english else exc.message)
+        else:
+            subject = preview.after_minor if preview and scope == "cart" else option.total_minor
+            if scope != "unknown" or not preview or not preview.before_minor:
+                parts.append(
+                    ("Remaining " if english else "预算剩余 ")
+                    + _amount(option.budget_minor - subject)
+                )
+    if option.missing:
+        parts.append(("Missing " if english else "缺少 ") + ", ".join(option.missing))
+    if (preview and not preview.orderable) or any(not line.orderable for line in option.lines):
+        parts.append("Check available quantities" if english else "请调整数量，当前无法加购")
+    return " · ".join(parts)
+
+
+def checked_advice(
+    advice: str,
+    view: CommerceView | None,
+    *,
+    english: bool,
+    built_bundles: bool = False,
+    budget_minor: int | None = None,
+) -> str:
+    """Keep comparisons per unit. Only a fresh, typed bundle authorizes a sum."""
+    if view is None:
+        return advice
+    if built_bundles and view.bundles and not view.bundles_stale:
+        return "\n\n".join(
+            _bundle_summary(option, i, english) for i, option in enumerate(view.bundles, 1)
+        )
+    items = [
+        item for block in view.blocks if isinstance(block, CatalogBlock) for item in block.items
+    ]
+    if view.comparison:
+        # Price consistency and fallback prose must use the selected SKUs,
+        # not the first products on the underlying page.
+        indexed = {item.sku_id: item for item in items}
+        if any(row.sku_id not in indexed for row in view.comparison.items):
+            return ""
+        items = [indexed[row.sku_id] for row in view.comparison.items]
+    if not advice or not items:
+        return advice
+    prices = {item.unit_price_minor for item in items}
+    amounts = prices | {abs(a - b) for a in prices for b in prices if a != b}
+    if budget_minor is not None:
+        amounts.add(budget_minor)
+    # The planner may echo an old variant from the preceding turn.
+    # Prices alone cannot distinguish variants with the same price.
+    listed = {item.sku_id.casefold() for item in items}
+    referenced = {
+        sku.casefold() for sku in re.findall(r"(?<![a-zA-Z0-9_-])SKU-[a-zA-Z0-9_-]+", advice, re.I)
+    }
+    if not referenced.issubset(listed) or any(
+        Decimal((left or right).replace(",", "")) * 100 not in amounts
+        for left, right in _MONEY.findall(advice)
+    ):
+        if view.comparison:
+            # The structured comparison follows the summary and contains
+            # exact prices, attributes and any missing data.
+            if len(items) == 2:
+                gap = abs(items[0].unit_price_minor - items[1].unit_price_minor)
+                return ("Unit price difference: " if english else "两款单价相差 ") + _amount(gap)
+            return ""
+        eligible = [
+            item
+            for item in items
+            if not item.requirement_conflicts
+            and item.available_quantity
+            and (budget_minor is None or item.unit_price_minor <= budget_minor)
+        ][:3]
+        if not eligible:
+            return ""
+        prices_text = " · ".join(
+            f"{item.name} {_amount(item.unit_price_minor)}" for item in eligible
+        )
+        return ("Prices per item — " if english else "按单件比较，") + prices_text
+    return align_catalog_rows(advice, items)
 
 
 def shopping_budget(context: Any) -> tuple[int | None, Literal["added", "cart", "unknown"]]:
@@ -22,11 +127,22 @@ def shopping_budget(context: Any) -> tuple[int | None, Literal["added", "cart", 
     if not isinstance(fields, dict):
         return None, "unknown"
     scope_field = fields.get("budget_scope")
-    raw_scope = scope_field.get("value") if isinstance(scope_field, dict) and scope_field.get("source") == "explicit" else None
-    scope: Literal["added", "cart", "unknown"] = "added" if raw_scope == "added" else "cart" if raw_scope == "cart" else "unknown"
+    raw_scope = (
+        scope_field.get("value")
+        if isinstance(scope_field, dict) and scope_field.get("source") == "explicit"
+        else None
+    )
+    scope: Literal["added", "cart", "unknown"] = (
+        "added" if raw_scope == "added" else "cart" if raw_scope == "cart" else "unknown"
+    )
     budget_field = fields.get("budget")
     amount = context.get("budget_minor")
-    if not isinstance(budget_field, dict) or budget_field.get("source") != "explicit" or type(amount) is not int or amount < 0:
+    if (
+        not isinstance(budget_field, dict)
+        or budget_field.get("source") != "explicit"
+        or type(amount) is not int
+        or amount < 0
+    ):
         return None, scope
     return amount, scope
 
@@ -41,10 +157,16 @@ def require_bundle_budget(bundle: BundleOption, estimated_cart_minor: int) -> No
 
 class BudgetError(ValidationError):
     def __init__(self, *, scope_ambiguous: bool = False) -> None:
-        super().__init__("请先确认预算仅针对新增商品还是整个购物车，再重新核算。" if scope_ambiguous
-                         else "方案超出预算，请调整商品或预算后重新核算。")
-        self.english = ("Please clarify whether your budget covers the added items or your entire cart, then recalculate."
-                        if scope_ambiguous else "This selection exceeds your budget. Adjust the items or budget and recalculate.")
+        super().__init__(
+            "请先确认预算仅针对新增商品还是整个购物车，再重新核算。"
+            if scope_ambiguous
+            else "方案超出预算，请调整商品或预算后重新核算。"
+        )
+        self.english = (
+            "Please clarify whether your budget covers the added items or your entire cart, then recalculate."
+            if scope_ambiguous
+            else "This selection exceeds your budget. Adjust the items or budget and recalculate."
+        )
 
 
 def require_budget_amounts(budget: int, scope: str, added_minor: int, cart_minor: int) -> None:
@@ -54,7 +176,9 @@ def require_budget_amounts(budget: int, scope: str, added_minor: int, cart_minor
         raise BudgetError()
 
 
-def annotate_bundle_replacements(options: list[BundleOption], previous: list[BundleOption]) -> list[BundleOption]:
+def annotate_bundle_replacements(
+    options: list[BundleOption], previous: list[BundleOption]
+) -> list[BundleOption]:
     """Expose a before/after amount only for a uniquely identifiable one-line swap."""
     result: list[BundleOption] = []
     for option in options:
@@ -65,21 +189,34 @@ def annotate_bundle_replacements(options: list[BundleOption], previous: list[Bun
             retained = old.keys() & new.keys()
             removed = old.keys() - new.keys()
             added = new.keys() - old.keys()
-            if (retained and len(removed) == len(added) == 1
+            if (
+                retained
+                and len(removed) == len(added) == 1
                 and all(old[sku] == new[sku] for sku in retained)
-                and old[next(iter(removed))] == new[next(iter(added))]):
+                and old[next(iter(removed))] == new[next(iter(added))]
+            ):
                 matches.append(old_option)
         if len(matches) == 1:
             amount = matches[0].total_minor
-            option = option.model_copy(update={"previous_total_minor": amount, "replacement_delta_minor": option.total_minor - amount})
+            option = option.model_copy(
+                update={
+                    "previous_total_minor": amount,
+                    "replacement_delta_minor": option.total_minor - amount,
+                }
+            )
         result.append(option)
     return result
 
 
 def build_bundle_options(
-    candidates: list[CatalogItem], proposals: Any, budget_minor: int | None = None,
-    *, cart: CartSnapshot | None = None, include_cart_preview: bool = False,
+    candidates: list[CatalogItem],
+    proposals: Any,
+    budget_minor: int | None = None,
+    *,
+    cart: CartSnapshot | None = None,
+    include_cart_preview: bool = False,
     budget_scope: Literal["added", "cart", "unknown"] = "unknown",
+    label_english: bool | None = None,
 ) -> list[BundleOption]:
     """Resolve proposed SKU/quantity selections against the visible candidate snapshot.
 
@@ -115,9 +252,13 @@ def build_bundle_options(
                 raise ValidationError("Each bundle selection must be an object")
             sku, quantity = selection.get("sku_id"), selection.get("quantity")
             if not isinstance(sku, str) or sku not in by_sku:
-                raise ValidationError("Bundle SKU is not among displayed candidates; search for that variant first")
+                raise ValidationError(
+                    "Bundle SKU is not among displayed candidates; search for that variant first"
+                )
             if sku in seen:
-                raise ValidationError("The same SKU appears twice; combine its quantities in one line")
+                raise ValidationError(
+                    "The same SKU appears twice; combine its quantities in one line"
+                )
             if type(quantity) is not int or not 1 <= quantity <= 50:
                 raise ValidationError("Bundle quantities must be whole numbers from 1 to 50")
             seen.add(sku)
@@ -146,23 +287,42 @@ def build_bundle_options(
             )
             orderable = all(
                 changes.after[line.sku_id.strip().upper()]
-                <= min(by_sku[line.sku_id].available_quantity, by_sku[line.sku_id].max_order_quantity)
+                <= min(
+                    by_sku[line.sku_id].available_quantity, by_sku[line.sku_id].max_order_quantity
+                )
                 for line in lines
             )
-            subject = total if budget_scope == "added" else changes.after_minor if budget_scope == "cart" else None
+            subject = (
+                total
+                if budget_scope == "added"
+                else changes.after_minor
+                if budget_scope == "cart"
+                else None
+            )
             preview = CartPreview(
                 before_minor=changes.before_minor,
                 delta_minor=changes.delta_minor,
                 after_minor=changes.after_minor,
                 scope=budget_scope,
-                remaining_minor=budget_minor - subject if budget_minor is not None and subject is not None else None,
+                remaining_minor=budget_minor - subject
+                if budget_minor is not None and subject is not None
+                else None,
                 orderable=orderable,
                 changes=[
-                    CartPreviewLine(sku_id=sku, before_qty=changes.before.get(sku, 0), after_qty=changes.after.get(sku, 0))
+                    CartPreviewLine(
+                        sku_id=sku,
+                        before_qty=changes.before.get(sku, 0),
+                        after_qty=changes.after.get(sku, 0),
+                    )
                     for sku in dict.fromkeys([*changes.before, *changes.after])
                     if changes.before.get(sku, 0) != changes.after.get(sku, 0)
                 ],
             )
+        if label_english is not None:
+            index = len(options) + 1
+            prefix = f"Option {index}" if label_english else f"方案 {index}"
+            names = " + ".join(line.name for line in lines)
+            label = f"{prefix} · {names}" if len(names) + len(prefix) + 3 <= 80 else prefix
         options.append(
             BundleOption(
                 label=label.strip(),

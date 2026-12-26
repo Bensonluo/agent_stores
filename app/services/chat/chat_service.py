@@ -124,6 +124,7 @@ class ChatMessage:
     status: str | None = None
     user_rating: int | None = None
     ui: dict[str, Any] | None = None
+    recent_orders: list[dict[str, str]] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -219,7 +220,12 @@ class ChatService:
         lowered = question.lower()
         opened_item = any(word in lowered for word in ("拆封", "开封", "opened", "unboxed"))
         return_question = any(word in lowered for word in ("退", "return", "refund"))
-        if response in NO_EVIDENCE.values() and opened_item and return_question and settings.FAQ_ENABLED:
+        if (
+            response in NO_EVIDENCE.values()
+            and opened_item
+            and return_question
+            and settings.FAQ_ENABLED
+        ):
             from app.services.chat.citations import faq_citations
             from app.services.faq.guest_answers import GUEST_FAQ_ANSWERS
             from app.services.faq.store import DEFAULT_FAQ_FILE, load_faq_entries
@@ -811,6 +817,7 @@ class ChatService:
             from sqlalchemy import select, update
 
             from app.models.database.session import ChatSession
+            from app.services.commerce.refund_confirmation import PENDING_REFUND_KEY
 
             # Invalidate old commands before any destructive history/checkpoint work.
             # The new epoch cannot read a partially cleared old checkpoint on failure.
@@ -827,6 +834,8 @@ class ChatService:
                     raise ConversationChangedError("Conversation changed")
                 metadata = dict(row.session_metadata or {})
                 metadata.pop("shopping_context", None)
+                # Keep purchases, never a consent request whose prompt is gone.
+                metadata.pop(PENDING_REFUND_KEY, None)
                 changed = await db.execute(
                     update(ChatSession)
                     .where(

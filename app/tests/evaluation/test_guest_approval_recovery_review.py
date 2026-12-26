@@ -1,6 +1,7 @@
 """Independent recovery and outcome checks for explicit and typed approval."""
 
 import asyncio
+from typing import Any
 
 import pytest
 
@@ -23,10 +24,18 @@ from app.tests.evaluation.test_guest_commerce_flow import case as case
 from app.tests.evaluation.test_guest_commerce_flow import shop as shop
 from app.tests.evaluation.test_guest_commerce_flow import visitors as visitors
 
-_FIELDS = ("action", "purchase_id", "purchase_version", "generation", "quote_hash", "total_minor", "currency")
+_FIELDS = (
+    "action",
+    "purchase_id",
+    "purchase_version",
+    "generation",
+    "quote_hash",
+    "total_minor",
+    "currency",
+)
 
 
-def action_from(view):
+def action_from(view: dict[str, Any]) -> dict[str, Any]:
     return {key: view["approval"][key] for key in _FIELDS}
 
 
@@ -39,16 +48,31 @@ async def test_old_order_click_does_not_replace_target_with_policy_blocked_cart(
     async with shop.browsers.case.maker() as db, db.begin():
         session = await db.get(ChatSession, browser["session"]["id"])
         owner = session.user_id
-        session.session_metadata = {**(session.session_metadata or {}), "shopping_context": {
-            "fields": {}, "policy_requirement": "必须支持拆封试听后退货",
-        }}
+        session.session_metadata = {
+            **(session.session_metadata or {}),
+            "shopping_context": {
+                "fields": {},
+                "policy_requirement": "必须支持拆封试听后退货",
+            },
+        }
     next_purchase = await shop.service.start(owner)
-    cart = await shop.service.update_cart_lines(owner, next_purchase.purchase_id,
-        [CartLineSelection(sku_id="ANC-02", quantity=1)], next_purchase.version)
+    cart = await shop.service.update_cart_lines(
+        owner,
+        next_purchase.purchase_id,
+        [CartLineSelection(sku_id="ANC-02", quantity=1)],
+        next_purchase.version,
+    )
     before = await _operations(shop)
-    response = await client.post("/api/v1/guest/chat" + ("/stream" if stream else ""), headers=_BROWSER,
-        json={**_scope(browser), "message": "确认下单", "include_completion": True,
-              "approval_action": action_from(quoted)})
+    response = await client.post(
+        "/api/v1/guest/chat" + ("/stream" if stream else ""),
+        headers=_BROWSER,
+        json={
+            **_scope(browser),
+            "message": "确认下单",
+            "include_completion": True,
+            "approval_action": action_from(quoted),
+        },
+    )
     payload, content = _turn_payload(response, stream=stream)
     assert _ui(payload)["purchase_id"] == paid["purchase_id"]
     assert _ui(payload)["stage"] == "paid"
@@ -63,13 +87,20 @@ async def test_expired_approval_reply_only_offers_requote(shop, stream):
     browser = await _boot(client)
     quote = await _quoted(shop, client, browser)
     shop.clock.advance(301)
-    response = await client.post("/api/v1/guest/chat" + ("/stream" if stream else ""), headers=_BROWSER,
-        json={**_scope(browser), "message": "确认下单", "include_completion": True,
-              "approval_action": action_from(quote)})
+    response = await client.post(
+        "/api/v1/guest/chat" + ("/stream" if stream else ""),
+        headers=_BROWSER,
+        json={
+            **_scope(browser),
+            "message": "确认下单",
+            "include_completion": True,
+            "approval_action": action_from(quote),
+        },
+    )
     payload, content = _turn_payload(response, stream=stream)
     assert _ui(payload)["approval"] is None
     assert "重新核算" in content
-    assert '请回复“确认下单”' not in content
+    assert "请回复“确认下单”" not in content
     assert await _operations(shop, "order") == 0
 
 
@@ -103,9 +134,16 @@ async def test_expired_reservation_rejects_payment_card(shop, stream):
     quote = await _quoted(shop, client, browser)
     ordered = await _order(shop, client, browser, quote)
     shop.clock.advance(901)
-    response = await client.post("/api/v1/guest/chat" + ("/stream" if stream else ""), headers=_BROWSER,
-        json={**_scope(browser), "message": "确认支付", "include_completion": True,
-              "approval_action": action_from(ordered)})
+    response = await client.post(
+        "/api/v1/guest/chat" + ("/stream" if stream else ""),
+        headers=_BROWSER,
+        json={
+            **_scope(browser),
+            "message": "确认支付",
+            "include_completion": True,
+            "approval_action": action_from(ordered),
+        },
+    )
     payload, content = _turn_payload(response, stream=stream)
     assert _ui(payload)["stage"] == "expired"
     assert _ui(payload)["approval"] is None and "预留已过期" in content
@@ -117,11 +155,11 @@ async def test_concurrent_card_clicks_advance_only_one_stage(shop):
     browser = await _boot(client)
     quote = await _quoted(shop, client, browser)
 
-    async def click_twice(view):
+    async def click_twice(view: dict[str, Any]):
         body = {**_scope(browser), "message": "Confirm", "approval_action": action_from(view)}
-        responses = await asyncio.gather(*[
-            client.post("/api/v1/guest/chat", headers=_BROWSER, json=body) for _ in range(2)
-        ])
+        responses = await asyncio.gather(
+            *[client.post("/api/v1/guest/chat", headers=_BROWSER, json=body) for _ in range(2)]
+        )
         assert any(response.status_code == 200 for response in responses)
         assert all(response.status_code in {200, 409, 423} for response in responses)
         return _ui((await _status(client, browser, view["purchase_id"])).json())
@@ -143,16 +181,22 @@ async def test_original_status_does_not_reactivate_unverified_policy_quote(shop)
     before = await _operations(shop)
     async with shop.browsers.case.maker() as db, db.begin():
         session = await db.get(ChatSession, browser["session"]["id"])
-        session.session_metadata = {**(session.session_metadata or {}), "shopping_context": {
-            "fields": {}, "policy_requirement": "必须支持拆封试听后退货",
-        }}
+        session.session_metadata = {
+            **(session.session_metadata or {}),
+            "shopping_context": {
+                "fields": {},
+                "policy_requirement": "必须支持拆封试听后退货",
+            },
+        }
 
     async def model_must_not_run(*args, **kwargs):
         raise AssertionError("A read-only status query may not call the model")
 
     shop.provider.generate = model_must_not_run
-    for url in (f"/api/v1/guest/commerce/purchases/{quote['purchase_id']}",
-                "/api/v1/guest/commerce/purchases/active"):
+    for url in (
+        f"/api/v1/guest/commerce/purchases/{quote['purchase_id']}",
+        "/api/v1/guest/commerce/purchases/active",
+    ):
         response = await client.get(url, headers=_BROWSER, params=_scope(browser))
         assert response.status_code == 200
         view = _ui(response.json())

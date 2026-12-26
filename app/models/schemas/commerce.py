@@ -84,7 +84,7 @@ class CatalogItem(CommerceModel):
 
     @model_serializer(mode="wrap")
     def serialize_with_optional_facts(self, handler: Any) -> dict[str, Any]:
-        data = handler(self)
+        data: dict[str, Any] = handler(self)
         if self.category_id is None:
             data.pop("category_id", None)
         if self.catalog_origin is None:
@@ -129,7 +129,8 @@ class CatalogCategory(CommerceModel):
     category_id: str = Field(min_length=1, max_length=64)
     name: str = Field(min_length=1, max_length=128)
     description: str = Field(default="", max_length=1000)
-    attributes: list[CategoryAttribute] = Field(default_factory=list, max_length=16)
+    # Up to 16 model attributes plus one filterable SKU variant axis.
+    attributes: list[CategoryAttribute] = Field(default_factory=list, max_length=17)
 
 
 class CatalogTaxonomy(CommerceModel):

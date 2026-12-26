@@ -397,8 +397,11 @@ def test_dynamic_mint_endpoint_roundtrip(client) -> None:
     item = search.json()["items"][0]
     assert item["catalog_origin"] == "generated_category"
     assert "policy_evidence" not in item
-    product = client.get(f"/commerce/products/{item['sku_id']}", headers=AUTH_HEADERS,
-                         params={"owner_user_id": OWNER})
+    product = client.get(
+        f"/commerce/products/{item['sku_id']}",
+        headers=AUTH_HEADERS,
+        params={"owner_user_id": OWNER},
+    )
     assert product.status_code == 200
     assert product.json()["catalog_origin"] == "generated_category"
 
@@ -422,13 +425,20 @@ def test_dynamic_mint_endpoint_roundtrip(client) -> None:
 
 
 def test_catalog_wire_includes_only_actual_optional_policy_facts() -> None:
+    from app.commerce_provider.catalog import MODELS_PER_PAIR, VARIANTS_PER_MODEL
     from app.models.schemas.commerce import ItemPolicyEvidence
 
-    item = VirtualCatalog().materialize(4)
+    # An unreported merchant keeps the compact wire shape.
+    item = VirtualCatalog().materialize(5 * MODELS_PER_PAIR * VARIANTS_PER_MODEL)
     assert "catalog_origin" not in item.model_dump()
     assert "policy_evidence" not in item.model_dump()
-    evidence = ItemPolicyEvidence(requirement="保修一年", status="met", source_type="faq",
-                                  source_id="policy-1", version_id="v1")
+    evidence = ItemPolicyEvidence(
+        requirement="保修一年",
+        status="met",
+        source_type="faq",
+        source_id="policy-1",
+        version_id="v1",
+    )
     with_evidence = item.model_copy(update={"policy_evidence": [evidence]})
     assert with_evidence.model_dump()["policy_evidence"][0]["version_id"] == "v1"
 

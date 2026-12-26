@@ -41,7 +41,7 @@ test('engineering limits and verification sit in a closed disclosure after the p
 });
 
 test('every engineering link points at the repository, never the portfolio', () => {
-  const repoLinks = html.match(/https:\/\/github\.com\/Bensonluo\/rag_chatbot/g) ?? [];
+  const repoLinks = html.match(/https:\/\/github\.com\/Bensonluo\/agent_stores/g) ?? [];
   expect(repoLinks.length).toBeGreaterThanOrEqual(3); // bilingual nav/footer and metadata
   expect(html).not.toContain('/projects/rag-chatbot');
   expect(html).not.toContain('BENLUO.ART · AGENT STORE');
@@ -49,7 +49,7 @@ test('every engineering link points at the repository, never the portfolio', () 
 
 test('footer states the demo boundary and the repo as home', () => {
   expect(html).toContain('演示项目：模拟商品目录与模拟支付，不产生真实交易');
-  expect(html).toContain('github.com/Bensonluo/rag_chatbot');
+  expect(html).toContain('github.com/Bensonluo/agent_stores');
 });
 
 test('the live chat panel is embedded with its dark scope', () => {
@@ -97,7 +97,7 @@ test('structured data describes the application for search and AI agents', () =>
   expect(html).toContain('application/ld+json');
   expect(html).toContain('"@type":"SoftwareApplication"');
   expect(html).toMatch(/"softwareVersion":"0\.\d+\.\d+"/);
-  expect(html).toContain('https://github.com/Bensonluo/rag_chatbot');
+  expect(html).toContain('https://github.com/Bensonluo/agent_stores');
 });
 
 /** Structural parity: every locale must carry the same copy tree shape, so a

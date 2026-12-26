@@ -116,9 +116,12 @@ class PurchaseService:
     async def is_active_purchase(self, owner: int, purchase_id: str) -> bool:
         """Check the exact purchase slot without refreshing any other purchase."""
         async with self.sessions() as db:
-            slot = await db.scalar(select(PurchaseSession.active_slot).where(
-                PurchaseSession.id == purchase_id, PurchaseSession.owner_user_id == owner,
-            ))
+            slot = await db.scalar(
+                select(PurchaseSession.active_slot).where(
+                    PurchaseSession.id == purchase_id,
+                    PurchaseSession.owner_user_id == owner,
+                )
+            )
         return slot == f"{owner}:demo-store"
 
     async def start(self, owner_user_id: int) -> CommerceView:
@@ -157,12 +160,15 @@ class PurchaseService:
                 raise ConflictError("购买流程暂不可用") from exc
         return await self.status(owner_user_id, identifier)
 
-    async def start_after_unpaid(self, owner_user_id: int, purchase_id: str, expected_version: int) -> CommerceView:
+    async def start_after_unpaid(
+        self, owner_user_id: int, purchase_id: str, expected_version: int
+    ) -> CommerceView:
         """Start a separate shopping cart without changing an existing unpaid order."""
         identifier = str(uuid4())
         async with self.sessions() as db:
             changed = await db.execute(
-                update(PurchaseSession).where(
+                update(PurchaseSession)
+                .where(
                     PurchaseSession.id == purchase_id,
                     PurchaseSession.owner_user_id == owner_user_id,
                     PurchaseSession.version == expected_version,
@@ -170,16 +176,26 @@ class PurchaseService:
                     PurchaseSession.order_id.is_not(None),
                     PurchaseSession.active_slot == f"{owner_user_id}:demo-store",
                     PurchaseSession.active_operation_id.is_(None),
-                ).values(active_slot=None).returning(PurchaseSession.id)
+                )
+                .values(active_slot=None)
+                .returning(PurchaseSession.id)
             )
             if changed.scalar_one_or_none() is None:
                 raise ConflictError("订单状态已变化，请先查询后再开始新购物。")
-            db.add(PurchaseSession(
-                id=identifier, owner_user_id=owner_user_id,
-                active_slot=f"{owner_user_id}:demo-store", created_at=self.clock(),
-                mode="mock", merchant_id="demo-store", currency="CNY",
-                stage="shopping", version=0, generation=0,
-            ))
+            db.add(
+                PurchaseSession(
+                    id=identifier,
+                    owner_user_id=owner_user_id,
+                    active_slot=f"{owner_user_id}:demo-store",
+                    created_at=self.clock(),
+                    mode="mock",
+                    merchant_id="demo-store",
+                    currency="CNY",
+                    stage="shopping",
+                    version=0,
+                    generation=0,
+                )
+            )
             try:
                 await db.commit()
             except IntegrityError as exc:
@@ -889,7 +905,12 @@ class PurchaseService:
         await self._dispatch(owner, operation)
 
     async def mock_pay(
-        self, owner_user_id: int, purchase_id: str, expected_version: int, *, allow_inactive: bool = False
+        self,
+        owner_user_id: int,
+        purchase_id: str,
+        expected_version: int,
+        *,
+        allow_inactive: bool = False,
     ) -> CommerceView:
         row = await self._refresh(owner_user_id, purchase_id)
         if row.stage == "expired":
@@ -905,8 +926,11 @@ class PurchaseService:
         if existing is not None:
             return await self.status(owner_user_id, row.id)
         self._version(row, expected_version)
-        if (row.active_operation_id is not None or row.stage != "awaiting_payment"
-                or (not allow_inactive and row.active_slot != f"{owner_user_id}:demo-store")):
+        if (
+            row.active_operation_id is not None
+            or row.stage != "awaiting_payment"
+            or (not allow_inactive and row.active_slot != f"{owner_user_id}:demo-store")
+        ):
             raise ConflictError("当前模拟付款不可执行，请核实状态")
         if await self._approval_card(row) is None:
             raise ConflictError("付款确认信息已过期或不可用，请核实原订单状态")
@@ -1109,7 +1133,9 @@ class PurchaseService:
                 reservation_expires_at = order.reservation_expires_at
             except PydanticValidationError:
                 return None
-        if reservation_expires_at is not None and as_utc(reservation_expires_at) <= as_utc(self.clock()):
+        if reservation_expires_at is not None and as_utc(reservation_expires_at) <= as_utc(
+            self.clock()
+        ):
             # If provider status is unreachable, the saved deadline still
             # closes the payment window. Do not claim the order is expired
             # until a provider receipt confirms it.
@@ -1195,7 +1221,9 @@ class PurchaseService:
         blocks.append(
             StatusBlock(
                 stage=cast(CommerceStage, row.stage),
-                message=messages[row.stage] if row.stage in {"quoted", "awaiting_payment"} and approval is None else row.error or messages.get(row.stage, "模拟购买状态待核实"),
+                message=messages[row.stage]
+                if row.stage in {"quoted", "awaiting_payment"} and approval is None
+                else row.error or messages.get(row.stage, "模拟购买状态待核实"),
                 operation_id=row.active_operation_id,
             )
         )

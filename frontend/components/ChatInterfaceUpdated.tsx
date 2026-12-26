@@ -1,6 +1,7 @@
 "use client";
 
-import { productVariant } from "@/lib/product-variant";
+import { PurchaseStatusCard } from "./PurchaseStatusCard";
+import { useChatDraft } from "@/lib/use-chat-draft";
 
 import { Fragment, useState, useEffect, useLayoutEffect, useCallback, useRef } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -123,6 +124,7 @@ interface Message {
   guardrailViolations?: string[];
   citations?: SourceCitation[];
   shopping?: ShoppingView | null;
+  recent_orders?: ChatCompletion["recent_orders"];
 }
 
 const WELCOME_EN =
@@ -329,7 +331,7 @@ export function ChatInterfaceUpdated({
       isWelcome: true,
     },
   ]);
-  const [input, setInput] = useState("");
+  const { input, setInput, chooseExample, draftPreserved } = useChatDraft();
   const inputRef = useRef<HTMLInputElement>(null);
   const handledEntry = useRef<number | undefined>(undefined);
   useEffect(() => {
@@ -337,10 +339,10 @@ export function ChatInterfaceUpdated({
     handledEntry.current = entryRequest.id;
     if (entryRequest.kind === "support") {
       const example = EXAMPLES[2];
-      setInput(previous => previous.trim() ? previous : (isEn ? example.en : example.zh));
+      chooseExample(isEn ? example.en : example.zh);
     }
     inputRef.current?.focus({ preventScroll: true });
-  }, [entryRequest, isEn]);
+  }, [entryRequest, isEn, chooseExample]);
   const [isLoading, setIsLoading] = useState(false);
   const [waitingLonger, setWaitingLonger] = useState(false);
   useEffect(() => {
@@ -363,7 +365,7 @@ export function ChatInterfaceUpdated({
   const guestRef = useRef<GuestIdentity | null>(null);
   const [guestLoading, setGuestLoading] = useState(true);
   const [guestError, setGuestError] = useState<
-    "expired" | "unavailable" | null
+    "expired" | "unavailable" | "history" | null
   >(null);
   const guestRequest = useRef<AbortController | null>(null);
   const historyRequests = useRef(new Set<AbortController>());
@@ -379,7 +381,7 @@ export function ChatInterfaceUpdated({
   }, [shopping]);
   const [checkedPurchase, setCheckedPurchase] = useState<PurchaseStatus | null>(null);
   const [purchaseCheckError, setPurchaseCheckError] = useState(false);
-  const [purchaseCheckTarget, setPurchaseCheckTarget] = useState<string | null>(null);
+  const [purchaseCheckTarget, setPurchaseCheckTarget] = useState<{ purchaseId: string; orderId?: string } | null>(null);
   const purchaseCheck = useRef<AbortController | null>(null);
   const purchaseVersions = useRef(new Map<string, number>());
 
@@ -509,14 +511,14 @@ export function ChatInterfaceUpdated({
         isWelcome: true,
       },
     ]);
-  const startGuest = useCallback(async () => {
+  const startGuest = useCallback(async (existing?: GuestIdentity) => {
     if (guestRequest.current) return;
     const controller = new AbortController();
     guestRequest.current = controller;
     setGuestLoading(true);
     setGuestError(null);
     try {
-      const identity = await GuestApi.bootstrap(controller.signal);
+      const identity = existing ?? await GuestApi.bootstrap(controller.signal);
       if (!mounted.current || controller.signal.aborted) return;
       guestRef.current = identity;
       setGuest(identity);
@@ -581,10 +583,15 @@ export function ChatInterfaceUpdated({
       const snapshot = snapshotMessage?.shopping ?? active?.shopping;
       if (snapshot) setShopping({ view: snapshot, stale: true, messageId: snapshotMessage?.message_id ?? null });
     } catch (error) {
-      if (mounted.current && !controller.signal.aborted)
-        setGuestError(
-          failureReason(error) === "authentication" ? "expired" : "unavailable",
-        );
+      if (!mounted.current || controller.signal.aborted || conversationStarted.current) return;
+      if (failureReason(error) === "authentication") {
+        guestRef.current = null;
+        setGuest(null);
+        setGuestError("expired");
+      } else {
+        // History can fail independently after the visitor identity is valid.
+        setGuestError(guestRef.current ? "history" : "unavailable");
+      }
     } finally {
       historyRequests.current.delete(controller);
       if (guestRequest.current === controller) {
@@ -634,7 +641,7 @@ export function ChatInterfaceUpdated({
     return () => {
       window.removeEventListener(GUEST_EXPIRED, onExpired);
     };
-  }, [startGuest]);
+  }, [startGuest, setInput]);
 
   const restartGuest = () => {
     if (activeRequest.current || guestRequest.current) return;
@@ -661,7 +668,7 @@ export function ChatInterfaceUpdated({
     void startGuest();
   };
 
-  const checkPurchaseStatus = useCallback(async (purchaseId: string) => {
+  const checkPurchaseStatus = useCallback(async (purchaseId: string, orderId?: string) => {
     const identity = guestRef.current;
     if (!identity || activeRequest.current) return;
     purchaseCheck.current?.abort();
@@ -670,7 +677,7 @@ export function ChatInterfaceUpdated({
     const scope = guestScope(identity);
     setPurchaseCheckError(false);
     setCheckedPurchase(null);
-    setPurchaseCheckTarget(purchaseId);
+    setPurchaseCheckTarget({ purchaseId, orderId });
     // Confirmations stay frozen until the requested purchase is verified.
     setApprovals(previous => previous.map(entry =>
       entry.data.purchase_id === purchaseId && entry.status === "active"
@@ -682,7 +689,8 @@ export function ChatInterfaceUpdated({
       if (!mounted.current || controller.signal.aborted || purchaseCheck.current !== controller ||
           guestRef.current?.session.session_key !== scope.session_key) return;
       const knownVersion = purchaseVersions.current.get(purchaseId);
-      if (knownVersion !== undefined && result.version < knownVersion) {
+      if ((orderId && result.payment?.order_id !== orderId) ||
+          (knownVersion !== undefined && result.version < knownVersion)) {
         setPurchaseCheckError(true);
         return;
       }
@@ -711,8 +719,11 @@ export function ChatInterfaceUpdated({
     const el = messagesScrollRef.current;
     const result = el?.querySelector<HTMLElement>('[data-purchase-status-result]');
     if (!el || !result) return;
+    result.focus({ preventScroll: true });
     el.scrollTop += result.getBoundingClientRect().top - el.getBoundingClientRect().top - 8;
     programmaticScrollRef.current = el.scrollTop;
+    const bounds = result.getBoundingClientRect();
+    if (bounds.top < 0 || bounds.bottom > window.innerHeight) result.scrollIntoView?.({ block: "nearest" });
   }, [checkedPurchase, purchaseCheckError, purchaseCheckTarget]);
 
   // Check API status on component mount
@@ -769,6 +780,7 @@ export function ChatInterfaceUpdated({
       };
 
       conversationStarted.current = true;
+      setGuestError(null);
       stickToBottomRef.current = true;
       setShowLatest(false);
       setMessages((previous) => [
@@ -914,7 +926,7 @@ export function ChatInterfaceUpdated({
           // persisted. Text without it stays readable but never reads as received.
           updateReply(
             completion
-              ? { status: "completed", messageId: completion.message_id }
+              ? { status: "completed", messageId: completion.message_id, recent_orders: completion.recent_orders }
               : { status: "unknown", unconfirmed: true },
           );
         } else {
@@ -1129,7 +1141,7 @@ export function ChatInterfaceUpdated({
       }
       void processMessage(text, true);
     },
-    [processMessage],
+    [processMessage, setInput],
   );
 
   const handleVoiceError = useCallback((message: string) => {
@@ -1190,7 +1202,7 @@ export function ChatInterfaceUpdated({
   }
   const renderApprovals = (entries: ApprovalEntry[]) => entries.length > 0 && (
     <div data-approval-section className="flex justify-start">
-      <div className="space-y-2">
+      <div className="w-full min-w-0 space-y-2">
         {entries.map(entry => (
           <ApprovalCard key={entry.key} approval={entry.data} status={entry.status}
             busy={isLoading} now={approvalNow} isEn={isEn}
@@ -1204,13 +1216,13 @@ export function ChatInterfaceUpdated({
   return (
     <div
       className={
-        showExecutionChain ? "grid gap-4 lg:grid-cols-[1.15fr_1fr]" : undefined
+        showExecutionChain ? "grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)]" : undefined
       }
     >
       <Card
         className={
           showExecutionChain
-            ? "flex h-[699px] flex-col lg:h-[calc(100dvh-12rem)] lg:min-h-[699px]"
+            ? "flex h-[699px] min-w-0 flex-col lg:h-[calc(100dvh-12rem)] lg:min-h-[699px]"
             : embeddedInStore ? "rounded-none border-0 bg-transparent shadow-none" : undefined
         }
       >
@@ -1244,7 +1256,16 @@ export function ChatInterfaceUpdated({
                 : "正在打开您的访客会话…"}
             </p>
           )}
-          {guestError && (
+          {guestError === "history" && guest && (
+            <div role="alert" className="mb-3 text-sm">
+              {isEn ? "Past messages could not be loaded. You can still send a new message." : "历史消息暂时加载失败，仍可发送新消息。"}{" "}
+              <button type="button" disabled={isLoading || guestLoading} className="underline"
+                onClick={() => void startGuest(guest)}>
+                {isEn ? "Retry history" : "重新加载历史"}
+              </button>
+            </div>
+          )}
+          {guestError && guestError !== "history" && (
             <p role="alert" className="mb-3 text-sm text-red-600">
               {guestError === "expired"
                 ? isEn
@@ -1262,13 +1283,7 @@ export function ChatInterfaceUpdated({
               disabled={isLoading}
               onClick={restartGuest}
             >
-              {guest
-                ? isEn
-                  ? "Reopen visitor conversation"
-                  : "重新打开访客会话"
-                : isEn
-                  ? "Start a new visitor session"
-                  : "重新开始访客会话"}
+              {isEn ? "Start a new visitor session" : "重新开始访客会话"}
             </Button>
           )}
 
@@ -1283,7 +1298,7 @@ export function ChatInterfaceUpdated({
             <div
               ref={messagesScrollRef}
               onScroll={handleMessagesScroll}
-              className="flex-1 overflow-y-auto p-4 space-y-4"
+              className="min-w-0 flex-1 overflow-y-auto p-3 sm:p-4 space-y-4"
             >
               {messages.map((message, messageIndex) => (
                 <Fragment key={message.id}>
@@ -1297,7 +1312,7 @@ export function ChatInterfaceUpdated({
                   initial={{ opacity: 0, y: 10 }}
                   animate={{ opacity: 1, y: 0 }}
                   transition={{ duration: 0.2 }}
-                  className={`flex gap-3 ${message.role === "user" ? "justify-end" : "justify-start"}`}
+                  className={`flex min-w-0 gap-2 sm:gap-3 ${message.role === "user" ? "justify-end" : "justify-start"}`}
                 >
                   {message.role === "assistant" && (
                     <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary">
@@ -1305,13 +1320,13 @@ export function ChatInterfaceUpdated({
                     </div>
                   )}
                   <div
-                    className={`${message.isWelcome ? "min-w-0 flex-1" : "max-w-[80%]"} rounded-lg px-3 py-2 sm:px-4 ${
+                    className={`min-w-0 [overflow-wrap:anywhere] ${message.isWelcome ? "flex-1" : "max-w-[90%] sm:max-w-[80%]"} rounded-lg px-3 py-2 sm:px-4 ${
                       message.role === "user"
                         ? "bg-primary text-primary-foreground"
                         : "bg-muted"
                     }`}
                   >
-                    <div className="flex items-start gap-2">
+                    <div className="flex min-w-0 items-start gap-2">
                       {message.isVoice && message.role === "user" && (
                         <Mic className="mt-0.5 h-3 w-3 shrink-0 opacity-70" />
                       )}
@@ -1321,7 +1336,7 @@ export function ChatInterfaceUpdated({
                           <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
                             {EXAMPLES.map((example, index) => (
                               <button key={example.zh} type="button" className={`min-w-0 rounded-md border bg-background px-3 py-2 text-left text-xs leading-relaxed transition-colors hover:border-primary hover:bg-card focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${index === 2 ? "sm:col-span-2" : ""}`}
-                                onClick={() => { setInput(previous => previous.trim() ? previous : (isEn ? example.en : example.zh)); inputRef.current?.focus(); }}>
+                                onClick={() => { chooseExample(isEn ? example.en : example.zh); inputRef.current?.focus(); }}>
                                 {isEn ? example.en : example.zh}
                               </button>
                             ))}
@@ -1546,7 +1561,13 @@ export function ChatInterfaceUpdated({
                     citations={message.citations}
                     isEn={isEn}
                     busy={isLoading}
-                    onCheckout={() => { void processMessage(isEn ? "Checkout" : "结算"); }}
+                    onCheckout={() => {
+                      if (!shopping || shopping.stale || shopping.messageId !== message.messageId ||
+                          !shopping.view.purchase_id || shopping.view.version === null) return;
+                      void processMessage(isEn ? "Checkout" : "结算", false, undefined, undefined, undefined, {
+                        action: "refresh_quote", purchase_id: shopping.view.purchase_id, purchase_version: shopping.view.version,
+                      });
+                    }}
                     onRefresh={(reason, sku) => { void processMessage(reason === 'catalog' && sku
                       ? (isEn ? `Please look up item ${sku} again, check its current specifications and price, and keep my current shopping requirements.` : `请重新查询商品 ${sku}，核对最新规格和价格，并保留当前选购需求。`)
                       : reason === 'availability'
@@ -1604,7 +1625,21 @@ export function ChatInterfaceUpdated({
                     }}
                   />
                 )}
+                {message.recent_orders && (
+                  <div data-recent-orders role="group" aria-label={isEn ? "Recent orders" : "最近订单"}
+                    className="flex w-full min-w-0 flex-wrap gap-2">
+                    {message.recent_orders.map(({ purchase_id, order_id }) => (
+                      <button key={purchase_id} type="button" disabled={isLoading}
+                        className="min-w-0 max-w-full rounded-md border px-3 py-2 text-left text-sm hover:border-primary disabled:opacity-50"
+                        onClick={() => void checkPurchaseStatus(purchase_id, order_id)}>
+                        {isEn ? "View this order" : "查看这笔订单"}
+                        <span className="block font-mono text-xs text-muted-foreground [overflow-wrap:anywhere]">{order_id}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
                 {message.shopping?.purchase_id && purchaseReceipts.get(message.shopping.purchase_id) === message.id &&
+                  !message.recent_orders?.some(order => order.purchase_id === message.shopping?.purchase_id) &&
                   checkedPurchase?.purchase_id !== message.shopping.purchase_id &&
                   (["paid", "refunded", "awaiting_payment", "expired", "failed"].includes(message.shopping.stage) ||
                     (shopping?.stale && shopping.messageId === message.messageId &&
@@ -1636,38 +1671,14 @@ export function ChatInterfaceUpdated({
                     {isEn ? "Check purchase status" : "查询购买状态"}
                   </button>
                 </div>}
-              {checkedPurchase && <section data-checked-purchase data-purchase-status-result className="w-full rounded-lg border p-3 text-sm">
-                <h3 className="font-medium">{isEn ? "Current purchase status" : "当前购买状态"}</h3>
-                <p>{checkedPurchase.blocked_approval_reason === "policy_unverified"
-                  ? (isEn ? "A required policy condition has not been verified. Verify or change it before continuing." : "必要政策条件仍未核实。请核实或调整要求后再继续。")
-                  : checkedPurchase.blocked_approval_reason === "inactive_purchase"
-                    ? (isEn ? "This purchase is no longer the active purchase. Its saved details are available for review." : "这笔购买已不是当前购买，仍可查看保留的详情。")
-                    : checkedPurchase.status_message || checkedPurchase.stage}</p>
-                {(checkedPurchase.quote?.lines ?? checkedPurchase.cart?.lines ?? []).map(line =>
-                  <p key={line.sku_id}>{line.name} · {productVariant(line.attributes, line.sku_id)} × {line.quantity} · ¥{(line.subtotal_minor / 100).toFixed(2)}</p>)}
-                {checkedPurchase.quote && <p>{isEn ? "Shipping: " : "配送费："}¥{(checkedPurchase.quote.shipping_minor / 100).toFixed(2)} · {isEn ? "Total: " : "总计："}¥{(checkedPurchase.quote.total_minor / 100).toFixed(2)}</p>}
-                {checkedPurchase.payment && <p>{isEn ? "Order" : "订单"} {checkedPurchase.payment.order_id} · ¥{(checkedPurchase.payment.total_minor / 100).toFixed(2)}</p>}
-                {!checkedPurchase.payment && checkedPurchase.cart && !checkedPurchase.quote && <p>{isEn ? "Cart subtotal: " : "购物车小计："}¥{(checkedPurchase.cart.subtotal_minor / 100).toFixed(2)}</p>}
-                <div className="mt-2 flex flex-wrap gap-2">
-                  {["cart", "shopping"].includes(checkedPurchase.stage) && <p className="text-xs text-muted-foreground">{isEn ? "Ask the assistant to recheck the current cart before continuing." : "继续之前，请让助手重新核对当前购物车。"}</p>}
-                  {checkedPurchase.stage === "quoted" && !checkedPurchase.approval && !checkedPurchase.blocked_approval_reason && <button type="button" className="rounded-md border px-2 py-1" disabled={isLoading} onClick={() => {
-                    void processMessage(isEn ? "Refresh the quote for this purchase." : "为这笔购买重新报价。", false, undefined, undefined, undefined,
-                      { action: "refresh_quote", purchase_id: checkedPurchase.purchase_id, purchase_version: checkedPurchase.version });
-                  }}>{isEn ? "Refresh this quote" : "为这笔重新报价"}</button>}
-                  <button type="button" className="rounded-md border px-2 py-1" disabled={isLoading} onClick={() => {
-                    void processMessage(isEn ? "View return policy for this order." : "查看这笔订单的退货政策。", false, undefined, undefined, undefined,
-                      { action: "view_return_policy", purchase_id: checkedPurchase.purchase_id });
-                  }}>{isEn ? "View return policy" : "查看退货政策"}</button>
-                  {checkedPurchase.stage === "paid" && <button type="button" className="rounded-md border px-2 py-1" disabled={isLoading} onClick={() => {
-                    void processMessage(isEn ? "Request a full-order refund." : "申请整单退款。", false, undefined, undefined, undefined,
-                      { action: "request_full_refund", purchase_id: checkedPurchase.purchase_id });
-                  }}>{isEn ? "Request full-order refund" : "申请整单退款"}</button>}
-                </div>
-              </section>}
+              {checkedPurchase && (
+                <PurchaseStatusCard purchase={checkedPurchase} isEn={isEn} busy={isLoading}
+                  onAction={(message, action) => { void processMessage(message, false, undefined, undefined, undefined, action); }} />
+              )}
               {purchaseCheckTarget && !checkedPurchase && !purchaseCheckError && <p role="status" className="text-sm">{isEn ? "Checking this purchase…" : "正在查询这笔购买…"}</p>}
-              {purchaseCheckTarget && purchaseCheckError && <div data-purchase-status-result className="rounded-lg border p-3 text-sm">
+              {purchaseCheckTarget && purchaseCheckError && <div data-purchase-status-result tabIndex={-1} className="rounded-lg border p-3 text-sm">
                 <p role="alert">{isEn ? "Unable to check this purchase. Please try again." : "暂时无法核对这笔购买，请稍后重试。"}</p>
-                <button type="button" className="mt-2 rounded-md border px-2 py-1" disabled={isLoading} onClick={() => void checkPurchaseStatus(purchaseCheckTarget)}>
+                <button type="button" className="mt-2 rounded-md border px-2 py-1" disabled={isLoading} onClick={() => void checkPurchaseStatus(purchaseCheckTarget.purchaseId, purchaseCheckTarget.orderId)}>
                   {isEn ? "Retry this lookup" : "重新查询这笔购买"}
                 </button>
               </div>}
@@ -1741,7 +1752,7 @@ export function ChatInterfaceUpdated({
             {/* Input */}
             <div id="chat-input" className={`border-t ${embeddedInStore ? "p-3" : "p-4"}`} style={{ scrollMarginTop: 80 }}>
               <button type="button" disabled={isLoading || guestLoading || !guest} onClick={() => void processMessage(isEn ? "Show my recent orders and their statuses." : "查看我的最近订单和各自状态。 ")} className="mb-2 rounded-md border px-2 py-1 text-xs disabled:opacity-50">{isEn ? "Recent orders" : "查看最近订单"}</button>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 {/* Voice Button */}
                 <VoiceButton
                   mode={voiceMode}
@@ -1767,7 +1778,7 @@ export function ChatInterfaceUpdated({
                       ? placeholder.online
                       : placeholder.offline
                   }
-                  className="min-w-0 flex-1 rounded-md border bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                  className="min-w-[4rem] flex-1 rounded-md border bg-background px-3 py-2 text-base sm:text-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
                 />
 
                 {/* Send Button */}
@@ -1793,6 +1804,11 @@ export function ChatInterfaceUpdated({
                 )}
               </div>
 
+              {draftPreserved && (
+                <p role="status" className="mt-2 text-xs text-muted-foreground">
+                  {isEn ? "Your draft is safe. Clear it to use an example." : "已保留你的草稿。清空输入框后可以使用示例。"}
+                </p>
+              )}
               {voiceDraftNotice && (
                 <p role="status" className="mt-2 text-xs text-muted-foreground">
                   {isLoading

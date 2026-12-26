@@ -27,6 +27,8 @@ MEASURED_CORE = {
     "app/services/dialogue/graph.py",
     "app/services/dialogue/nodes.py",
     "app/services/dialogue/tools.py",
+    "app/services/commerce/conversation.py",
+    "app/commerce_provider/catalog.py",
 }
 
 # Same category: maintained, default-on service wiring. A factory the
@@ -55,9 +57,17 @@ def test_coverage_gate_covers_app_tree() -> None:
     omit = _coverage_omit()
     core_prefixes = (
         "app/services/dialogue/",
+        "app/services/commerce/",
+        "app/commerce_provider/",
         "app/services/slot_filling/",
     )
     offenders = [
         pattern for pattern in omit for prefix in core_prefixes if pattern.startswith(prefix)
     ]
     assert not offenders, f"maintained core paths excluded from coverage: {offenders}"
+
+
+def test_visitor_coverage_includes_both_sides_of_purchase() -> None:
+    config = tomllib.loads(PYPROJECT.read_text())
+    opts = config["tool"]["pytest"]["ini_options"]["addopts"]
+    assert {"--cov=app.services.commerce", "--cov=app.commerce_provider"} <= set(opts)

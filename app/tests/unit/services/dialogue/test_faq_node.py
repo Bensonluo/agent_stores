@@ -94,7 +94,9 @@ class TestFaqLookupNode:
     )
     async def test_public_faq_topics_match_demo_capabilities(self, faq_id, expected, forbidden):
         entry = FAQEntry(faq_id=faq_id, question="test question", answer="generic answer")
-        factory = _make_factory(faq_service=SimpleNamespace(match=AsyncMock(return_value=entry)))
+        factory = _make_factory(
+            faq_service=Mock(spec=FAQService, match=AsyncMock(return_value=entry))
+        )
         result = await factory.faq_lookup_node(
             {"message": "test question"}, {"configurable": {"guest_support": True}}
         )

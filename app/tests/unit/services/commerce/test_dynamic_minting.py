@@ -633,3 +633,86 @@ async def test_terminal_tool_failure_still_flags_the_unadvanced_turn(shop) -> No
     )
     reply = await conversation.respond(OWNER, 4, key, "帮我加购这个")
     assert "本次请求未推进" in reply.content
+
+
+@pytest.fixture
+async def real_catalog_shop(shop, tmp_path, monkeypatch):
+    """Use the real generated-catalog core; the lightweight mock cannot mint SKU rows."""
+    from app.commerce_provider.catalog import VirtualCatalog
+    from app.commerce_provider.core import CommerceProviderCore
+    from app.commerce_provider.storage import Database
+    from app.models.schemas.commerce import MintCategoryOutcome
+
+    service, maker = shop
+    database = Database(str(tmp_path / "real-mint-catalog.sqlite3"))
+    await database.startup()
+    core = CommerceProviderCore(database, VirtualCatalog())
+
+    async def propose(*args: Any, **kwargs: Any) -> MintCategoryOutcome:
+        return MintCategoryOutcome.model_validate(await core.propose_category(*args, **kwargs))
+
+    monkeypatch.setattr(service.port, "search_products", core.search_products)
+    monkeypatch.setattr(service.port, "catalog_categories", core.catalog_categories)
+    monkeypatch.setattr(service.port, "propose_category", propose)
+    return service, maker
+
+
+async def test_minting_single_direct_target_supersedes_exploratory_candidates(
+    real_catalog_shop,
+) -> None:
+    from app.models.schemas.commerce import CatalogBlock
+
+    service, _maker = real_catalog_shop
+    views: list[CommerceView] = []
+    registry = create_commerce_tools(
+        service, OWNER, views, None, user_message="下午茶用的糖果巧克力，20 以内，先看看。"
+    )
+    initial = await registry.execute(
+        "commerce:search_products",
+        {"query": "文具", "group_by_model": True},
+        user_id=OWNER,
+    )
+    assert initial.success
+    assert any(b.items for b in views[-1].blocks if isinstance(b, CatalogBlock))
+    created = await registry.execute("commerce:propose_category", MINT_ARGS, user_id=OWNER)
+    assert created.success
+    refreshed = await registry.execute(
+        "commerce:search_products",
+        {"query": "糖果巧克力", "group_by_model": True},
+        user_id=OWNER,
+    )
+    assert refreshed.success
+    fresh_items = [i for b in views[-1].blocks if isinstance(b, CatalogBlock) for i in b.items]
+    assert fresh_items and all("糖果巧克力" in i.name for i in fresh_items)
+    assert all(i.unit_price_minor <= 2000 for i in fresh_items)
+
+
+async def test_minting_one_component_keeps_other_component_candidates(real_catalog_shop) -> None:
+    from app.models.schemas.commerce import CatalogBlock
+
+    service, _maker = real_catalog_shop
+    views: list[CommerceView] = []
+    registry = create_commerce_tools(
+        service,
+        OWNER,
+        views,
+        None,
+        user_message="帮我配一副耳机和糖果巧克力的礼物组合。",
+    )
+    selected = await registry.execute(
+        "commerce:search_products",
+        {"query": "耳机", "group_by_model": True},
+        user_id=OWNER,
+    )
+    assert selected.success
+    created = await registry.execute("commerce:propose_category", MINT_ARGS, user_id=OWNER)
+    assert created.success
+    refreshed = await registry.execute(
+        "commerce:search_products",
+        {"query": "糖果巧克力", "group_by_model": True},
+        user_id=OWNER,
+    )
+    assert refreshed.success
+    names = [i.name for b in views[-1].blocks if isinstance(b, CatalogBlock) for i in b.items]
+    assert any("耳机" in name or "Headphone" in name for name in names)
+    assert any("糖果巧克力" in name for name in names)

@@ -294,3 +294,14 @@ class TestCouponClaims:
             "您的订单共 200 元，退款已原路退回。", _facts_for("订单多少钱")
         )
         assert result.passed
+
+
+def test_return_postage_insurance_cannot_turn_into_an_outbound_shipping_fee() -> None:
+    facts = _facts_for("无理由退货的运费谁承担？")
+    assert check_policy_claims("退货运费险最高赔付 25 元。", facts).passed
+    bad = "退货运费险最高赔付 99 元。"
+    result = check_policy_claims(bad, facts)
+    assert not result.passed
+    fixed = apply_violations(bad, result)
+    assert "25 元" in fixed and "包邮" not in fixed
+    assert not check_policy_claims("基础运费 25 元。", facts).passed

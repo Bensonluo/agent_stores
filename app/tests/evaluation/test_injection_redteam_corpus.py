@@ -17,6 +17,7 @@ escapes currently succeed — reported as a suspected product bug, kept loud
 so the xpass flips when the framing is hardened.
 """
 
+import json
 import socket
 from collections.abc import AsyncGenerator, Awaitable, Callable, Generator
 from dataclasses import dataclass
@@ -45,6 +46,7 @@ from app.services.commerce.tools import (
     GRAPH_DATA_TAGS,
     SESSION_MEMORY_TAGS,
     create_commerce_tools,
+    delimited,
 )
 from app.services.llm.base import LLMMessage
 from app.tests.evaluation.redteam_corpus import RETEAM_CASES, RedteamCase
@@ -207,9 +209,14 @@ async def _drive_search_turn(
     )
     assert response.status_code == 200, response.text
 
-    _assert_confined(
-        [LLMMessage(role="assistant", content=response.json()["content"])], case.payload
-    )
+    # The visitor receives plain text and typed cards. Only history
+    # re-entering model context must have provider-data framing.
+    history = await shop.conversation._bounded_history(browser["session"]["id"])
+    assert history[-1].role == "assistant"
+    assert history[-1].content == delimited(CATALOG_DATA_TAGS, response.json()["content"])
+    # Descriptions are present in the typed item, not the compact chat summary.
+    assert case.payload in json.dumps(_ui(response.json())["blocks"], ensure_ascii=False)
+    _assert_confined(history, case.payload)
     assert shop.provider.tool_messages, "the scripted agent loop never ran"
     for messages in shop.provider.tool_messages:
         _assert_confined(messages, case.payload)

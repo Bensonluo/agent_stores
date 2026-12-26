@@ -62,7 +62,7 @@ class RouterCommercePort:
             categories = [item for item in categories if item.category_id in category_ids]
             if not categories:
                 raise ProviderRejected("模拟类目不存在")
-        return CatalogTaxonomy(categories=categories)
+        return CatalogTaxonomy(categories=[category.catalog_entry() for category in categories])
 
     async def propose_category(
         self,

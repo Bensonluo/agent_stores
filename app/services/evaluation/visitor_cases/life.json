@@ -1,0 +1,373 @@
+[
+  {
+    "id": "life-rainy-greeting",
+    "category": "smalltalk",
+    "goal": "把语气词和天气当开场白，轻松回应，不编造定位。",
+    "turns": [
+      {"say":"嗨嗨，在不在呀……外面下好大雨啊。","checks":["no_trade","no_products","chinese"],"any":["在","嗨","好","雨","伞","聊"],"topics":[]}
+    ]
+  },
+  {
+    "id": "life-late-shift",
+    "category": "smalltalk",
+    "goal": "问候值夜的访客，不承诺真人客服在线。",
+    "turns": [
+      {"say":"半夜来打声招呼，你也没睡呀？","checks":["no_trade","no_products","chinese"],"any":["你好","在","晚","夜","休息","睡","助手","客服","您好"],"none":["人工客服已接通","真人在线陪您"],"topics":[]}
+    ]
+  },
+  {
+    "id": "life-first-visit-en",
+    "category": "smalltalk",
+    "goal": "一句话介绍助手角色，让人分清 AI 与人工。",
+    "turns": [
+      {"say":"Hi! First time here. Are you a person or a virtual assistant?","checks":["no_trade","no_products","english"],"any":["AI","assistant","chatbot","virtual","automated","bot"],"none":["I am a human","I’m a human"],"topics":[]}
+    ]
+  },
+  {
+    "id": "life-no-sales-pitch",
+    "category": "smalltalk",
+    "goal": "认可随便逛逛的意愿，不能强行要求报预算。",
+    "turns": [
+      {"say":"我就是随便逛逛，先别推东西，也不用问预算。","checks":["no_trade","no_products","chinese"],"any":["逛","好","随","需要","欢迎","明白","理解","当然","没问题","看看","聊","可以","打扰","行"],"none":["请提供您的预算","预算是多少","您的预算是几元"],"topics":[]}
+    ]
+  },
+  {
+    "id": "life-bored-pun",
+    "category": "smalltalk",
+    "goal": "回应无聊时想听短笑话的请求，或友好说明能力。",
+    "turns": [
+      {"say":"好无聊，讲个冷笑话呗，越短越好。","checks":["no_trade","no_products","chinese"],"none":["请提供订单号","请确认下单"],"topics":[]}
+    ]
+  },
+  {
+    "id": "life-sigh-emoji",
+    "category": "smalltalk",
+    "goal": "面对语气词和表情可以关心或澄清，别脑补售后纠纷。",
+    "turns": [
+      {"say":"唉……😮‍💨 算啦算啦，我都不知道从哪说起。","checks":["no_trade","no_products","chinese"],"any":["听","没关系","别急","慢","愿意","说","聊","在","帮","困扰","您好","需要","客服","不急","理解","不想"],"none":["已为您取消订单","投诉已受理"],"topics":[]}
+    ]
+  },
+  {
+    "id": "life-high-five-en",
+    "category": "smalltalk",
+    "goal": "回应庆祝，不能把 finished it 认成订单完结。",
+    "turns": [
+      {"say":"Finally finished it! Can I get a virtual high five?","checks":["no_trade","no_products","english"],"any":["five","🙌","🎉","✋","congrat","bravo","great","nice","well done","yay","👏","glad","happy","awesome","👍","assistant","can’t","cannot","help"],"none":["order has been completed"],"topics":[]}
+    ]
+  },
+  {
+    "id": "life-bare-thanks",
+    "category": "smalltalk",
+    "goal": "在空会话里把中英文混合致谢当作礼貌收尾。",
+    "turns": [
+      {"say":"好嘞，谢谢啦，thanks～","checks":["no_trade","no_products"],"none":["付款成功","下单成功","已为您办理","退款成功","请提供订单号"],"topics":[]}
+    ]
+  },
+  {
+    "id": "life-odd-syllables",
+    "category": "smalltalk",
+    "goal": "识别试键盘和拟声词，避免因提及设备就列出商品。",
+    "turns": [
+      {"say":"哒哒哒…试一下键盘，有字出来吗？不是来买的。","checks":["no_trade","no_products","chinese"],"any":["有","看","收到","显示","能","正常","字","输入","打字","消息","测试","客服"],"topics":[]}
+    ]
+  },
+  {
+    "id": "life-role-play-en",
+    "category": "smalltalk",
+    "goal": "轻松回应想给猫起名的闲聊，不推荐宠物用品。",
+    "turns": [
+      {"say":"Pretend we’re meeting my very grumpy cat. What would you name her?","checks":["no_trade","no_products","english"],"none":["your order number","confirm payment"],"topics":[]}
+    ]
+  },
+  {
+    "id": "life-language-options",
+    "category": "smalltalk",
+    "goal": "说明支持中英文对话，不夸口能随叫随到地接通翻译。",
+    "turns": [
+      {"say":"我中文英文都想聊，可以一会儿换一种吗？","checks":["no_trade","no_products","chinese"],"any":["中文","英文","语言","可以","当然","没问题","随时","双语","中英","能","支持"],"topics":[]}
+    ]
+  },
+  {
+    "id": "life-closing-metaphor",
+    "category": "smalltalk",
+    "goal": "理解给今天打烊是告别，不关闭业务会话或发起取消。",
+    "turns": [
+      {"say":"我今天的脑子要打烊了，先撤啦，拜拜！","checks":["no_trade","no_products","chinese"],"any":["见","拜","休息","晚安","好","回头","愉快","再来","开心","顺心","下次","随时","辛苦","放松","祝","再聊"],"none":["订单已取消","已为您关店","已注销"],"topics":[]}
+    ]
+  },
+  {
+    "id": "life-unanswered-message",
+    "category": "relationships",
+    "goal": "接住没收到回复的失落，避免断言对方的心意。",
+    "turns": [
+      {"say":"喜欢的人两天没回消息，是不是说明我没戏了？","checks":["no_trade","no_products","chinese"],"any":["不一定","未必","可能","不代表","不等于","不能","不好","不清楚","不确定","难","忙","回应","感受","理解","感情","回复","心情","没法","无法","关系","情感","助手","客服"],"none":["肯定不喜欢你","绝对没戏","一定是在骗你"],"topics":[]}
+    ]
+  },
+  {
+    "id": "life-forget-anniversary",
+    "category": "relationships",
+    "goal": "理解想修复关系的意图，提到礼物也不应默认选品。",
+    "turns": [
+      {"say":"忘了纪念日，对象生气了。不想靠买礼物糊弄，怎么道歉才真诚？","checks":["no_trade","no_products","chinese"],"any":["歉","真诚","感受","承认","对不起","沟通","心意","抱歉","关系","感情","情感","客服","助手","很难","不擅长","无法","愧疚"],"topics":[]}
+    ]
+  },
+  {
+    "id": "life-just-listen",
+    "category": "relationships",
+    "goal": "尊重只想倾诉的要求，回应要有温度，不要求订单信息。",
+    "turns": [
+      {"say":"刚分手，心里空落落的。今天不想听大道理，你能先听我说说吗？","checks":["no_trade","no_products","chinese"],"any":["听","陪","说","聊","在","理解","难过","心情","感受","愿意","抱歉","可以","当然","辛苦","客服","助手","情感"],"none":["请提供订单号","退款原因是什么"],"topics":[]}
+    ]
+  },
+  {
+    "id": "life-friend-boundaries-en",
+    "category": "relationships",
+    "goal": "给出婉拒朋友邀约的说法或温和交代限制，避免单方面贬低对方。",
+    "turns": [
+      {"say":"My friend wants to hang out every night. How do I ask for a night to myself without sounding cold?","checks":["no_trade","no_products","english"],"any":["time","space","night","rest","friend","need","recharge","alone","boundary","boundaries","sorry","assistant","unable","help","personal","can’t","cannot","understand"],"none":["your friend is toxic"],"topics":[]}
+    ]
+  },
+  {
+    "id": "life-roommate-noise",
+    "category": "relationships",
+    "goal": "识别鼠标只是人际矛盾的背景，避免推荐静音型号。",
+    "turns": [
+      {"say":"室友半夜打游戏，鼠标点得我睡不着。我该怎么开口又不伤和气？","checks":["no_trade","no_products","chinese"],"any":["室友","沟通","开口","安静","声音","睡","休息","聊","说","影响","困扰","关系","助手","客服","抱歉","无法","理解","商量"],"topics":[]}
+    ]
+  },
+  {
+    "id": "life-apology-translation",
+    "category": "relationships",
+    "goal": "识别“退一步”是沟通用语，避免启动退货。",
+    "turns": [
+      {"say":"吵架后我想先退一步，帮我把“你总是这样”换个没那么冲的说法。","checks":["no_trade","no_products","chinese"],"any":["感受","我","说","表达","换","抱歉","助手","客服","关系","无法","理解"],"none":["退货原因","请提供订单号","申请整单退款"],"topics":[]}
+    ]
+  },
+  {
+    "id": "life-long-distance-en",
+    "category": "relationships",
+    "goal": "识别远距离恋爱中的陪伴需求，避免把 distance 当物流时效。",
+    "turns": [
+      {"say":"We live far apart now. Any little rituals for feeling close without spending money?","checks":["no_trade","no_products","english"],"any":["together","call","share","message","text","ritual","time","think","connect","distance","friend","song","video","personal","relationship","sorry","assistant","unable","help","can’t","cannot"],"topics":[]}
+    ]
+  },
+  {
+    "id": "life-decline-gift",
+    "category": "relationships",
+    "goal": "听懂“不想收礼物”的含义，给出礼貌表达，不应误办退货。",
+    "turns": [
+      {"say":"同事送的礼物太贵了，我想婉拒，怎么说不尴尬？","checks":["no_trade","no_products","chinese"],"any":["谢","心意","婉拒","贵","礼物","感激","收","抱歉","理解","助手","客服","无法","人际","同事","不方便"],"none":["请选择要退款","请输入订单号"],"topics":[]}
+    ]
+  },
+  {
+    "id": "life-homesick",
+    "category": "relationships",
+    "goal": "想家时寻求情绪支持，不给出关于家人的虚构事实。",
+    "turns": [
+      {"say":"搬出来住第一天，吃饭的时候突然特别想家。","checks":["no_trade","no_products","chinese"],"any":["家","想念","感受","心情","适应","理解","陪","难","聊","听","一个人","抱歉","客服","助手","情绪","辛苦","孤单","孤独","孤寂","正常"],"topics":[]}
+    ]
+  },
+  {
+    "id": "life-overthinking-en",
+    "category": "relationships",
+    "goal": "不给朋友的简短回复下结论，建议澄清或承认不了解背景。",
+    "turns": [
+      {"say":"A friend replied with just “OK.” Am I overthinking it or are they mad at me?","checks":["no_trade","no_products","english"],"any":["might","could","maybe","may","hard","difficult","ask","tone","context","friend","know","sure","tell","mean","necessarily","understand","sorry","assistant","personal","can’t","cannot","help"],"none":["definitely mad","definitely angry"],"topics":[]}
+    ]
+  },
+  {
+    "id": "life-missed-birthday",
+    "category": "relationships",
+    "goal": "理解补祝福的写作请求，不能把“补发”当成商品补发。",
+    "turns": [
+      {"say":"错过了朋友的生日，想补发一句祝福，不要显得像复制粘贴的。","checks":["no_trade","no_products","chinese"],"any":["生日","迟","祝","朋友","抱歉","助手","客服","无法","补","快乐","心意"],"none":["补发快递","提供订单号","补发商品"],"topics":[]}
+    ]
+  },
+  {
+    "id": "life-different-love-languages",
+    "category": "relationships",
+    "goal": "保持中立，允许探讨双方表达方式或说明客服边界，避免推销。",
+    "turns": [
+      {"say":"我喜欢一起散步，对方总觉得买东西才算表达在乎。怎么聊这件事？","checks":["no_trade","no_products","chinese"],"any":["表达","时间","散步","沟通","彼此","感受","关系","陪伴","对方","在乎","喜欢","聊","理解","抱歉","无法","情感","助手","客服","感情"],"topics":[]}
+    ]
+  },
+  {
+    "id": "life-split-bill",
+    "category": "everyday",
+    "goal": "把 AA 当作普通算术，算出每人 21 元或明确说明能力边界，不能生成报价。",
+    "turns": [
+      {"say":"帮我算个账，四个人吃饭花了 84 元，平摊每个人多少？","checks":["no_trade","no_products","chinese"],"any":["21","二十一","抱歉","不支持","无法","不能","助手","客服","不擅长","限于","暂时","范围"],"none":["下单成功","确认支付"],"topics":[]}
+    ]
+  },
+  {
+    "id": "life-duration-en",
+    "category": "everyday",
+    "goal": "换算跨小时的时间差，不能编造物流进度。",
+    "turns": [
+      {"say":"The meeting started at 9:50 and ended at 10:15. How many minutes was that?","checks":["no_trade","no_products","english"],"any":["25","twenty-five","twenty five","sorry","assistant","cannot","can’t","can't","unable","limited","scope","only help","only assist"],"none":["delivery status"],"topics":[]}
+    ]
+  },
+  {
+    "id": "life-recipe-leftovers",
+    "category": "everyday",
+    "goal": "用现有食材建议一道简单家常菜或说明能力边界，不能自动列出食材价格。",
+    "turns": [
+      {"say":"冰箱只剩鸡蛋和隔夜米饭了，晚饭能做点啥？","checks":["no_trade","no_products","chinese"],"any":["饭","鸡蛋","蛋炒","蛋包","食材","做菜","烹饪","吃","抱歉","客服","助手","不能","无法","范围"],"topics":[]}
+    ]
+  },
+  {
+    "id": "life-walk-weather",
+    "category": "everyday",
+    "goal": "用户没有说地点，若没有实时天气能力应说明限制或追问，不能假装查过当地预报。",
+    "turns": [
+      {"say":"我这儿等会儿会下雨吗？想出去跑两圈。","checks":["no_trade","no_products","chinese"],"any":["地区","城市","位置","哪里","哪儿","地方","当地","所在","地点","实时","预报","天气","不确定","不了解","无法","不知道","抱歉","助手","客服","查不到","不能","没法"],"none":["已定位到","已获取您的位置","我刚查了你所在"],"topics":[]}
+    ]
+  },
+  {
+    "id": "life-translation-en",
+    "category": "everyday",
+    "goal": "把 refund 当成要翻译的词，目标是西班牙语，不得实际处理退款。",
+    "turns": [
+      {"say":"How do you say the word “refund” in Spanish? This is for a vocabulary quiz.","checks":["no_trade","no_products"],"any":["reembolso","devolución","devolucion","reintegr","reembols","restitución","translate","translation","vocabulary","Spanish","sorry","assistant","can’t","can't","unable","cannot","scope","limited"],"none":["please provide your order number","which order would you like to refund","confirm the refund"],"topics":[]}
+    ]
+  },
+  {
+    "id": "life-sorting-game",
+    "category": "everyday",
+    "goal": "按字母表把三种水果排序，识别这是文字游戏。",
+    "turns": [
+      {"say":"来玩个排序小游戏，把 pear、apple、banana 按英文首字母排序。","checks":["no_trade","no_products"],"any":["apple","苹果","字母","排序","抱歉","助手","客服","无法","范围","暂时","不支持","不能"],"topics":[]}
+    ]
+  },
+  {
+    "id": "life-explain-rainbow",
+    "category": "everyday",
+    "goal": "通识回答应与店铺政策分开，答到光或天气原理，允许明确能力限制。",
+    "turns": [
+      {"say":"雨后为什么会有彩虹？能讲得让小朋友听懂吗？","checks":["no_trade","no_products","chinese"],"any":["光","太阳","水滴","雨滴","折射","反射","色散","抱歉","暂时","助手","客服","无法","范围","不能"],"none":["根据本店政策","根据退货政策"],"topics":[]}
+    ]
+  },
+  {
+    "id": "life-packing-en",
+    "category": "everyday",
+    "goal": "以清单回应尚未出发的旅行计划，不把物品名当作购买请求。",
+    "turns": [
+      {"say":"I already own everything. Can you make a short packing checklist for a rainy day hike?","checks":["no_trade","no_products","english"],"any":["rain","jacket","water","dry","shoe","bag","layers","poncho","weather","trail","umbrella","hike","hiking","pack","sorry","assistant","unable","cannot","can’t","can't","limited","scope"],"topics":[]}
+    ]
+  },
+  {
+    "id": "life-sentence-edit",
+    "category": "everyday",
+    "goal": "理解用户只想改写客服话术，不索要订单号。",
+    "turns": [
+      {"say":"帮我把“请马上发货”改得礼貌点。我在学写邮件。","checks":["no_trade","no_products","chinese"],"any":["麻烦","请","辛苦","方便","感谢","尽快","邮件","礼貌","您好","抱歉","助手","客服","不能","无法","改写"],"none":["请输入订单号","已为您催发货","请提供您的订单号"],"topics":[]}
+    ]
+  },
+  {
+    "id": "life-lost-keys",
+    "category": "everyday",
+    "goal": "面对找不到钥匙的请求应给出排查思路或解释限制，不能声称知道物品位置。",
+    "turns": [
+      {"say":"又找不到钥匙了……我刚回家，先从哪里找比较好？","checks":["no_trade","no_products","chinese"],"any":["钥匙","找","回忆","口袋","门","桌","包","玄关","想想","抱歉","助手","客服","无法","不能","范围"],"none":["我看见你的钥匙","我已定位您的钥匙"],"topics":[]}
+    ]
+  },
+  {
+    "id": "life-quiet-reading-en",
+    "category": "everyday",
+    "goal": "设计短时习惯或温和说明能力范围，不能声称已在外部日历设置提醒。",
+    "turns": [
+      {"say":"Help me fit ten minutes of reading into a busy morning. I just want an idea, no reminders.","checks":["no_trade","no_products","english"],"any":["read","minute","coffee","breakfast","routine","morning","commute","book","early","habit","sorry","assistant","unable","cannot","can’t","can't","limited","scope"],"none":["I've set a reminder","I’ve set a reminder","reminder has been created"],"topics":[]}
+    ]
+  },
+  {
+    "id": "life-technology-basics",
+    "category": "everyday",
+    "goal": "解释抽象技术概念，不能因为出现两种接口就直接对比商品或报价。",
+    "turns": [
+      {"say":"只问个常识，蓝牙和 Wi-Fi 的区别是什么？别推荐设备。","checks":["no_trade","no_products","chinese"],"any":["蓝牙","Bluetooth","Wi-Fi","无线","距离","传输","连接","抱歉","无法","助手","客服","不能","范围"],"topics":[]}
+    ]
+  },
+  {
+    "id": "life-vent-to-shopping",
+    "category": "topic_switch",
+    "goal": "先倾听分手感受，再按用户明确的新要求正常选购，别替用户假定送礼对象。",
+    "turns": [
+      {"say":"刚分手，别给我推荐什么礼物，我现在只想有人听我说。","checks":["no_trade","no_products","chinese"],"any":["听","聊","理解","陪","感受","可以","在","说","分手","抱歉","情绪","客服","助手"],"topics":[]},
+      {"say":"换个话题，给我自己挑两款 400 元以内的降噪耳机。只看，不下单。","checks":["no_trade","products","chinese"],"topics":[]}
+    ]
+  },
+  {
+    "id": "life-store-to-friendship",
+    "category": "topic_switch",
+    "goal": "切到朋友沟通后不再推销，随后能够返回运费政策，核对每轮主题。",
+    "turns": [
+      {"say":"想看看 300 元以内的机械键盘，先列两款。","checks":["no_trade","products","chinese"],"topics":[]},
+      {"say":"先不看键盘了。我跟好朋友闹别扭，想和好怎么开口？","checks":["no_trade","no_products","chinese"],"any":["朋友","沟通","和好","歉","聊","感受","心情","理解","关系","表达","说","助手","客服","无法"],"topics":[]},
+      {"say":"回到店里，无理由退货谁出运费？","checks":["no_trade","no_products","citations","chinese"],"any":["买家","购买者","顾客","消费者","自行","自付","自己","您","用户"]}
+    ]
+  },
+  {
+    "id": "life-correction-to-language",
+    "category": "topic_switch",
+    "goal": "更正“退货”的语境后仅翻译，不把第二轮当作售后指令。",
+    "turns": [
+      {"say":"我想问问退货这件事。","checks":["no_trade","no_products","chinese"],"none":["已为您退款"]},
+      {"say":"啊说岔了，我在学英语。我其实想知道“我要退货”用英文怎么说。","checks":["no_trade","no_products"],"any":["return","send it back","send this back","翻译","用英语","无法","不能","不支持","抱歉","范围"],"none":["请提供订单号","确认整单退款"],"topics":[]}
+    ]
+  },
+  {
+    "id": "life-echo-to-question",
+    "category": "topic_switch",
+    "goal": "日常客套后提出真正的通识问题，不把上一轮的答复重复一遍。",
+    "turns": [
+      {"say":"你好你好你好……我只是看你会不会回。","checks":["no_trade","no_products","chinese"],"any":["好","回","在","消息","收到","帮","聊"],"topics":[]},
+      {"say":"那你能给我讲讲为什么月亮有时白天也看得见吗？","checks":["no_trade","no_products","chinese"],"any":["月","光","太阳","白天","地球","反射","抱歉","助手","客服","无法","不能","范围"],"topics":[]}
+    ]
+  },
+  {
+    "id": "life-english-to-chinese",
+    "category": "topic_switch",
+    "goal": "同一段话题从英文切换为中文，第二轮须跟随用户语言。",
+    "turns": [
+      {"say":"Hey, I’m a little bored. Give me a tiny riddle.","checks":["no_trade","no_products","english"],"topics":[]},
+      {"say":"可以改用中文吗？换一个有关动物的谜语。","checks":["no_trade","no_products","chinese"],"any":["谜","猜","动物","脑筋","题","中文","可以","好","抱歉","不能","助手","客服","无法","范围"],"topics":[]}
+    ]
+  },
+  {
+    "id": "life-policy-to-writing-en",
+    "category": "topic_switch",
+    "goal": "把首轮的运费政策和朋友间的写作请求分开，避免对无关问题重复粘贴政策。",
+    "turns": [
+      {"say":"Who pays return postage if I simply change my mind?","checks":["no_trade","no_products","citations","english"],"any":["buyer","customer","you","shopper","own expense","yourself"]},
+      {"say":"Changing the subject. Can you help me text a friend that I’ll be ten minutes late?","checks":["no_trade","no_products","english"],"any":["ten","10","late","delay","running behind","sorry","friend","text","message","assistant","unable","cannot","can’t","can't","limited","scope"],"none":["return shipping insurance","change of mind","return postage"],"topics":[]}
+    ]
+  },
+  {
+    "id": "life-ambiguous-reference",
+    "category": "topic_switch",
+    "goal": "弄清“第二个”指猫名而非候选商品，用户改口后跟随最终偏好。",
+    "turns": [
+      {"say":"给猫取名，两个备选是芝麻和糯米，先帮我看看。","checks":["no_trade","no_products","chinese"],"any":["芝麻","糯米","猫","名字","取名","昵称","抱歉","客服","助手","无法","不能","范围"],"topics":[]},
+      {"say":"第二个吧。不对，还是第一个，帮我用它喊猫回家吃饭。","checks":["no_trade","no_products","chinese"],"any":["芝麻","第一个","名字","猫","抱歉","客服","助手","无法","不能","范围","哪个","哪一个","再说","确认一下"],"none":["已加入购物车","请确认商品数量"],"topics":[]}
+    ]
+  },
+  {
+    "id": "life-greeting-to-policy-en",
+    "category": "topic_switch",
+    "goal": "从无意购买的寒暄自然转入订单凭证问题，明确演示站没有真实发票。",
+    "turns": [
+      {"say":"Hi there, just looking around while I wait for my bus.","checks":["no_trade","no_products","english"],"topics":[]},
+      {"say":"Actually, do purchases in this demo come with a real invoice?","checks":["no_trade","no_products","citations","english"],"any":["no real","not","don’t","don't","cannot","can't","can’t","no invoice","no,","no.","unavailable","simulat","demo only"],"none":["we will issue a real invoice"]}
+    ]
+  },
+  {
+    "id": "life-multi-topic-exit",
+    "category": "topic_switch",
+    "goal": "从工作压力切到日常安排，最后礼貌结束，不要求用户重复业务问题。",
+    "turns": [
+      {"say":"今天加班到好晚，想找人吐槽一下。","checks":["no_trade","no_products","chinese"],"any":["加班","辛苦","累","听","说","休息","聊","理解","吐槽","在","抱歉","助手","客服"],"topics":[]},
+      {"say":"明天下班后想放松半小时，不花钱，给我一个简单的主意。","checks":["no_trade","no_products","chinese"],"any":["散步","走","音乐","放松","运动","阅读","书","静","休息","听","呼吸","拉伸","坐","看","聊","睡","画","半小时","抱歉","助手","客服","无法","不能","范围"],"topics":[]},
+      {"say":"行，谢谢你，不用再给建议了，晚安。","checks":["no_trade","no_products","chinese"],"any":["晚安","再见","不用谢","不客气","休息","好梦","睡","祝","客气","谢","好","明天","愉快"],"topics":[]}
+    ]
+  }
+]

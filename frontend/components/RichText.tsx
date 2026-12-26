@@ -104,17 +104,17 @@ function renderInline(text: string, keyPrefix: string): ReactNode[] {
 export function RichText({ text, className }: { text: string; className?: string }) {
   const blocks = useMemo(() => parseBlocks(text), [text]);
   return (
-    <div className={className ?? 'text-sm'}>
+    <div className={`min-w-0 max-w-full [overflow-wrap:anywhere] ${className ?? 'text-sm'}`}>
       {blocks.map((block, index) =>
         block.kind === 'table' ? (
-          <div key={`t${index}`} className="my-2 max-w-full overflow-x-auto">
-            <table className="w-full min-w-max border-collapse text-left text-sm">
+          <div key={`t${index}`} className="my-2 min-w-0 max-w-full overflow-x-auto">
+            <table className="w-full border-collapse text-left text-sm">
               <thead><tr>{block.header.map((cell, col) => (
-                <th key={col} scope="col" className="border px-2 py-1">{renderInline(cell, `h${index}-${col}`)}</th>
+                <th key={col} scope="col" className="min-w-20 max-w-64 border px-2 py-1 align-top">{renderInline(cell, `h${index}-${col}`)}</th>
               ))}</tr></thead>
               <tbody>{block.rows.map((row, rowIndex) => (
                 <tr key={rowIndex}>{row.map((cell, col) => (
-                  <td key={col} className="border px-2 py-1">{renderInline(cell, `c${index}-${rowIndex}-${col}`)}</td>
+                  <td key={col} className="min-w-20 max-w-64 border px-2 py-1 align-top">{renderInline(cell, `c${index}-${rowIndex}-${col}`)}</td>
                 ))}</tr>
               ))}</tbody>
             </table>

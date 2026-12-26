@@ -56,35 +56,58 @@ class CircuitBreaker:
         self._recovery_seconds = recovery_seconds
         self._consecutive_failures = 0
         self._opened_at: float | None = None
+        self._cooldown_seconds = recovery_seconds
+        self._probing = False
 
     @property
     def state(self) -> str:
         """One of "closed", "open", "half_open"."""
         if self._opened_at is None:
             return "closed"
-        if time.monotonic() - self._opened_at >= self._recovery_seconds:
+        if time.monotonic() - self._opened_at >= self._cooldown_seconds:
             return "half_open"
         return "open"
 
+    @property
+    def available(self) -> bool:
+        """Inspect availability without reserving a half-open probe."""
+        return self.state == "closed" or (self.state == "half_open" and not self._probing)
+
     def allow(self) -> bool:
         """Whether a call to this provider may be attempted now."""
-        # closed or half_open: allow (half_open lets exactly the probe
-        # through; a failure re-opens, a success closes)
-        return self.state != "open"
+        state = self.state
+        if state == "half_open" and not self._probing:
+            self._probing = True
+            return True
+        return state == "closed"
+
+    def abandon_probe(self) -> None:
+        """Cancellation is not an upstream failure. Allow a fresh probe."""
+        self._probing = False
 
     def record_success(self) -> None:
         """Reset the breaker after a successful call."""
         self._consecutive_failures = 0
         self._opened_at = None
+        self._cooldown_seconds = self._recovery_seconds
+        self._probing = False
 
-    def record_failure(self) -> None:
-        """Count a failed call; trips open at the threshold."""
-        self._consecutive_failures += 1
+    def record_failure(self, *, permanent: bool = False) -> None:
+        """An account failure cannot recover by retrying the same request."""
+        self._probing = False
+        self._consecutive_failures = (
+            self._failure_threshold if permanent else self._consecutive_failures + 1
+        )
         if self._consecutive_failures >= self._failure_threshold:
             if self.state != "open":
                 logger.warning(
                     "LLM circuit opened after %d consecutive failures", self._consecutive_failures
                 )
+            # Account failures generally need external intervention.
+            # Allow more time for recovery while preserving the configured
+            # transient failure window. Zero explicitly disables delay.
+            if permanent and self._recovery_seconds > 0:
+                self._cooldown_seconds = max(self._recovery_seconds, 300.0)
             self._opened_at = time.monotonic()
 
 
@@ -103,6 +126,7 @@ class ResilientLLMService(LLMServiceBase):
         backoff_base: float = 0.5,
         circuit_failure_threshold: int = 5,
         circuit_recovery_seconds: float = 30.0,
+        generation_budget_seconds: float | None = None,
         tracer: Any = None,
     ) -> None:
         if not providers:
@@ -114,6 +138,8 @@ class ResilientLLMService(LLMServiceBase):
             name: CircuitBreaker(circuit_failure_threshold, circuit_recovery_seconds)
             for name, _ in self._providers
         }
+        # Single-provider calls retain their transport timeout and retry policy.
+        self._generation_budget = generation_budget_seconds if len(providers) > 1 else None
         self._tracer = tracer
         # Mirror the primary's identity for prompt building / tracing.
         primary = self._providers[0][1]
@@ -171,16 +197,36 @@ class ResilientLLMService(LLMServiceBase):
         **kwargs: Any,
     ) -> LLMResponse:
         last_exc: BaseException = ExternalServiceError("llm-chain", "no provider available")
-        for name, service in self._providers:
+        loop = asyncio.get_running_loop()
+        budget = self._generation_budget
+        deadline = loop.time() + budget if budget and budget > 0 else None
+        for index, (name, service) in enumerate(self._providers):
+            if deadline is not None and loop.time() >= deadline:
+                break
             breaker = self._breakers[name]
+            probe = breaker.state == "half_open"
             if not breaker.allow():
                 logger.info("Skipping provider %s: circuit open", name)
                 continue
+            # Keep room for the next available provider. Retries and their
+            # backoff share this slice; no single timeout starts a fresh slice.
+            provider_deadline = deadline
+            if deadline is not None:
+                now = loop.time()
+                remaining = sum(
+                    self._breakers[key].available for key, _ in self._providers[index + 1 :]
+                )
+                # Share across up to three contenders so adding a fourth or
+                # fifth fallback cannot starve an otherwise healthy primary.
+                provider_deadline = now + (deadline - now) / min(3, 1 + remaining)
             for attempt in range(self._max_retries + 1):
                 try:
-                    response = await service.generate(
-                        messages, max_tokens=max_tokens, temperature=temperature, **kwargs
-                    )
+                    if provider_deadline is not None and loop.time() >= provider_deadline:
+                        raise TimeoutError
+                    async with asyncio.timeout_at(provider_deadline):
+                        response = await service.generate(
+                            messages, max_tokens=max_tokens, temperature=temperature, **kwargs
+                        )
                     visible_content = strip_reasoning(response.content or "")
                     if not visible_content.strip() and not response.tool_calls:
                         breaker.record_failure()
@@ -196,18 +242,44 @@ class ResilientLLMService(LLMServiceBase):
                         break
                     breaker.record_success()
                     return response
+                except TimeoutError as exc:
+                    breaker.record_failure()
+                    last_exc = (
+                        ExternalServiceError(name, "provider response timed out", status_code=504)
+                        if deadline is not None
+                        else exc
+                    )
+                    logger.warning("Provider %s timed out; switching provider", name)
+                    break
+                except asyncio.CancelledError:
+                    if probe:
+                        breaker.abandon_probe()
+                    raise
                 except ExternalServiceError as exc:
                     last_exc = exc
-                    breaker.record_failure()
-                    if not is_transient(exc) or attempt == self._max_retries:
+                    breaker.record_failure(
+                        permanent=len(self._providers) > 1 and exc.status_code in {401, 402}
+                    )
+                    delay = self._backoff_base * (2**attempt)
+                    if (
+                        not is_transient(exc)
+                        or attempt == self._max_retries
+                        or breaker.state != "closed"
+                        or (
+                            provider_deadline is not None
+                            and (exc.status_code == 429 or loop.time() + delay >= provider_deadline)
+                        )
+                    ):
                         logger.warning(
                             "Provider %s failed after %d attempt(s): %s",
                             name,
                             attempt + 1,
                             exc,
                         )
-                        break  # try the next provider
-                    await asyncio.sleep(self._backoff_base * (2**attempt))
+                        break
+                    await asyncio.sleep(delay)
+                    if breaker.state != "closed":
+                        break
                 except Exception as exc:
                     # Unexpected errors are treated as non-transient: no
                     # retry, straight to the next provider.
@@ -253,6 +325,7 @@ class ResilientLLMService(LLMServiceBase):
         last_exc: BaseException = ExternalServiceError("llm-chain", "no provider available")
         for name, service in self._providers:
             breaker = self._breakers[name]
+            probe = breaker.state == "half_open"
             if not breaker.allow():
                 logger.info("Skipping provider %s: circuit open", name)
                 continue
@@ -286,12 +359,22 @@ class ResilientLLMService(LLMServiceBase):
                         break
                     breaker.record_success()
                     return
+                except (asyncio.CancelledError, GeneratorExit):
+                    if probe:
+                        breaker.abandon_probe()
+                    raise
                 except ExternalServiceError as exc:
-                    breaker.record_failure()
+                    breaker.record_failure(
+                        permanent=len(self._providers) > 1 and exc.status_code in {401, 402}
+                    )
                     if yielded:
                         raise
                     last_exc = exc
-                    if not is_transient(exc) or attempt == self._max_retries:
+                    if (
+                        not is_transient(exc)
+                        or attempt == self._max_retries
+                        or breaker.state != "closed"
+                    ):
                         logger.warning(
                             "Provider %s stream failed after %d attempt(s): %s",
                             name,

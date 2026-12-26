@@ -1,5 +1,7 @@
 """The active endpoint never treats a historical order as a current cart."""
 
+from typing import Any
+
 import pytest
 
 from app.models.database.session import ChatSession
@@ -24,16 +26,19 @@ async def test_active_endpoint_distinguishes_history_from_current(shop, final_st
     client = shop.browsers.first
     browser = await _boot(client)
 
-    async def active():
+    async def active() -> dict[str, Any] | None:
         result = await client.get(
             "/api/v1/guest/commerce/purchases/active", headers=_BROWSER, params=_scope(browser)
         )
         assert result.status_code == 200
-        return result.json()["ui"]
+        ui = result.json()["ui"]
+        assert ui is None or isinstance(ui, dict)
+        return ui
 
     assert await active() is None
     quote = await _quoted(shop, client, browser)
-    assert (await active())["purchase_id"] == quote["purchase_id"]
+    shown = await active()
+    assert shown is not None and shown["purchase_id"] == quote["purchase_id"]
     other = shop.browsers.second
     foreign = await _boot(other)
     other_active = await other.get(
@@ -53,5 +58,6 @@ async def test_active_endpoint_distinguishes_history_from_current(shop, final_st
     cart = await shop.service.update_cart_lines(
         owner, fresh.purchase_id, [CartLineSelection(sku_id="ANC-03", quantity=1)], fresh.version
     )
-    assert (await active())["purchase_id"] == cart.purchase_id
-    assert (await active())["stage"] == "cart"
+    shown = await active()
+    assert shown is not None and shown["purchase_id"] == cart.purchase_id
+    assert shown["stage"] == "cart"

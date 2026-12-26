@@ -154,7 +154,9 @@ async def test_approval_disappears_after_quote_expiry(shop):
     assert approval_of(later) is None
 
 
-async def test_expired_reservation_cannot_be_confirmed_during_provider_status_failure(shop, monkeypatch):
+async def test_expired_reservation_cannot_be_confirmed_during_provider_status_failure(
+    shop, monkeypatch
+):
     service, _, clock = shop
     view = await quoted(service)
     view = await service.commit_checkout(1, view.purchase_id, view.version)

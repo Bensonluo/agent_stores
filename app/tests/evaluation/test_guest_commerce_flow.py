@@ -124,7 +124,8 @@ class ShopHttp:
 
 
 async def test_busy_session_is_reported_separately_in_shopping_stream(
-    shop: ShopHttp, monkeypatch: pytest.MonkeyPatch,
+    shop: ShopHttp,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from app.services.chat.coordination import ConversationBusyError
 
@@ -142,14 +143,18 @@ async def test_busy_session_is_reported_separately_in_shopping_stream(
 
 
 @pytest.mark.parametrize("stream", [False, True])
-async def test_order_list_verdict_uses_read_only_summary(shop: ShopHttp, monkeypatch: pytest.MonkeyPatch, stream: bool) -> None:
+async def test_order_list_verdict_uses_read_only_summary(
+    shop: ShopHttp, monkeypatch: pytest.MonkeyPatch, stream: bool
+) -> None:
     from app.services.llm.base import LLMResponse
 
     client = shop.browsers.first
     browser = await _boot(client)
 
     async def route(*args: Any, **kwargs: Any) -> LLMResponse:
-        return LLMResponse(content='{"route":"shopping","confidence":0.99,"order_list_only":true}', model="test")
+        return LLMResponse(
+            content='{"route":"shopping","confidence":0.99,"order_list_only":true}', model="test"
+        )
 
     monkeypatch.setattr(shop.provider, "generate", route)
     response = await _chat(client, browser, "我的订单都是什么状态？", stream=stream)
@@ -488,18 +493,33 @@ async def test_provider_agent_completes_purchase_with_tools_only(
 
 
 @pytest.mark.parametrize("stream", [False, True])
-async def test_structured_card_confirms_only_the_displayed_purchase(shop: ShopHttp, stream: bool) -> None:
+async def test_structured_card_confirms_only_the_displayed_purchase(
+    shop: ShopHttp, stream: bool
+) -> None:
     client = shop.browsers.first
     browser = await _boot(client)
     quoted = await _quoted(shop, client, browser)
-    fields = ("action", "purchase_id", "purchase_version", "generation", "quote_hash", "total_minor", "currency")
+    fields = (
+        "action",
+        "purchase_id",
+        "purchase_version",
+        "generation",
+        "quote_hash",
+        "total_minor",
+        "currency",
+    )
     action = {key: quoted["approval"][key] for key in fields}
 
     async def click(card: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         response = await client.post(
             "/api/v1/guest/chat" + ("/stream" if stream else ""),
             headers=_BROWSER,
-            json={**_scope(browser), "message": "Confirm the displayed card", "include_completion": True, "approval_action": card},
+            json={
+                **_scope(browser),
+                "message": "Confirm the displayed card",
+                "include_completion": True,
+                "approval_action": card,
+            },
         )
         payload, _ = _turn_payload(response, stream=stream)
         traces = _stream_parse(response.text)[2] if stream else []
@@ -532,9 +552,22 @@ def test_guest_approval_action_rejects_invalid_fields() -> None:
 
     from app.api.v1.guest import GuestApprovalAction
 
-    valid = {"action": "confirm_order", "purchase_id": "11111111-1111-4111-8111-111111111111", "purchase_version": 1, "generation": 0, "quote_hash": "abc", "total_minor": 100, "currency": "CNY"}
+    valid = {
+        "action": "confirm_order",
+        "purchase_id": "11111111-1111-4111-8111-111111111111",
+        "purchase_version": 1,
+        "generation": 0,
+        "quote_hash": "abc",
+        "total_minor": 100,
+        "currency": "CNY",
+    }
     GuestApprovalAction.model_validate(valid)
-    for changes in ({"purchase_version": True}, {"total_minor": -1}, {"action": "refund"}, {"unexpected": 1}):
+    for changes in (
+        {"purchase_version": True},
+        {"total_minor": -1},
+        {"action": "refund"},
+        {"unexpected": 1},
+    ):
         with pytest.raises(ValidationError):
             GuestApprovalAction.model_validate({**valid, **changes})
 
@@ -543,17 +576,27 @@ async def test_structured_card_expiry_and_visitor_scope(shop: ShopHttp) -> None:
     first, second = shop.browsers.first, shop.browsers.second
     own, other = await _boot(first), await _boot(second)
     quoted = await _quoted(shop, first, own)
-    fields = ("action", "purchase_id", "purchase_version", "generation", "quote_hash", "total_minor", "currency")
+    fields = (
+        "action",
+        "purchase_id",
+        "purchase_version",
+        "generation",
+        "quote_hash",
+        "total_minor",
+        "currency",
+    )
     action = {key: quoted["approval"][key] for key in fields}
     foreign = await second.post(
-        "/api/v1/guest/chat", headers=_BROWSER,
+        "/api/v1/guest/chat",
+        headers=_BROWSER,
         json={**_scope(other), "message": "Confirm order", "approval_action": action},
     )
     assert foreign.status_code in (403, 404)
     assert await _counts(shop) == {"order": 0, "payment": 0}
     shop.clock.advance(301)
     stale = await first.post(
-        "/api/v1/guest/chat", headers=_BROWSER,
+        "/api/v1/guest/chat",
+        headers=_BROWSER,
         json={**_scope(own), "message": "Confirm order", "approval_action": action},
     )
     assert stale.status_code == 200
@@ -562,15 +605,23 @@ async def test_structured_card_expiry_and_visitor_scope(shop: ShopHttp) -> None:
 
 
 @pytest.mark.parametrize("stream", [False, True])
-async def test_order_assistance_prepares_refund_without_executing(shop: ShopHttp, stream: bool) -> None:
+async def test_order_assistance_prepares_refund_without_executing(
+    shop: ShopHttp, stream: bool
+) -> None:
     client = shop.browsers.first
     browser = await _boot(client)
     quoted = await _quoted(shop, client, browser)
     paid = await _pay(shop, client, browser, await _order(shop, client, browser, quoted))
     action = {"action": "request_full_refund", "purchase_id": paid["purchase_id"]}
     response = await client.post(
-        "/api/v1/guest/chat" + ("/stream" if stream else ""), headers=_BROWSER,
-        json={**_scope(browser), "message": "Request full-order refund", "include_completion": True, "order_action": action},
+        "/api/v1/guest/chat" + ("/stream" if stream else ""),
+        headers=_BROWSER,
+        json={
+            **_scope(browser),
+            "message": "Request full-order refund",
+            "include_completion": True,
+            "order_action": action,
+        },
     )
     payload, content = _turn_payload(response, stream=stream)
     assert _ui(payload)["purchase_id"] == paid["purchase_id"]
@@ -587,18 +638,33 @@ async def test_order_assistance_conflicts_with_confirmation_action(shop: ShopHtt
     client = shop.browsers.first
     browser = await _boot(client)
     quoted = await _quoted(shop, client, browser)
-    keys = ("action", "purchase_id", "purchase_version", "generation", "quote_hash", "total_minor", "currency")
+    keys = (
+        "action",
+        "purchase_id",
+        "purchase_version",
+        "generation",
+        "quote_hash",
+        "total_minor",
+        "currency",
+    )
     approval = {key: quoted["approval"][key] for key in keys}
     response = await client.post(
-        "/api/v1/guest/chat", headers=_BROWSER,
-        json={**_scope(browser), "message": "Confirm", "approval_action": approval,
-              "order_action": {"action": "request_full_refund", "purchase_id": quoted["purchase_id"]}},
+        "/api/v1/guest/chat",
+        headers=_BROWSER,
+        json={
+            **_scope(browser),
+            "message": "Confirm",
+            "approval_action": approval,
+            "order_action": {"action": "request_full_refund", "purchase_id": quoted["purchase_id"]},
+        },
     )
     assert response.status_code == 422
     assert await _counts(shop) == {"order": 0, "payment": 0}
 
 
-async def test_policy_for_specified_order_does_not_consume_pending_refund(shop: ShopHttp, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_policy_for_specified_order_does_not_consume_pending_refund(
+    shop: ShopHttp, monkeypatch: pytest.MonkeyPatch
+) -> None:
     client = shop.browsers.first
     browser = await _boot(client)
     quoted = await _quoted(shop, client, browser)
@@ -608,7 +674,11 @@ async def test_policy_for_specified_order_does_not_consume_pending_refund(shop: 
         return "商品完好时支持退货。", []
 
     monkeypatch.setattr(shop.browsers.case.chat, "answer_policy_question", answer_policy)
-    body = {**_scope(browser), "message": "申请整单退款", "order_action": {"action": "request_full_refund", "purchase_id": paid["purchase_id"]}}
+    body = {
+        **_scope(browser),
+        "message": "申请整单退款",
+        "order_action": {"action": "request_full_refund", "purchase_id": paid["purchase_id"]},
+    }
     staged = await client.post("/api/v1/guest/chat", headers=_BROWSER, json=body)
     assert staged.status_code == 200 and "确认退款" in staged.json()["content"]
     body["order_action"] = {"action": "view_return_policy", "purchase_id": paid["purchase_id"]}
@@ -623,24 +693,46 @@ async def test_policy_for_specified_order_does_not_consume_pending_refund(shop: 
 
 
 @pytest.mark.parametrize("stream", [False, True])
-async def test_order_action_targets_older_order_without_fallback(shop: ShopHttp, stream: bool) -> None:
+async def test_order_action_targets_older_order_without_fallback(
+    shop: ShopHttp, stream: bool
+) -> None:
     client, other_client = shop.browsers.first, shop.browsers.second
     browser, other = await _boot(client), await _boot(other_client)
     quote1 = await _quoted(shop, client, browser)
     first = await _pay(shop, client, browser, await _order(shop, client, browser, quote1))
     async with shop.browsers.case.maker() as db:
-        owner = await db.scalar(select(ChatSession.user_id).where(ChatSession.id == browser["session"]["id"]))
+        owner = await db.scalar(
+            select(ChatSession.user_id).where(ChatSession.id == browser["session"]["id"])
+        )
+        assert owner is not None
     second_start = await shop.service.start(owner)
-    second_cart = await shop.service.update_cart_lines(owner, second_start.purchase_id, [CartLineSelection(sku_id="ANC-02", quantity=1)], second_start.version)
-    second_quote = await shop.service.prepare_checkout(owner, second_cart.purchase_id, second_cart.version)
-    second_order = await shop.service.commit_checkout(owner, second_quote.purchase_id, second_quote.version)
+    second_cart = await shop.service.update_cart_lines(
+        owner,
+        second_start.purchase_id,
+        [CartLineSelection(sku_id="ANC-02", quantity=1)],
+        second_start.version,
+    )
+    second_quote = await shop.service.prepare_checkout(
+        owner, second_cart.purchase_id, second_cart.version
+    )
+    second_order = await shop.service.commit_checkout(
+        owner, second_quote.purchase_id, second_quote.version
+    )
     second = await shop.service.mock_pay(owner, second_order.purchase_id, second_order.version)
     assert first["purchase_id"] != second.purchase_id
     url = "/api/v1/guest/chat" + ("/stream" if stream else "")
 
     async def send(c: AsyncClient, who: dict[str, Any], purchase_id: str) -> Response:
-        return await c.post(url, headers=_BROWSER, json={**_scope(who), "message": "申请整单退款", "include_completion": True,
-            "order_action": {"action": "request_full_refund", "purchase_id": purchase_id}})
+        return await c.post(
+            url,
+            headers=_BROWSER,
+            json={
+                **_scope(who),
+                "message": "申请整单退款",
+                "include_completion": True,
+                "order_action": {"action": "request_full_refund", "purchase_id": purchase_id},
+            },
+        )
 
     foreign = await send(other_client, other, first["purchase_id"])
     foreign_payload, _ = _turn_payload(foreign, stream=stream)
@@ -661,7 +753,9 @@ async def test_order_action_targets_older_order_without_fallback(shop: ShopHttp,
 
 
 @pytest.mark.parametrize("stream", [False, True])
-async def test_order_refund_not_staged_if_confirmation_cannot_be_persisted(shop: ShopHttp, stream: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_order_refund_not_staged_if_confirmation_cannot_be_persisted(
+    shop: ShopHttp, stream: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
     client = shop.browsers.first
     browser = await _boot(client)
     quoted = await _quoted(shop, client, browser)
@@ -672,44 +766,96 @@ async def test_order_refund_not_staged_if_confirmation_cannot_be_persisted(shop:
 
     monkeypatch.setattr(shop.conversation.persister, "persist_turn", no_receipt)
     response = await client.post(
-        "/api/v1/guest/chat" + ("/stream" if stream else ""), headers=_BROWSER,
-        json={**_scope(browser), "message": "申请整单退款", "include_completion": True,
-              "order_action": {"action": "request_full_refund", "purchase_id": paid["purchase_id"]}},
+        "/api/v1/guest/chat" + ("/stream" if stream else ""),
+        headers=_BROWSER,
+        json={
+            **_scope(browser),
+            "message": "申请整单退款",
+            "include_completion": True,
+            "order_action": {"action": "request_full_refund", "purchase_id": paid["purchase_id"]},
+        },
     )
     assert response.status_code == 200
     async with shop.browsers.case.maker() as db:
-        owner = await db.scalar(select(ChatSession.user_id).where(ChatSession.id == browser["session"]["id"]))
-    assert await shop.conversation.refund_confirmations.load(owner, browser["session"]["id"]) is None
+        owner = await db.scalar(
+            select(ChatSession.user_id).where(ChatSession.id == browser["session"]["id"])
+        )
+        assert owner is not None
+    assert (
+        await shop.conversation.refund_confirmations.load(owner, browser["session"]["id"]) is None
+    )
     assert await _operations(shop, "refund") == 0
 
 
 @pytest.mark.skipif(os.getenv("RUN_COMMERCE_BRIDGE") != "1", reason="opt-in React to ASGI bridge")
-@pytest.mark.parametrize(("language", "scenario"), [("zh", "normal"), ("en", "normal"), ("zh", "double"), ("zh", "stale"), ("zh", "disconnect")])
-async def test_react_confirmation_clicks_reach_guest_asgi(shop: ShopHttp, tmp_path: Path, language: str, scenario: str) -> None:
+@pytest.mark.parametrize(
+    ("language", "scenario"),
+    [("zh", "normal"), ("en", "normal"), ("zh", "double"), ("zh", "stale"), ("zh", "disconnect")],
+)
+async def test_react_confirmation_clicks_reach_guest_asgi(
+    shop: ShopHttp, tmp_path: Path, language: str, scenario: str
+) -> None:
     client = shop.browsers.first
     browser = await _boot(client)
     quoted = await _quoted(shop, client, browser)
     scope = _scope(browser)
     if scenario == "stale":
         async with shop.browsers.case.maker() as db:
-            owner = await db.scalar(select(ChatSession.user_id).where(ChatSession.id == scope["session_id"]))
-        lines = next(block["cart"]["lines"] for block in quoted["blocks"] if block["type"] == "cart")
-        selections = [CartLineSelection(sku_id=line["sku_id"], quantity=line["quantity"]) for line in lines]
-        cart = await shop.service.update_cart_lines(owner, quoted["purchase_id"], selections, quoted["version"])
+            owner = await db.scalar(
+                select(ChatSession.user_id).where(ChatSession.id == scope["session_id"])
+            )
+            assert owner is not None
+        lines = next(
+            block["cart"]["lines"] for block in quoted["blocks"] if block["type"] == "cart"
+        )
+        selections = [
+            CartLineSelection(sku_id=line["sku_id"], quantity=line["quantity"]) for line in lines
+        ]
+        cart = await shop.service.update_cart_lines(
+            owner, quoted["purchase_id"], selections, quoted["version"]
+        )
         await shop.service.prepare_checkout(owner, cart.purchase_id, cart.version)
-    completion = {"message_id": 10001, "session_id": scope["session_id"], "session_key": scope["expected_session_key"], "status": "completed", "ui": quoted}
-    initial = "data: 请确认订单。\n\nevent: completion\ndata: " + json.dumps(completion, ensure_ascii=False) + "\n\ndata: [DONE]\n\n"
-    (tmp_path / "fixture.json").write_text(json.dumps({"visitor": browser, "scope": scope, "initial": initial}, ensure_ascii=False))
+    completion = {
+        "message_id": 10001,
+        "session_id": scope["session_id"],
+        "session_key": scope["expected_session_key"],
+        "status": "completed",
+        "ui": quoted,
+    }
+    initial = (
+        "data: 请确认订单。\n\nevent: completion\ndata: "
+        + json.dumps(completion, ensure_ascii=False)
+        + "\n\ndata: [DONE]\n\n"
+    )
+    (tmp_path / "fixture.json").write_text(
+        json.dumps({"visitor": browser, "scope": scope, "initial": initial}, ensure_ascii=False)
+    )
     root = Path(__file__).resolve().parents[3]
-    frontend = root.parent / "portfolio-fe" if os.getenv("COMMERCE_BRIDGE_PORTFOLIO") == "1" else root / "frontend"
-    env = {**os.environ, "COMMERCE_BRIDGE_DIR": str(tmp_path), "COMMERCE_BRIDGE_LANG": language, "COMMERCE_BRIDGE_SCENARIO": scenario}
+    frontend = (
+        root.parent / "portfolio-fe"
+        if os.getenv("COMMERCE_BRIDGE_PORTFOLIO") == "1"
+        else root / "frontend"
+    )
+    env = {
+        **os.environ,
+        "COMMERCE_BRIDGE_DIR": str(tmp_path),
+        "COMMERCE_BRIDGE_LANG": language,
+        "COMMERCE_BRIDGE_SCENARIO": scenario,
+    }
     process = await asyncio.create_subprocess_exec(
-        str(frontend / "node_modules/.bin/jest"), "--watchman=false", "--runInBand", "--runTestsByPath", "components/__tests__/commerce-bridge.test.tsx",
-        cwd=frontend, env=env, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+        str(frontend / "node_modules/.bin/jest"),
+        "--watchman=false",
+        "--runInBand",
+        "--runTestsByPath",
+        "components/__tests__/commerce-bridge.test.tsx",
+        cwd=frontend,
+        env=env,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.STDOUT,
     )
     observed = []
     try:
-        for index in ((1,) if scenario in {"stale", "disconnect"} else (1, 2)):
+        for index in (1,) if scenario in {"stale", "disconnect"} else (1, 2):
             request_path = tmp_path / f"request-{index}.json"
             async with asyncio.timeout(20):
                 while not request_path.exists():
@@ -719,22 +865,36 @@ async def test_react_confirmation_clicks_reach_guest_asgi(shop: ShopHttp, tmp_pa
                     await asyncio.sleep(0.02)
             request = json.loads(request_path.read_text())
             observed.append(request)
-            response = await client.post("/api/v1/guest/chat/stream", headers=_BROWSER, json=request)
+            response = await client.post(
+                "/api/v1/guest/chat/stream", headers=_BROWSER, json=request
+            )
             assert response.status_code == 200, response.text
             _, completions, traces = _stream_parse(response.text)
             assert len(completions) == 1
-            assert _ui(completions[0])["stage"] == ("quoted" if scenario == "stale" else "awaiting_payment" if index == 1 else "paid")
-            assert any(t["stage"] == "cs.confirm" and t["status"] == ("error" if scenario == "stale" else "end") for t in traces)
+            assert _ui(completions[0])["stage"] == (
+                "quoted" if scenario == "stale" else "awaiting_payment" if index == 1 else "paid"
+            )
+            assert any(
+                t["stage"] == "cs.confirm"
+                and t["status"] == ("error" if scenario == "stale" else "end")
+                for t in traces
+            )
             assert any(t["stage"] == "cs.persistence" and t["status"] == "end" for t in traces)
             # Simulate a stream cut after the service committed but before its completion receipt.
-            (tmp_path / f"response-{index}.txt").write_text("data: processing\n\n" if scenario == "disconnect" else response.text)
+            temp = tmp_path / f"response-{index}.tmp"
+            temp.write_text("data: processing\n\n" if scenario == "disconnect" else response.text)
+            temp.replace(tmp_path / f"response-{index}.txt")
         output, _ = await asyncio.wait_for(process.communicate(), 20)
         assert process.returncode == 0, output.decode()
     finally:
         if process.returncode is None:
             process.kill()
             await process.wait()
-    assert [x["approval_action"]["action"] for x in observed] == (["confirm_order"] if scenario in {"stale", "disconnect"} else ["confirm_order", "confirm_payment"])
+    assert [x["approval_action"]["action"] for x in observed] == (
+        ["confirm_order"]
+        if scenario in {"stale", "disconnect"}
+        else ["confirm_order", "confirm_payment"]
+    )
     assert await _operations(shop, "order") == (0 if scenario == "stale" else 1)
     assert await _operations(shop, "mock_pay") == (1 if scenario in {"normal", "double"} else 0)
     if scenario == "disconnect":
@@ -761,10 +921,18 @@ async def test_paid_order_refund_requires_a_fresh_confirmation_over_guest_http(
     shop.provider.plans.clear()
     shop.provider.routes.clear()
     requested = await _chat(
-        client, browser, "我要退整单", stream=stream, shop=shop,
-        plan={"tool": "refund_order", "arguments": {
-            "purchase_id": paid["purchase_id"], "refund_scope": "full",
-        }},
+        client,
+        browser,
+        "我要退整单",
+        stream=stream,
+        shop=shop,
+        plan={
+            "tool": "refund_order",
+            "arguments": {
+                "purchase_id": paid["purchase_id"],
+                "refund_scope": "full",
+            },
+        },
     )
     staged_payload, staged_content = _turn_payload(requested, stream=stream)
     assert _ui(staged_payload)["stage"] == "paid"
@@ -1143,7 +1311,10 @@ async def test_cross_visitor_agent_never_touches_first_purchase(shop: ShopHttp) 
 @pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.parametrize("has_quote", [False, True])
 async def test_hidden_price_alert_request_does_not_start_or_advance_a_purchase(
-    shop: ShopHttp, monkeypatch: pytest.MonkeyPatch, stream: bool, has_quote: bool,
+    shop: ShopHttp,
+    monkeypatch: pytest.MonkeyPatch,
+    stream: bool,
+    has_quote: bool,
 ) -> None:
     client = shop.browsers.first
     browser = await _boot(client)
@@ -1157,9 +1328,17 @@ async def test_hidden_price_alert_request_does_not_start_or_advance_a_purchase(
         # The server must bypass free-form planning, even if the router's
         # ordinary lane choice is support rather than shopping.
         assert "price_watch_only" in str(messages[0].content)
-        return LLMResponse(content=json.dumps({"route": "support", "confidence": 0.97,
-                                               "reason": "price alert", "price_watch_only": True}),
-                           model="test")
+        return LLMResponse(
+            content=json.dumps(
+                {
+                    "route": "support",
+                    "confidence": 0.97,
+                    "reason": "price alert",
+                    "price_watch_only": True,
+                }
+            ),
+            model="test",
+        )
 
     monkeypatch.setattr(shop.provider, "generate", route)
     message = "Notify me when the headphones drop in price." if stream else "耳机价格下降时通知我。"
@@ -1177,7 +1356,10 @@ async def test_hidden_price_alert_request_does_not_start_or_advance_a_purchase(
 @pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.parametrize("has_quote", [False, True])
 async def test_public_capability_overview_is_accurate_and_read_only(
-    shop: ShopHttp, monkeypatch: pytest.MonkeyPatch, stream: bool, has_quote: bool,
+    shop: ShopHttp,
+    monkeypatch: pytest.MonkeyPatch,
+    stream: bool,
+    has_quote: bool,
 ) -> None:
     client = shop.browsers.first
     browser = await _boot(client)
@@ -1189,14 +1371,22 @@ async def test_public_capability_overview_is_accurate_and_read_only(
     async def route(messages: list[LLMMessage], **kwargs: Any) -> LLMResponse:
         assert "capability_overview_only" in str(messages[0].content)
         return LLMResponse(
-            content=json.dumps({"route": "support", "confidence": 0.97,
-                                "reason": "overview", "capability_overview_only": True}),
+            content=json.dumps(
+                {
+                    "route": "support",
+                    "confidence": 0.97,
+                    "reason": "overview",
+                    "capability_overview_only": True,
+                }
+            ),
             model="test",
         )
 
     monkeypatch.setattr(shop.provider, "generate", route)
     message = "What can you do?" if stream else "你能帮我做些什么？"
-    payload, content = _turn_payload(await _chat(client, browser, message, stream=stream), stream=stream)
+    payload, content = _turn_payload(
+        await _chat(client, browser, message, stream=stream), stream=stream
+    )
     assert payload.get("ui") is None
     if stream:
         assert "full-order simulated refunds only" in content
@@ -1213,7 +1403,9 @@ async def test_public_capability_overview_is_accurate_and_read_only(
     assert content in history["messages"][-1]["content"]
 
 
-async def test_public_history_hides_old_price_alert_card_without_deleting_record(shop: ShopHttp) -> None:
+async def test_public_history_hides_old_price_alert_card_without_deleting_record(
+    shop: ShopHttp,
+) -> None:
     client = shop.browsers.first
     browser = await _boot(client)
     await _search(shop, client, browser)
@@ -1221,9 +1413,13 @@ async def test_public_history_hides_old_price_alert_card_without_deleting_record
     previous = history["messages"][-1]
     message_id = previous["message_id"]
     card = WatchCard(
-        watch_id="old-alert", sku_id="ANC-02", sku_name="Headphones",
-        target_price_minor=40000, current_price_minor=30400,
-        triggered_at=shop.clock.now, expires_at=shop.clock.now + timedelta(days=1),
+        watch_id="old-alert",
+        sku_id="ANC-02",
+        sku_name="Headphones",
+        target_price_minor=40000,
+        current_price_minor=30400,
+        triggered_at=shop.clock.now,
+        expires_at=shop.clock.now + timedelta(days=1),
     ).model_dump(mode="json")
     async with shop.browsers.case.maker() as db:
         row = await db.get(Message, message_id)
@@ -1245,25 +1441,42 @@ async def test_public_history_hides_old_price_alert_card_without_deleting_record
 
 @pytest.mark.parametrize("overview", [False, True])
 async def test_capability_side_question_preserves_pending_refund(
-    shop: ShopHttp, monkeypatch: pytest.MonkeyPatch, overview: bool,
+    shop: ShopHttp,
+    monkeypatch: pytest.MonkeyPatch,
+    overview: bool,
 ) -> None:
     client = shop.browsers.first
     browser = await _boot(client)
     quoted = await _quoted(shop, client, browser)
     paid = await _pay(shop, client, browser, await _order(shop, client, browser, quoted))
     response = await client.post(
-        "/api/v1/guest/chat", headers=_BROWSER,
-        json={**_scope(browser), "message": "申请整单退款", "order_action": {
-            "action": "request_full_refund", "purchase_id": paid["purchase_id"],
-        }},
+        "/api/v1/guest/chat",
+        headers=_BROWSER,
+        json={
+            **_scope(browser),
+            "message": "申请整单退款",
+            "order_action": {
+                "action": "request_full_refund",
+                "purchase_id": paid["purchase_id"],
+            },
+        },
     )
     assert response.status_code == 200 and "确认退款" in response.json()["content"]
 
     async def route(*args: Any, **kwargs: Any) -> LLMResponse:
         flag = "capability_overview_only" if overview else "price_watch_only"
-        return LLMResponse(content=json.dumps({"route": "support", "confidence": 0.97,
-                                               "reason": "capability", flag: True, "refund_scope": "other"}),
-                           model="test")
+        return LLMResponse(
+            content=json.dumps(
+                {
+                    "route": "support",
+                    "confidence": 0.97,
+                    "reason": "capability",
+                    flag: True,
+                    "refund_scope": "other",
+                }
+            ),
+            model="test",
+        )
 
     monkeypatch.setattr(shop.provider, "generate", route)
     reply = await _chat(client, browser, "你能做什么？" if overview else "以后耳机降价能提醒我吗？")
@@ -1531,3 +1744,105 @@ async def test_missing_provider_disables_shopping_without_mechanical_fallback(
             CommercePlanner(None)
     finally:
         app.dependency_overrides.pop(guest_api.get_guest_commerce_conversation, None)
+
+
+@pytest.mark.parametrize("stream", [False, True])
+async def test_recent_order_controls_share_summary_rows_and_survive_history(
+    shop: ShopHttp, monkeypatch: pytest.MonkeyPatch, stream: bool
+) -> None:
+    from app.services.llm.base import LLMResponse
+
+    client = shop.browsers.first
+    browser = await _boot(client)
+    quote = await _quoted(shop, client, browser)
+    paid = await _pay(shop, client, browser, await _order(shop, client, browser, quote))
+    payment = next(block for block in paid["blocks"] if block["type"] == "payment")
+
+    async def route(*args: Any, **kwargs: Any) -> LLMResponse:
+        return LLMResponse(
+            content='{"route":"shopping","confidence":1,"order_list_only":true}', model="test"
+        )
+
+    monkeypatch.setattr(shop.provider, "generate", route)
+    current, text = _turn_payload(
+        await _chat(client, browser, "查看最近订单", stream=stream), stream=stream
+    )
+    expected = [{"purchase_id": paid["purchase_id"], "order_id": payment["order_id"]}]
+    assert current["recent_orders"] == expected
+    assert payment["order_id"] in text
+    messages = (await _history(client, browser))["messages"]
+    assert (
+        next(m for m in messages if m.get("message_id") == current["message_id"])["recent_orders"]
+        == expected
+    )
+    assert await _operations(shop, "refund") == 0
+
+
+@pytest.mark.parametrize("stream", [True, False])
+@pytest.mark.parametrize(
+    "question,topic,action",
+    [
+        ("演示里可以只退一件吗，在哪里申请？", "returns_policy", "查看这笔订单"),
+        ("How do I request a partial refund?", "returns_policy", "View this order"),
+        ("无理由退货的运费谁承担？", "shipping_insurance", "买家承担"),
+    ],
+)
+async def test_information_after_browsing_does_not_start_an_order_task(
+    shop: ShopHttp,
+    monkeypatch: pytest.MonkeyPatch,
+    stream: bool,
+    question: str,
+    topic: str,
+    action: str,
+) -> None:
+    from app.services.llm.base import LLMResponse
+
+    client = shop.browsers.first
+    browser = await _boot(client)
+    await _search(shop, client, browser)
+    earlier = len(shop.provider.tool_messages)
+
+    async def route(*args: Any, **kwargs: Any) -> LLMResponse:
+        return LLMResponse(
+            content=json.dumps({"route": "support", "confidence": 1, "policy_topic": topic}),
+            model="test",
+        )
+
+    monkeypatch.setattr(shop.provider, "generate", route)
+    payload, content = _turn_payload(
+        await _chat(client, browser, question, stream=stream), stream=stream
+    )
+    assert payload.get("ui") is None and action in content
+    assert "99" not in content and "请提供您的订单号" not in content
+    assert len(shop.provider.tool_messages) == earlier
+    assert await _operations(shop, "refund") == 0
+    saved = next(
+        m
+        for m in (await _history(client, browser))["messages"]
+        if m.get("message_id") == payload["message_id"]
+    )
+    assert saved["citations"][0]["excerpt"] == content
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize(
+    ("question", "expected"),
+    [
+        ("比较第三款和第五款", "型号"),
+        ("Which is cheaper, the first one or the third one?", "Which products"),
+        ("能查到另外一家店的物流吗？", "原商家"),
+        ("Can you refund an order from a different retailer?", "original seller"),
+    ],
+)
+async def test_guidance_needs_no_transaction_or_planner(
+    shop: ShopHttp, stream: bool, question: str, expected: str
+) -> None:
+    client = shop.browsers.first
+    browser = await _boot(client)
+    before = await _business(shop)
+    payload, answer = _turn_payload(
+        await _chat(client, browser, question, stream=stream), stream=stream
+    )
+    assert payload.get("ui") is None and expected in answer
+    assert not shop.provider.tool_messages and await _business(shop) == before
+    assert (await _history(client, browser))["messages"][-1]["content"] == answer

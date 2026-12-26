@@ -1,14 +1,18 @@
 """Keep an unpaid order independent when a visitor starts a new cart."""
 
+import pytest
+
 from app.models.database.session import ChatSession
 from app.tests.evaluation.test_guest_commerce_flow import (
     _BROWSER,
+    ShopHttp,
     _boot,
     _chat,
     _order,
     _quoted,
     _scope,
     _status,
+    _turn_payload,
     _ui,
 )
 from app.tests.evaluation.test_guest_commerce_flow import case as case
@@ -16,7 +20,7 @@ from app.tests.evaluation.test_guest_commerce_flow import shop as shop
 from app.tests.evaluation.test_guest_commerce_flow import visitors as visitors
 
 
-async def test_browse_new_cart_and_pay_old_order_by_its_confirmation(shop):
+async def _new_cart_after_unpaid_order(shop: ShopHttp):
     client = shop.browsers.first
     browser = await _boot(client)
     quote = await _quoted(shop, client, browser)
@@ -72,6 +76,35 @@ async def test_browse_new_cart_and_pay_old_order_by_its_confirmation(shop):
     )
     cart = _ui(added.json())
     assert cart["stage"] == "cart" and cart["purchase_id"] == fresh["purchase_id"]
+    return browser, old, cart
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("state,text", [("awaiting_payment", "确认付款"), ("quoted", "确认")])
+async def test_showing_an_older_payment_card_never_authorizes_another_order(
+    shop, stream, state, text
+):
+    client = shop.browsers.first
+    browser, old, cart = await _new_cart_after_unpaid_order(shop)
+    quote = _ui((await _chat(client, browser, "结算")).json())
+    if state == "awaiting_payment":
+        await _order(shop, client, browser, quote)
+    order_id = next(b["order_id"] for b in old["blocks"] if b["type"] == "payment")
+    message = f"展示订单 {order_id} 的付款确认，不要实际付款"
+    shown, _ = _turn_payload(await _chat(client, browser, message, stream=stream), stream=stream)
+    assert _ui(shown)["approval"]["purchase_id"] == old["purchase_id"]
+    _, reply = _turn_payload(await _chat(client, browser, text, stream=stream), stream=stream)
+    assert "未下单或付款" in reply
+    for purchase, expected in ((old, "awaiting_payment"), (cart, state)):
+        assert (
+            _ui((await _status(client, browser, purchase["purchase_id"])).json())["stage"]
+            == expected
+        )
+
+
+async def test_browse_new_cart_and_pay_old_order_by_its_confirmation(shop):
+    client = shop.browsers.first
+    browser, old, fresh = await _new_cart_after_unpaid_order(shop)
     context = {
         "fields": {
             "goal": {"value": "办公显示器", "source": "explicit", "evidence": "办公显示器"},
@@ -151,8 +184,6 @@ async def test_view_named_unpaid_order_is_read_only_and_owner_scoped(shop):
     order = next(block["order_id"] for block in old["blocks"] if block["type"] == "payment")
     message = f"我想处理之前的未付款订单 {order}，请先展示这笔订单的付款确认，不要实际付款。"
     for stream in (False, True):
-        from app.tests.evaluation.test_guest_commerce_flow import _turn_payload
-
         response = await client.post(
             "/api/v1/guest/chat" + ("/stream" if stream else ""),
             headers=_BROWSER,

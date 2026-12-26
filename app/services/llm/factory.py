@@ -214,6 +214,7 @@ class LLMFactory:
             backoff_base=settings.LLM_RETRY_BACKOFF_BASE,
             circuit_failure_threshold=settings.LLM_CIRCUIT_FAILURE_THRESHOLD,
             circuit_recovery_seconds=settings.LLM_CIRCUIT_RECOVERY_SECONDS,
+            generation_budget_seconds=settings.CHAT_STREAM_MAX_SECONDS,
             tracer=_build_llm_tracer(),
         )
 
@@ -361,5 +362,6 @@ class LLMFactory:
             backoff_base=settings.LLM_RETRY_BACKOFF_BASE,
             circuit_failure_threshold=settings.LLM_CIRCUIT_FAILURE_THRESHOLD,
             circuit_recovery_seconds=settings.LLM_CIRCUIT_RECOVERY_SECONDS,
+            generation_budget_seconds=settings.CHAT_STREAM_MAX_SECONDS,
             tracer=_build_llm_tracer(),
         )

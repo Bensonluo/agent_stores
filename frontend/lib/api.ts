@@ -75,7 +75,7 @@ export class ChatStreamError extends Error {
 // The 429 budget response carries the window as a fixed header diagnostic;
 // surface the concrete wait instead of vague advice when the server states it.
 export function retryAfterFrom(response: Response): number | undefined {
-  const seconds = Number(response.headers.get('Retry-After'));
+  const seconds = Number(response.headers?.get('Retry-After'));
   return Number.isSafeInteger(seconds) && seconds > 0 ? seconds : undefined;
 }
 
@@ -160,6 +160,25 @@ function parseCommerceWatch(value: unknown): CommerceWatch | null {
   };
 }
 
+export interface RecentOrder { purchase_id: string; order_id: string }
+export const isUuid = (v: unknown): v is string => typeof v === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(v);
+
+/** Keep server order and never infer an actionable ID from the assistant's prose. */
+export function parseRecentOrders(value: unknown): RecentOrder[] | undefined {
+  if (!Array.isArray(value) || !value.length || value.length > 10) return;
+  const orders: RecentOrder[] = [];
+  for (const entry of value) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    const { purchase_id, order_id } = entry;
+    if (!isUuid(purchase_id) || typeof order_id !== 'string' || !order_id.length ||
+        order_id.length > 64 || /\s/.test(order_id)) continue;
+    // A conflicting association makes the list ambiguous. Keep the text only.
+    if (orders.some(order => order.purchase_id === purchase_id || order.order_id === order_id)) return;
+    orders.push({ purchase_id, order_id });
+  }
+  return orders.length ? orders : undefined;
+}
+
 function parseCompletion(value: unknown, sessionId: number, sessionKey?: string): ChatCompletion | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const receipt = value as Record<string, unknown>;
@@ -176,10 +195,11 @@ function parseCompletion(value: unknown, sessionId: number, sessionKey?: string)
     ? parseCommerceWatch((ui as Record<string, unknown>).watch)
     : null;
   const shopping = parseShoppingView(ui);
+  const recent_orders = sessionKey ? parseRecentOrders(receipt.recent_orders) : undefined;
   // The confirmation and view must describe the same server snapshot.
   const matchingApproval = approval && shopping && approval.purchase_id === shopping.purchase_id &&
     approval.purchase_version === shopping.version && approval.stage === shopping.stage ? approval : null;
-  return { message_id: receipt.message_id, session_id: sessionId, status: 'completed', ...(sessionKey ? { session_key: sessionKey } : {}), ...(matchingApproval ? { approval: matchingApproval } : {}), ...(watch ? { watch } : {}), ...(shopping ? { shopping } : {}) };
+  return { message_id: receipt.message_id, session_id: sessionId, status: 'completed', ...(sessionKey ? { session_key: sessionKey } : {}), ...(matchingApproval ? { approval: matchingApproval } : {}), ...(watch ? { watch } : {}), ...(shopping ? { shopping } : {}), ...(recent_orders ? { recent_orders } : {}) };
 }
 
 interface SseFrame { event: string; data: string }
@@ -555,6 +575,7 @@ export interface ChatMessage {
   status?: 'pending' | 'processing' | 'completed' | 'failed';
   user_rating?: -1 | 0 | 1;
   shopping?: ShoppingView;
+  recent_orders?: RecentOrder[];
 }
 
 /** One orderable line of the server's structured confirmation card. */
@@ -618,6 +639,7 @@ export interface ChatCompletion {
   approval?: CommerceApproval;
   watch?: CommerceWatch;
   shopping?: ShoppingView;
+  recent_orders?: RecentOrder[];
 }
 
 export interface FeedbackResponse {

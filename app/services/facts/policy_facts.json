@@ -73,7 +73,7 @@
     "id": "shipping_insurance_cap",
     "topic": "shipping_insurance",
     "subject": "运费险",
-    "anchors": ["运费险"],
+    "anchors": ["运费险", "运费", "邮费", "退货"],
     "topic_keywords": ["运费险"],
     "subject_keywords": [],
     "default_subject": true,

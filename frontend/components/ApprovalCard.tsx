@@ -59,29 +59,31 @@ export function ApprovalCard({ approval, status, busy, now, isEn, onConfirm, onC
       data-approval-status={expired ? 'expired' : status}
       role="group"
       aria-label={title}
-      className={`w-full max-w-[80%] rounded-lg border p-3 ${status === 'active' && !expired ? 'border-primary/40 bg-background' : 'border-border bg-muted opacity-60'}`}
+      className={`w-full min-w-0 max-w-full rounded-lg border p-3 ${status === 'active' && !expired ? 'border-primary/40 bg-background' : 'border-border bg-muted opacity-60'}`}
     >
       <p className="text-sm font-medium">{title}</p>
-      <table className="mt-2 w-full text-xs">
-        <thead>
-          <tr className="text-muted-foreground">
-            <th scope="col" className="text-left font-normal">{isEn ? 'Item' : '商品'}</th>
-            <th scope="col" className="text-right font-normal">{isEn ? 'Qty' : '数量'}</th>
-            <th scope="col" className="text-right font-normal">{isEn ? 'Unit price' : '单价'}</th>
-            <th scope="col" className="text-right font-normal">{isEn ? 'Subtotal' : '小计'}</th>
-          </tr>
-        </thead>
-        <tbody>
-          {approval.lines.map(line => (
-            <tr key={line.sku_id} data-approval-line={line.sku_id}>
-              <td className="py-0.5">{line.name || line.sku_id}<span className="block text-muted-foreground">{productVariant(line.attributes, line.sku_id)}</span></td>
-              <td className="py-0.5 text-right">{line.quantity}</td>
-              <td className="py-0.5 text-right">{formatMinor(line.unit_price_minor)}</td>
-              <td className="py-0.5 text-right">{formatMinor(line.subtotal_minor)}</td>
+      <div className="mt-2 max-w-full overflow-x-auto">
+        <table className="w-full text-xs">
+          <thead>
+            <tr className="text-muted-foreground">
+              <th scope="col" className="text-left font-normal">{isEn ? 'Item' : '商品'}</th>
+              <th scope="col" className="text-right font-normal">{isEn ? 'Qty' : '数量'}</th>
+              <th scope="col" className="text-right font-normal">{isEn ? 'Unit price' : '单价'}</th>
+              <th scope="col" className="text-right font-normal">{isEn ? 'Subtotal' : '小计'}</th>
             </tr>
-          ))}
-        </tbody>
-      </table>
+          </thead>
+          <tbody>
+            {approval.lines.map(line => (
+              <tr key={line.sku_id} data-approval-line={line.sku_id}>
+                <td className="min-w-16 py-0.5 pr-1 [overflow-wrap:anywhere]">{line.name || line.sku_id}<span className="block text-muted-foreground">{productVariant(line.attributes, line.sku_id, isEn)}</span></td>
+                <td className="whitespace-nowrap py-0.5 pl-1 text-right">{line.quantity}</td>
+                <td className="whitespace-nowrap py-0.5 pl-1 text-right">{formatMinor(line.unit_price_minor)}</td>
+                <td className="whitespace-nowrap py-0.5 pl-1 text-right">{formatMinor(line.subtotal_minor)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
       <p className="mt-2 text-sm font-medium">
         {isEn ? 'Total: ' : '合计：'}
         <span data-approval-total>{formatMinor(approval.total_minor)}</span>

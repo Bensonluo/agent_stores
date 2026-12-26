@@ -1,10 +1,18 @@
 """Reference snapshots supplied to answer generation, not claim verification."""
 
+import hashlib
+import json
 from typing import Annotated, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 CitationText = Annotated[str, Field(max_length=512)]
+
+
+def faq_version(faq_id: str, question: str, answer: str) -> str:
+    """Identify the exact FAQ revision shared by the catalog and chat."""
+    body = json.dumps([faq_id, question, answer], ensure_ascii=False).encode()
+    return f"sha256:{hashlib.sha256(body).hexdigest()}"
 
 
 class SourceCitation(BaseModel):

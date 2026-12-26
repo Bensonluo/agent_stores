@@ -1,6 +1,7 @@
 """Policy subquestions use the existing FAQ, retrieval and generation nodes."""
 
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
@@ -14,7 +15,7 @@ from app.services.llm.base import LLMResponse
 from app.services.retrieval.vector_base import SearchResult
 
 
-def _service(*, faq=None, search=None, llm=None):
+def _service(*, faq: Any = None, search: Any = None, llm: Any = None) -> ChatService:
     graph = build_dialogue_graph(
         intent_detector=RuleBasedIntentDetector(),
         slot_filler=None,
@@ -23,7 +24,7 @@ def _service(*, faq=None, search=None, llm=None):
         llm_service=llm,
         faq_service=faq,
     )
-    assert graph._policy_node_factory is not None
+    assert getattr(graph, "_policy_node_factory", None) is not None
     return ChatService(graph=graph)
 
 
@@ -45,9 +46,13 @@ async def test_policy_faq_hit_uses_real_faq_node_and_skips_retrieval():
 
 
 async def test_mixed_policy_uses_public_demo_faq_and_its_citation():
-    faq = SimpleNamespace(match=AsyncMock(return_value=SimpleNamespace(
-        faq_id="delivery_scope", question="配送范围和运费", answer="满 99 元包邮。"
-    )))
+    faq = SimpleNamespace(
+        match=AsyncMock(
+            return_value=SimpleNamespace(
+                faq_id="delivery_scope", question="配送范围和运费", answer="满 99 元包邮。"
+            )
+        )
+    )
     answer, citations = await _service(faq=faq).answer_policy_question("运费多少", 1, 1)
     assert "模拟报价" in answer
     assert "99" not in answer
@@ -98,6 +103,8 @@ async def test_policy_rag_empty_and_failure_are_not_guessed(failed):
 async def test_opened_product_question_falls_back_to_cited_general_returns_policy(monkeypatch):
     monkeypatch.setattr("app.services.chat.chat_service.settings.FAQ_ENABLED", True)
     search = SimpleNamespace(search=AsyncMock(return_value=[]))
-    answer, citations = await _service(search=search).answer_policy_question("耳机拆封试听后能退吗？", 1, 1)
+    answer, citations = await _service(search=search).answer_policy_question(
+        "耳机拆封试听后能退吗？", 1, 1
+    )
     assert "具体商品拆封后是否可退，请先核实" in answer
     assert citations[0]["faq_id"] == "guest_returns_policy"

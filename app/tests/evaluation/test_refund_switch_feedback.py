@@ -62,6 +62,7 @@ async def test_unavailable_refund_switch_explains_previous_cancellation(
             owner = await db.scalar(
                 select(ChatSession.user_id).where(ChatSession.id == browser["session"]["id"])
             )
+            assert owner is not None
         target_id = (await shop.service.start(owner)).purchase_id
     else:
         target_id = str(uuid4())
@@ -95,6 +96,7 @@ async def test_switch_refund_target_confirms_only_the_new_order(
         owner = await db.scalar(
             select(ChatSession.user_id).where(ChatSession.id == browser["session"]["id"])
         )
+        assert owner is not None
     start = await shop.service.start(owner)
     cart = await shop.service.update_cart_lines(
         owner, start.purchase_id, [CartLineSelection(sku_id="ANC-02", quantity=1)], start.version
@@ -141,6 +143,7 @@ async def test_natural_language_order_switch_overrides_wrong_model_target(
         owner = await db.scalar(
             select(ChatSession.user_id).where(ChatSession.id == browser["session"]["id"])
         )
+        assert owner is not None
     start = await shop.service.start(owner)
     cart = await shop.service.update_cart_lines(
         owner, start.purchase_id, [CartLineSelection(sku_id="ANC-02", quantity=1)], start.version

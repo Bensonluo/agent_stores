@@ -338,6 +338,11 @@ class ChatMessagePersister:
                             message_id=msg.id,
                             status=_stored_processing_status(msg.status),
                             user_rating=msg.user_rating,
+                            recent_orders=(
+                                metadata.get("recent_orders", [])
+                                if msg.role == MessageRole.ASSISTANT
+                                else []
+                            ),
                             ui=(
                                 metadata.get("commerce_ui")
                                 if msg.role == MessageRole.ASSISTANT

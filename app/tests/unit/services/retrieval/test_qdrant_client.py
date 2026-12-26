@@ -835,9 +835,10 @@ class TestLegacySearchFallback:
 
     @staticmethod
     def _not_found() -> Any:
+        from httpx import Headers
         from qdrant_client.http.exceptions import UnexpectedResponse
 
-        return UnexpectedResponse(404, "Not Found", b"", {"content-type": "text/plain"})
+        return UnexpectedResponse(404, "Not Found", b"", Headers({"content-type": "text/plain"}))
 
     @pytest.mark.asyncio
     async def test_search_falls_back_to_legacy_endpoint_and_latches(self):
@@ -884,6 +885,7 @@ class TestLegacySearchFallback:
             await client.search(VectorSearchRequest("second query", top_k=1))
 
         assert [(r.document_id, r.score) for r in results] == [("doc1", 0.91)]
+        assert results[0].metadata is not None
         assert results[0].metadata["chunk_id"] == "chunk1"
         # The unsupported API is probed once per process, then never again.
         assert mock_client.query_points.await_count == 1

@@ -424,6 +424,21 @@ class ChatRequest(BaseModel):
     include_completion: bool = Field(False, description="Emit committed reply identity in SSE")
 
 
+def order_links(value: object) -> list[dict[str, str]]:
+    """Return only the identifiers needed for a read-only order lookup."""
+    if not isinstance(value, list):
+        return []
+    return [
+        {"purchase_id": row["purchase_id"], "order_id": row["order_id"]}
+        for row in value[:10]
+        if isinstance(row, dict)
+        and all(
+            isinstance(row.get(key), str) and 0 < len(row[key]) <= 128
+            for key in ("purchase_id", "order_id")
+        )
+    ]
+
+
 class ChatResponse(BaseModel):
     """Chat message response."""
 
@@ -468,6 +483,7 @@ class ChatResponse(BaseModel):
     message_id: int | None = None
     status: str | None = None
     ui: dict[str, Any] | None = None
+    recent_orders: list[dict[str, str]] = Field(default_factory=list, max_length=10)
 
 
 class ChatMessageResponse(BaseModel):
@@ -482,6 +498,7 @@ class ChatMessageResponse(BaseModel):
     status: str | None = None
     user_rating: int | None = None
     ui: dict[str, Any] | None = None
+    recent_orders: list[dict[str, str]] = Field(default_factory=list, max_length=10)
 
 
 class ChatHistoryResponse(BaseModel):
@@ -839,6 +856,7 @@ async def get_chat_history(
                     sources=msg.sources if isinstance(msg.sources, list) else None,
                     user_rating=_stored_user_rating(msg),
                     ui=_stored_commerce_ui(getattr(msg, "ui", None)),
+                    recent_orders=order_links(getattr(msg, "recent_orders", None)),
                     **_stored_message_fields(msg),
                     citations=[
                         SourceCitation.model_validate(citation)

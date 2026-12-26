@@ -31,6 +31,8 @@ def test_categories_publish_the_authoritative_taxonomy(client: TestClient) -> No
     assert monitor["description"]
     sizes = next(attribute for attribute in monitor["attributes"] if attribute["name"] == "尺寸")
     assert sizes["allowed_values"] == ["24英寸", "27英寸", "32英寸", "34英寸"]
+    colors = next(attribute for attribute in monitor["attributes"] if attribute["name"] == "颜色")
+    assert colors["allowed_values"] == ["黑色", "白色", "银色", "灰色"]
 
 
 def test_category_facts_carry_no_alias_routing(client: TestClient) -> None:
@@ -68,7 +70,8 @@ def test_core_taxonomy_matches_the_published_catalog() -> None:
         spec = next(spec for spec in CATEGORIES if spec.category_id == category.category_id)
         assert category.description == spec.blurb
         assert [(a.name, tuple(a.allowed_values)) for a in category.attributes] == [
-            (key, values) for key, values in spec.attrs
+            *spec.attrs,
+            (spec.variant_key, spec.variant_values),
         ]
 
 

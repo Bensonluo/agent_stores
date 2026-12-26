@@ -9,7 +9,7 @@ from app.tests.evaluation.test_guest_commerce_flow import shop as shop
 from app.tests.evaluation.test_guest_commerce_flow import visitors as visitors
 
 
-def use_catalog_taxonomy(shop: ShopHttp) -> None:
+def use_catalog_taxonomy(shop: ShopHttp, monkeypatch: pytest.MonkeyPatch) -> None:
     async def categories(_owner, *, category_ids=None):
         taxonomy = default_taxonomy()
         if category_ids is not None:
@@ -20,11 +20,12 @@ def use_catalog_taxonomy(shop: ShopHttp) -> None:
             )
         return taxonomy
 
-    shop.port.catalog_categories = categories
+    monkeypatch.setattr(shop.port, "catalog_categories", categories)
 
 
 async def test_natural_recommendation_exposes_same_distinct_models_to_planner_and_visitor(
     shop: ShopHttp,
+    monkeypatch: pytest.MonkeyPatch,
 ):
     catalog = VirtualCatalog()
 
@@ -35,7 +36,7 @@ async def test_natural_recommendation_exposes_same_distinct_models_to_planner_an
             query=query, filters=filters, sort=sort, page_size=page_size, page_token=page_token
         )
 
-    shop.port.search_products = search
+    monkeypatch.setattr(shop.port, "search_products", search)
     browser = await _boot(shop.browsers.first)
     response = await _chat(
         shop.browsers.first,
@@ -57,8 +58,10 @@ async def test_natural_recommendation_exposes_same_distinct_models_to_planner_an
     assert all(item["sku_id"] in tool_response for item in items)
 
 
-async def test_visitor_and_planner_see_evidence_backed_conflicts(shop: ShopHttp):
-    use_catalog_taxonomy(shop)
+async def test_visitor_and_planner_see_evidence_backed_conflicts(
+    shop: ShopHttp, monkeypatch: pytest.MonkeyPatch
+):
+    use_catalog_taxonomy(shop, monkeypatch)
     catalog = VirtualCatalog()
 
     async def search(
@@ -68,7 +71,7 @@ async def test_visitor_and_planner_see_evidence_backed_conflicts(shop: ShopHttp)
             query=query, filters=filters, sort=sort, page_size=page_size, page_token=page_token
         )
 
-    shop.port.search_products = search
+    monkeypatch.setattr(shop.port, "search_products", search)
     browser = await _boot(shop.browsers.first)
     evidence = "主动降噪耳机"
     shop.provider.plans.extend(
@@ -122,11 +125,11 @@ async def test_visitor_and_planner_see_evidence_backed_conflicts(shop: ShopHttp)
 
 @pytest.mark.parametrize("stream", [False, True])
 async def test_selected_comparison_preserves_verified_conflicts_across_turns(
-    shop: ShopHttp, stream: bool
+    shop: ShopHttp, monkeypatch: pytest.MonkeyPatch, stream: bool
 ):
     from app.tests.evaluation.test_guest_commerce_flow import _BROWSER, _scope, _turn_payload
 
-    use_catalog_taxonomy(shop)
+    use_catalog_taxonomy(shop, monkeypatch)
     catalog = VirtualCatalog()
 
     async def search(
@@ -137,10 +140,12 @@ async def test_selected_comparison_preserves_verified_conflicts_across_turns(
         )
 
     async def product(_owner, sku):
-        return catalog.materialize(catalog.parse_sku_id(sku))
+        index = catalog.parse_sku_id(sku)
+        assert index is not None
+        return catalog.materialize(index)
 
-    shop.port.search_products = search
-    shop.port.get_product = product
+    monkeypatch.setattr(shop.port, "search_products", search)
+    monkeypatch.setattr(shop.port, "get_product", product)
     browser = await _boot(shop.browsers.first)
     evidence = "主动降噪耳机"
     shop.provider.plans.extend(
@@ -213,8 +218,10 @@ async def test_selected_comparison_preserves_verified_conflicts_across_turns(
     assert "不符合降噪要求" in text
 
 
-async def test_old_unverified_requirement_is_not_reestablished_by_later_search(shop: ShopHttp):
-    use_catalog_taxonomy(shop)
+async def test_old_unverified_requirement_is_not_reestablished_by_later_search(
+    shop: ShopHttp, monkeypatch: pytest.MonkeyPatch
+):
+    use_catalog_taxonomy(shop, monkeypatch)
     catalog = VirtualCatalog()
 
     async def search(
@@ -224,7 +231,7 @@ async def test_old_unverified_requirement_is_not_reestablished_by_later_search(s
             query=query, filters=filters, sort=sort, page_size=page_size, page_token=page_token
         )
 
-    shop.port.search_products = search
+    monkeypatch.setattr(shop.port, "search_products", search)
     browser = await _boot(shop.browsers.first)
     shop.provider.plans.extend(
         [
@@ -255,8 +262,10 @@ async def test_old_unverified_requirement_is_not_reestablished_by_later_search(s
     assert all(not item.get("requirement_conflicts") for item in items)
 
 
-async def test_current_explicit_requirement_applies_to_comparison_candidates(shop: ShopHttp):
-    use_catalog_taxonomy(shop)
+async def test_current_explicit_requirement_applies_to_comparison_candidates(
+    shop: ShopHttp, monkeypatch: pytest.MonkeyPatch
+):
+    use_catalog_taxonomy(shop, monkeypatch)
     catalog = VirtualCatalog()
 
     async def search(
@@ -266,7 +275,7 @@ async def test_current_explicit_requirement_applies_to_comparison_candidates(sho
             query=query, filters=filters, sort=sort, page_size=page_size, page_token=page_token
         )
 
-    shop.port.search_products = search
+    monkeypatch.setattr(shop.port, "search_products", search)
     browser = await _boot(shop.browsers.first)
     shop.provider.plans.extend(
         [
@@ -307,8 +316,9 @@ async def test_current_explicit_requirement_applies_to_comparison_candidates(sho
 
 async def test_explicit_requirement_rechecks_restored_multiple_candidates_without_tools(
     shop: ShopHttp,
+    monkeypatch: pytest.MonkeyPatch,
 ):
-    use_catalog_taxonomy(shop)
+    use_catalog_taxonomy(shop, monkeypatch)
     catalog = VirtualCatalog()
 
     async def search(
@@ -319,9 +329,12 @@ async def test_explicit_requirement_rechecks_restored_multiple_candidates_withou
         )
 
     async def product(_owner, sku):
-        return catalog.materialize(catalog.parse_sku_id(sku))
+        index = catalog.parse_sku_id(sku)
+        assert index is not None
+        return catalog.materialize(index)
 
-    shop.port.search_products, shop.port.get_product = search, product
+    monkeypatch.setattr(shop.port, "search_products", search)
+    monkeypatch.setattr(shop.port, "get_product", product)
     browser = await _boot(shop.browsers.first)
     shop.provider.plans.extend(
         [
@@ -362,8 +375,10 @@ async def test_explicit_requirement_rechecks_restored_multiple_candidates_withou
     )
 
 
-async def test_ambiguous_current_revision_does_not_turn_earlier_clause_into_warning(shop: ShopHttp):
-    use_catalog_taxonomy(shop)
+async def test_ambiguous_current_revision_does_not_turn_earlier_clause_into_warning(
+    shop: ShopHttp, monkeypatch: pytest.MonkeyPatch
+):
+    use_catalog_taxonomy(shop, monkeypatch)
     catalog = VirtualCatalog()
 
     async def search(
@@ -373,7 +388,7 @@ async def test_ambiguous_current_revision_does_not_turn_earlier_clause_into_warn
             query=query, filters=filters, sort=sort, page_size=page_size, page_token=page_token
         )
 
-    shop.port.search_products = search
+    monkeypatch.setattr(shop.port, "search_products", search)
     browser = await _boot(shop.browsers.first)
     shop.provider.plans.extend(
         [
@@ -403,9 +418,9 @@ async def test_ambiguous_current_revision_does_not_turn_earlier_clause_into_warn
 
 @pytest.mark.parametrize("prior", ["不需要主动降噪", "最好主动降噪耳机"])
 async def test_reaffirmation_does_not_convert_previous_negation_to_a_requirement(
-    shop: ShopHttp, prior: str
+    shop: ShopHttp, monkeypatch: pytest.MonkeyPatch, prior: str
 ):
-    use_catalog_taxonomy(shop)
+    use_catalog_taxonomy(shop, monkeypatch)
     catalog = VirtualCatalog()
 
     async def search(
@@ -415,7 +430,7 @@ async def test_reaffirmation_does_not_convert_previous_negation_to_a_requirement
             query=query, filters=filters, sort=sort, page_size=page_size, page_token=page_token
         )
 
-    shop.port.search_products = search
+    monkeypatch.setattr(shop.port, "search_products", search)
     browser = await _boot(shop.browsers.first)
     shop.provider.plans.extend(
         [
@@ -444,8 +459,10 @@ async def test_reaffirmation_does_not_convert_previous_negation_to_a_requirement
     assert all(not item.get("requirement_conflicts") for item in items)
 
 
-async def test_search_before_requirement_update_refreshes_candidates_and_comparison(shop: ShopHttp):
-    use_catalog_taxonomy(shop)
+async def test_search_before_requirement_update_refreshes_candidates_and_comparison(
+    shop: ShopHttp, monkeypatch: pytest.MonkeyPatch
+):
+    use_catalog_taxonomy(shop, monkeypatch)
     catalog = VirtualCatalog()
 
     async def search(
@@ -455,7 +472,7 @@ async def test_search_before_requirement_update_refreshes_candidates_and_compari
             query=query, filters=filters, sort=sort, page_size=page_size, page_token=page_token
         )
 
-    shop.port.search_products = search
+    monkeypatch.setattr(shop.port, "search_products", search)
     browser = await _boot(shop.browsers.first)
     evidence = "主动降噪耳机"
     shop.provider.plans.extend(
@@ -516,6 +533,7 @@ async def test_search_before_requirement_update_refreshes_candidates_and_compari
 
 async def test_search_without_reliable_mapping_stays_unverified_after_context_update(
     shop: ShopHttp,
+    monkeypatch: pytest.MonkeyPatch,
 ):
     catalog = VirtualCatalog()
 
@@ -526,7 +544,7 @@ async def test_search_without_reliable_mapping_stays_unverified_after_context_up
             query=query, filters=filters, sort=sort, page_size=page_size, page_token=page_token
         )
 
-    shop.port.search_products = search
+    monkeypatch.setattr(shop.port, "search_products", search)
     browser = await _boot(shop.browsers.first)
     evidence = "主动降噪耳机"
     shop.provider.plans.extend(
@@ -577,19 +595,27 @@ async def test_search_without_reliable_mapping_stays_unverified_after_context_up
     "repeat_mapping", [None, {"evidence": "用户没说过", "attributes": {"降噪": ["主动降噪"]}}]
 )
 async def test_search_before_context_all_conflict_and_repeat_without_mapping(
-    shop: ShopHttp, repeat_mapping
+    shop: ShopHttp, monkeypatch: pytest.MonkeyPatch, repeat_mapping
 ):
-    use_catalog_taxonomy(shop)
+    use_catalog_taxonomy(shop, monkeypatch)
     catalog = VirtualCatalog()
 
     async def search(
         _owner, query, *, filters=None, sort="relevance", page_size=10, page_token=None
     ):
+        # Pin the all-conflict fixture to provider facts, independent of the
+        # default browse order or how many brands are represented on page one.
+        from app.models.schemas.commerce import CatalogFilters
+
         return catalog.search(
-            query=query, filters=filters, sort=sort, page_size=page_size, page_token=page_token
+            query=query,
+            filters=CatalogFilters(attributes={"降噪": ["无降噪"]}),
+            sort=sort,
+            page_size=page_size,
+            page_token=page_token,
         )
 
-    shop.port.search_products = search
+    monkeypatch.setattr(shop.port, "search_products", search)
     browser = await _boot(shop.browsers.first)
     evidence = "主动降噪耳机"
     shop.provider.plans.extend(
@@ -637,15 +663,17 @@ async def test_search_before_context_all_conflict_and_repeat_without_mapping(
     items = next(block["items"] for block in _ui(data)["blocks"] if block["type"] == "catalog")
     assert items and all(item["requirement_conflicts"][0]["actual"] == "无降噪" for item in items)
     assert "不符合降噪要求" in str(data)
+    assert "以下商品不符合必要条件，仅供对比" in data["content"]
+    assert "\n商品：" not in data["content"]
 
 
 @pytest.mark.parametrize(
     "first_value,latest_value", [("无降噪", "主动降噪"), ("主动降噪", "无降噪")]
 )
 async def test_requirement_refresh_uses_latest_facts_after_repeated_search(
-    shop: ShopHttp, first_value, latest_value
+    shop: ShopHttp, monkeypatch: pytest.MonkeyPatch, first_value, latest_value
 ):
-    use_catalog_taxonomy(shop)
+    use_catalog_taxonomy(shop, monkeypatch)
     catalog = VirtualCatalog()
     calls = 0
 
@@ -667,7 +695,7 @@ async def test_requirement_refresh_uses_latest_facts_after_repeated_search(
             }
         )
 
-    shop.port.search_products = search
+    monkeypatch.setattr(shop.port, "search_products", search)
     browser = await _boot(shop.browsers.first)
     evidence = "主动降噪耳机"
     shop.provider.plans.extend(
@@ -717,13 +745,18 @@ async def test_requirement_refresh_uses_latest_facts_after_repeated_search(
 
 @pytest.mark.parametrize("stream", [False, True])
 async def test_conflicting_model_prose_is_not_shown_with_known_mismatch(
-    shop: ShopHttp, monkeypatch, stream
+    shop: ShopHttp, monkeypatch: pytest.MonkeyPatch, stream
 ):
     from app.services.llm.base import LLMResponse
     from app.tests.evaluation.test_guest_commerce_flow import _turn_payload
 
-    use_catalog_taxonomy(shop)
+    use_catalog_taxonomy(shop, monkeypatch)
     catalog = VirtualCatalog()
+    first_page = catalog.search(query="耳机", page_size=5).items
+    selected_skus = [
+        next(item.sku_id for item in first_page if item.attributes["降噪"] == value)
+        for value in ("无降噪", "主动降噪")
+    ]
 
     async def search(
         _owner, query, *, filters=None, sort="relevance", page_size=10, page_token=None
@@ -732,7 +765,7 @@ async def test_conflicting_model_prose_is_not_shown_with_known_mismatch(
             query=query, filters=filters, sort=sort, page_size=page_size, page_token=page_token
         )
 
-    shop.port.search_products = search
+    monkeypatch.setattr(shop.port, "search_products", search)
     original = shop.provider.generate_with_tools
 
     async def model(messages, tools):
@@ -771,7 +804,7 @@ async def test_conflicting_model_prose_is_not_shown_with_known_mismatch(
             {
                 "tool": "compare_products",
                 "arguments": {
-                    "sku_ids": ["SKU-00007168", "SKU-00007172"],
+                    "sku_ids": selected_skus,
                     "attribute_keys": ["降噪"],
                 },
             },
@@ -781,4 +814,8 @@ async def test_conflicting_model_prose_is_not_shown_with_known_mismatch(
     _, content = _turn_payload(response, stream=stream)
     assert "这款无降噪耳机满足主动降噪" not in content
     assert "不符合降噪要求" in content
-    assert "SKU-00007168" in content and "SKU-00007172" in content
+    assert all(sku in content for sku in selected_skus)
+    assert "商品对比：" in content
+    regular, conflicts = content.split("以下商品不符合必要条件，仅供对比：")
+    assert selected_skus[0] not in regular.split("\n商品：")[-1]
+    assert selected_skus[0] in conflicts

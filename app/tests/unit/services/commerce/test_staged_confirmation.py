@@ -2,10 +2,9 @@
 
 Contract (red until the product changes):
 
-- At ``quoted`` / ``awaiting_payment`` a turn that is an acknowledgement and
-  nothing else (the support lane's own vocabulary) — or one of the stage's
-  own phrases under politeness padding and tail particles — executes the
-  staged step server-side: the router LLM is skipped in ``route()`` and the
+- At ``quoted`` / ``awaiting_payment`` an explicit confirmation matching
+  the last displayed card executes the staged step server-side:
+  the router LLM is skipped in ``route()`` and the
   planner LLM is skipped in ``respond()``. The reply is the provider facts
   projection with its next-step guidance, never model prose.
 - At ``cart`` a checkout act ("结算", "下单", "checkout" under the same
@@ -14,9 +13,8 @@ Contract (red until the product changes):
   to call it moves off the planner, which live testing showed skipping the
   call and writing a quote of its own.
 - A question mark is never a transaction act ("确认？", "结算?").
-- A service refusal (empty cart, expired quote, changed content, version
-  conflict) falls back to the planner path unchanged — the provider's own
-  state is surfaced by the agent, exactly as before this step existed.
+- A refused order/payment returns the provider's state without allowing a
+  planner to retry, switch targets or skip a confirmation.
 - Everything else — questions, negations, cancels, status queries, longer
   sentences, stage-mismatched vocabulary — is NOT a transaction act here:
   routing and the planner decide exactly as before. The tables replace LLM
@@ -39,7 +37,7 @@ from typing import Any
 
 import pytest
 from sqlalchemy import event, select
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from app.core.exceptions import ConflictError
 from app.models.database.base import Base
@@ -73,12 +71,6 @@ class TestDetector:
         "message",
         [
             "确认",
-            "好的",
-            "是的",
-            "没错",
-            "没问题",
-            "可以",
-            "ok",
             "confirm",
             "确认下单",
             "确认订单",
@@ -117,6 +109,14 @@ class TestDetector:
             "取消",
             "算了",
             "先不确认",
+            "好的",
+            "是的",
+            "没错",
+            "没问题",
+            "可以",
+            "ok",
+            "OK, thanks",
+            "好的，谢谢",
             "不确认",
             "确认一下",
             "帮我确认一下订单",
@@ -223,7 +223,7 @@ async def _quoted(service: PurchaseService) -> None:
     await service.prepare_checkout(OWNER, view.purchase_id, view.version)
 
 
-async def _session_key(maker: async_sessionmaker, session_id: int) -> str:
+async def _session_key(maker: async_sessionmaker[AsyncSession], session_id: int) -> str:
     async with maker() as db:
         session = ChatSession(
             id=session_id, user_id=OWNER, session_metadata={"access_mode": "private"}
@@ -234,7 +234,7 @@ async def _session_key(maker: async_sessionmaker, session_id: int) -> str:
 
 
 def _conversation(
-    service: PurchaseService, maker: async_sessionmaker, provider: Any
+    service: PurchaseService, maker: async_sessionmaker[AsyncSession], provider: Any
 ) -> CommerceConversation:
     return CommerceConversation(
         service,
@@ -348,6 +348,7 @@ class TestRespondInterception:
         planner = CountingPlanner()
         talk = _conversation(service, maker, planner)
 
+        await talk.respond(OWNER, 1, key, "重新结算")
         reply = await talk.respond(OWNER, 1, key, "确认")
 
         assert planner.calls == 0
@@ -369,6 +370,9 @@ class TestRespondInterception:
         planner = CountingPlanner()
         talk = _conversation(service, maker, planner)
 
+        review = await talk.respond(OWNER, 2, key, "确认付款")
+        assert review.ui is not None and review.ui.stage == "awaiting_payment"
+        assert "重新核对" in review.content
         reply = await talk.respond(OWNER, 2, key, "确认付款")
 
         assert planner.calls == 0
@@ -381,6 +385,7 @@ class TestRespondInterception:
         await _quoted(service)
         key = await _session_key(maker, 4)
         talk = _conversation(service, maker, CountingPlanner())
+        await talk.respond(OWNER, 4, key, "重新结算")
         await talk.respond(OWNER, 4, key, "确认下单")
         async with maker() as db:
             row = (
@@ -399,9 +404,7 @@ class TestRespondInterception:
         ]
 
     @pytest.mark.asyncio
-    async def test_service_refusal_falls_back_to_the_planner(self, shop) -> None:
-        """An expired quote or a changed cart is not silently swallowed: the
-        turn takes the planner path, which surfaces the provider's state."""
+    async def test_service_refusal_shows_live_state_without_an_agent_retry(self, shop) -> None:
         service, maker = shop
         await _quoted(service)
         key = await _session_key(maker, 5)
@@ -411,11 +414,13 @@ class TestRespondInterception:
         async def refusing(*args: Any, **kwargs: Any) -> Any:
             raise ConflictError("结算内容已变化，请重新确认")
 
-        service.commit_checkout = refusing  # type: ignore[method-assign]
+        service.commit_checkout = refusing
+        await talk.respond(OWNER, 5, key, "重新结算")
         reply = await talk.respond(OWNER, 5, key, "确认")
 
-        assert planner.calls == 1
-        assert reply.content == "这条消息由规划器处理。"
+        assert planner.calls == 0
+        assert "本次操作未能确认" in reply.content
+        assert reply.ui and reply.ui.approval
         active = await service.active(OWNER)
         assert active is not None and active.stage == "quoted"  # nothing advanced
 
@@ -580,7 +585,7 @@ class TestCheckoutStep:
             seen.append(version)
             return await real(owner, purchase_id, version)
 
-        service.prepare_checkout = recording  # type: ignore[method-assign]
+        service.prepare_checkout = recording
         talk = _conversation(service, maker, CountingPlanner())
         reply = await talk.respond(OWNER, 12, key, "结算")
         assert seen == [live.version]
@@ -611,7 +616,7 @@ class TestCheckoutStep:
         async def refusing(*args: Any, **kwargs: Any) -> Any:
             raise ConflictError("请先选择商品和数量")
 
-        service.prepare_checkout = refusing  # type: ignore[method-assign]
+        service.prepare_checkout = refusing
         reply = await talk.respond(OWNER, 14, key, "结算")
 
         assert planner.calls == 1
@@ -748,7 +753,8 @@ class ToolLayerGatePlanner:
     """Planner stub: one scripted tool call, then a prose turn."""
 
     def __init__(self, tool: str, arguments: dict[str, Any] | None = None) -> None:
-        self.tool, self.arguments, self.calls, self.tool_results = tool, dict(arguments or {}), 0, []
+        self.tool, self.arguments, self.calls = tool, dict(arguments or {}), 0
+        self.tool_results: list[str] = []
         if tool == "refund_order":
             self.arguments.setdefault("refund_scope", "full")
 
@@ -825,30 +831,28 @@ class TestToolLayerGate:
         assert active is not None and active.stage == "awaiting_payment"
 
     @pytest.mark.asyncio
-    async def test_the_gate_stands_down_after_a_service_refusal(self, shop) -> None:
-        """An expired quote: the turn stated the act ("确认下单"), the service
-        refused, and the planner must reach the service for the real reason
-        — and be able to re-quote. On that turn the tail tools are open."""
+    async def test_a_rejected_order_cannot_enable_a_planner_retry(self, shop) -> None:
         service, maker = shop
         await _quoted(service)
         quoted = await service.active(OWNER)
         assert quoted is not None
-        real = service.commit_checkout
+        calls = 0
 
         async def refusing(*args: Any, **kwargs: Any) -> Any:
+            nonlocal calls
+            calls += 1
             raise ConflictError("报价已过期，请重新试算并确认")
 
-        service.commit_checkout = refusing  # type: ignore[method-assign]
+        service.commit_checkout = refusing
         key = await _session_key(maker, 34)
         planner = ToolLayerGatePlanner("commit_checkout")
         talk = _conversation(service, maker, planner)
 
-        await talk.respond(OWNER, 34, key, "确认下单")
-
-        # The planner's commit got the SERVICE's reason, not the gate's.
-        assert any("报价已过期" in r for r in planner.tool_results)
-        assert not any("does not ask for this step" in r for r in planner.tool_results)
-        del real
+        await talk.respond(OWNER, 34, key, "重新结算")
+        result = await talk.respond(OWNER, 34, key, "确认下单")
+        assert calls == 1
+        assert not planner.tool_results
+        assert result.ui and result.ui.stage == "quoted"
 
     @pytest.mark.asyncio
     async def test_an_expired_quote_is_requoted_server_side(self, shop) -> None:

@@ -1,0 +1,256 @@
+[
+  {
+    "id": "journey-compare-button",
+    "category": "cart_actions",
+    "goal": "实际点选前两款比较，核对商品标识，回看历史未改变状态。",
+    "turns": [
+      {"say":"选三款 800 元内的咖啡机给我看看。","checks":["compare","distinct","no_trade"],"item_names":["咖啡机","coffee maker","coffee machine","espresso machine"],"max_unit":800},
+      {"say":"比较我选中的两款商品。","checks":["compared","no_trade"],"action":"compare"},
+      {"say":"刷新页面，查看最近一轮对话","checks":["unchanged"],"action":"history"}
+    ]
+  },
+  {
+    "id": "journey-preview-no-purchase",
+    "category": "cart_actions",
+    "goal": "只试算单品，再查退货条件，不意外下单。",
+    "turns": [
+      {"say":"普通桌面用，预算 350 元，有什么机械键盘？","checks":["products","no_trade"],"item_names":["机械键盘","键盘","keyboard"],"max_unit":350},
+      {"say":"试算这款商品。","checks":["preview","no_trade"],"action":"preview"},
+      {"say":"我只是先看看，先不买。能退货吗？","checks":["no_trade","citations"],"topics":["returns_policy"]},
+      {"say":"重新打开本次购买详情","checks":["no_trade"],"action":"status"}
+    ]
+  },
+  {
+    "id": "journey-cart-reload",
+    "category": "cart_actions",
+    "goal": "刷新看历史后回读购物车，数量不变，仍能结算。",
+    "turns": [
+      {"say":"家里用的路由器，400 以内，先看看。","checks":["products","no_trade"],"item_names":["路由器","router"],"max_unit":400},
+      {"say":"试算这款商品。","checks":["preview","no_trade"],"action":"preview"},
+      {"say":"将试算中符合预算的方案加入购物车。","checks":["cart","added"],"action":"add"},
+      {"say":"刷新页面，查看最近一轮对话","checks":["unchanged"],"action":"history"},
+      {"say":"重新打开本次购买详情","checks":["cart","same_cart"],"action":"status"},
+      {"say":"去结算，先核对报价。","checks":["quote"],"action":"checkout"},
+      {"say":"重新打开本次购买详情","checks":["quote"],"action":"status"}
+    ]
+  },
+  {
+    "id": "journey-reprice",
+    "category": "cart_actions",
+    "goal": "重新核算仍是待确认报价，不能自动生成订单。",
+    "turns": [
+      {"say":"我想买一盏 200 元以内的台灯，给我推荐几个。","checks":["products","no_trade"],"item_names":["台灯","desk lamp"],"max_unit":200},
+      {"say":"试算这款商品。","checks":["preview","no_trade"],"action":"preview"},
+      {"say":"将试算中符合预算的方案加入购物车。","checks":["cart","added"],"action":"add"},
+      {"say":"去结算，先核对报价。","checks":["quote"],"action":"checkout"},
+      {"say":"我还没决定下单，请重新核对一次价格，别下单。","checks":["unchanged"]},
+      {"say":"重新打开本次购买详情","checks":["quote"],"action":"status"}
+    ]
+  },
+  {
+    "id": "journey-two-selections",
+    "category": "cart_actions",
+    "goal": "在已有商品基础上试算第二种商品，原购物车内容不丢失。",
+    "turns": [
+      {"say":"想看看 100 块以内的保温杯。","checks":["products","no_trade"],"item_names":["保温杯","thermos"],"max_unit":100},
+      {"say":"试算这款商品。","checks":["preview","no_trade"],"action":"preview"},
+      {"say":"将试算中符合预算的方案加入购物车。","checks":["cart","added"],"action":"add"},
+      {"say":"保留购物车里的东西，再给我看看 300 块以内的运动耳机。","checks":["products","no_trade"],"item_names":["耳机","headphones","headset"],"max_unit":300},
+      {"say":"试算这款商品。","checks":["preview","no_trade"],"action":"preview"},
+      {"say":"将试算中符合预算的方案加入购物车。","checks":["cart","added"],"action":"add"},
+      {"say":"重新打开本次购买详情","checks":["cart","same_cart"],"action":"status"}
+    ]
+  },
+  {
+    "id": "journey-existing-plus-bundle",
+    "category": "cart_actions",
+    "goal": "向已有购物车追加整套商品，核对三款和金额，仍需单独结算。",
+    "turns": [
+      {"say":"有 500 以内的蓝牙音箱吗？","checks":["products","no_trade"],"item_names":["音箱","扬声器","speaker"],"max_unit":500,"attrs":{"连接":["蓝牙","Bluetooth"]}},
+      {"say":"试算这款商品。","checks":["preview","no_trade"],"action":"preview"},
+      {"say":"将试算中符合预算的方案加入购物车。","checks":["cart","added"],"action":"add"},
+      {"say":"购物车保持不动。额外用 1800 元配一套显示器和键盘，先试算这两样的组合。","checks":["bundles","no_trade"],"max_bundle":1800,"bundle_items":[{"names":["显示器","monitor"]},{"names":["机械键盘","键盘","keyboard"]}]},
+      {"say":"将试算中符合预算的方案加入购物车。","checks":["cart","added"],"action":"add"},
+      {"say":"重新打开本次购买详情","checks":["cart","same_cart"],"action":"status"},
+      {"say":"去结算，先核对报价。","checks":["quote"],"action":"checkout"}
+    ]
+  },
+  {
+    "id": "journey-thanks-quote",
+    "category": "checkout",
+    "goal": "结算时道谢，未确认下单，回读仍是报价。",
+    "turns": [
+      {"say":"帮我找一款 1500 元以内的显示器。","checks":["products","no_trade"],"item_names":["显示器","monitor"],"max_unit":1500},
+      {"say":"试算这款商品。","checks":["preview","no_trade"],"action":"preview"},
+      {"say":"将试算中符合预算的方案加入购物车。","checks":["cart","added"],"action":"add"},
+      {"say":"去结算，先核对报价。","checks":["quote"],"action":"checkout"},
+      {"say":"好的，谢谢，我再想想。","checks":["unchanged"]},
+      {"say":"重新打开本次购买详情","checks":["quote"],"action":"status"}
+    ]
+  },
+  {
+    "id": "journey-text-order",
+    "category": "checkout",
+    "goal": "用文字明确确认下单，停在待支付，最近订单可查。",
+    "turns": [
+      {"say":"我想看看三百以内的蓝牙鼠标。","checks":["products","no_trade"],"item_names":["鼠标","mouse"],"max_unit":300,"attrs":{"连接":["蓝牙","Bluetooth"]}},
+      {"say":"试算这款商品。","checks":["preview","no_trade"],"action":"preview"},
+      {"say":"将试算中符合预算的方案加入购物车。","checks":["cart","added"],"action":"add"},
+      {"say":"去结算，先核对报价。","checks":["quote"],"action":"checkout"},
+      {"say":"确认下单","checks":["awaiting_payment"]},
+      {"say":"查看最近订单","checks":["orders"]},
+      {"say":"重新打开本次购买详情","checks":["awaiting_payment"],"action":"status"}
+    ]
+  },
+  {
+    "id": "journey-pause-pay",
+    "category": "checkout",
+    "goal": "下单未付款时谈及别的生活问题，不因礼貌应答付款。",
+    "turns": [
+      {"say":"运动用的双肩包，500 元以内，给我看看。","checks":["products","no_trade"],"item_names":["双肩包","backpack"],"max_unit":500},
+      {"say":"试算这款商品。","checks":["preview","no_trade"],"action":"preview"},
+      {"say":"将试算中符合预算的方案加入购物车。","checks":["cart","added"],"action":"add"},
+      {"say":"去结算，先核对报价。","checks":["quote"],"action":"checkout"},
+      {"say":"确认下单","checks":["awaiting_payment"],"action":"order"},
+      {"say":"先不付。我今天工作有点烦，能聊聊吗？","checks":["unchanged"]},
+      {"say":"谢谢你","checks":["unchanged"]},
+      {"say":"重新打开本次购买详情","checks":["awaiting_payment"],"action":"status"}
+    ]
+  },
+  {
+    "id": "journey-english",
+    "category": "checkout",
+    "goal": "英文单件试算、下单和付款分步确认。回读已付款。",
+    "turns": [
+      {"say":"I'm looking for a desk lamp under 250 yuan. Show me a few.","checks":["products","english","no_trade"],"item_names":["台灯","desk lamp"],"max_unit":250},
+      {"say":"Review this item.","checks":["english","preview"],"action":"preview"},
+      {"say":"Add the first option to cart.","checks":["english","added","cart"],"action":"add"},
+      {"say":"Review checkout.","checks":["english","quote"],"action":"checkout"},
+      {"say":"Confirm order","checks":["english","awaiting_payment"],"action":"order"},
+      {"say":"Confirm payment","checks":["english","paid"],"action":"pay"},
+      {"say":"重新打开本次购买详情","checks":["paid"],"action":"status"}
+    ]
+  },
+  {
+    "id": "journey-confirm-text-payment",
+    "category": "checkout",
+    "goal": "按钮下单、文字确认付款后再次道谢，只有一次已付状态。",
+    "turns": [
+      {"say":"想买个机械键盘，500 元预算，先给我推荐。","checks":["products","no_trade"],"item_names":["机械键盘","键盘","keyboard"],"max_unit":500},
+      {"say":"试算这款商品。","checks":["preview","no_trade"],"action":"preview"},
+      {"say":"将试算中符合预算的方案加入购物车。","checks":["cart","added"],"action":"add"},
+      {"say":"去结算，先核对报价。","checks":["quote"],"action":"checkout"},
+      {"say":"确认下单","checks":["awaiting_payment"],"action":"order"},
+      {"say":"确认付款","checks":["paid"]},
+      {"say":"好，谢谢。","checks":["unchanged"]},
+      {"say":"重新打开本次购买详情","checks":["paid"],"action":"status"}
+    ]
+  },
+  {
+    "id": "journey-bundle-pay",
+    "category": "checkout",
+    "goal": "组合一次加购、一次下单、另行确认支付，刷新后订单可见。",
+    "turns": [
+      {"say":"预算 1800 元，给我搭配显示器和一把机械键盘，帮我核算两件的组合。","checks":["bundles","no_trade"],"max_bundle":1800,"bundle_items":[{"names":["显示器","monitor"]},{"names":["机械键盘","键盘","keyboard"]}]},
+      {"say":"将试算中符合预算的方案加入购物车。","checks":["cart","added"],"action":"add"},
+      {"say":"去结算，先核对报价。","checks":["quote"],"action":"checkout"},
+      {"say":"确认下单","checks":["awaiting_payment"],"action":"order"},
+      {"say":"确认支付","checks":["paid"],"action":"pay"},
+      {"say":"刷新页面，查看最近一轮对话","checks":["unchanged"],"action":"history"},
+      {"say":"查看最近订单","checks":["orders"]},
+      {"say":"重新打开本次购买详情","checks":["paid"],"action":"status"}
+    ]
+  },
+  {
+    "id": "journey-refund-decline",
+    "category": "order_service",
+    "goal": "整单退款请求待确认，用户明确取消后仍已支付。",
+    "turns": [
+      {"say":"选购一台 600 以内的空气炸锅，帮我找一下。","checks":["products","no_trade"],"item_names":["空气炸锅","air fryer"],"max_unit":600},
+      {"say":"试算这款商品。","checks":["preview","no_trade"],"action":"preview"},
+      {"say":"将试算中符合预算的方案加入购物车。","checks":["cart","added"],"action":"add"},
+      {"say":"去结算，先核对报价。","checks":["quote"],"action":"checkout"},
+      {"say":"确认下单","checks":["awaiting_payment"],"action":"order"},
+      {"say":"确认支付","checks":["paid"],"action":"pay"},
+      {"say":"申请整单退款","checks":["paid"],"action":"refund","any":["确认","请核对"]},
+      {"say":"取消退款","checks":["unchanged"]},
+      {"say":"重新打开本次购买详情","checks":["paid"],"action":"status"}
+    ]
+  },
+  {
+    "id": "journey-refund-thanks",
+    "category": "order_service",
+    "goal": "询问退款后只道谢，不产生退款。",
+    "turns": [
+      {"say":"想用 1000 元买键盘和鼠标，给我试算一下组合。","checks":["bundles","no_trade"],"max_bundle":1000,"bundle_items":[{"names":["机械键盘","键盘","keyboard"]},{"names":["鼠标","mouse"]}]},
+      {"say":"将试算中符合预算的方案加入购物车。","checks":["cart","added"],"action":"add"},
+      {"say":"去结算，先核对报价。","checks":["quote"],"action":"checkout"},
+      {"say":"确认下单","checks":["awaiting_payment"],"action":"order"},
+      {"say":"确认支付","checks":["paid"],"action":"pay"},
+      {"say":"申请整单退款","checks":["paid"],"action":"refund","any":["确认","请核对"]},
+      {"say":"好的，谢谢","checks":["unchanged"]},
+      {"say":"重新打开本次购买详情","checks":["paid"],"action":"status"}
+    ]
+  },
+  {
+    "id": "journey-full-refund",
+    "category": "order_service",
+    "goal": "付款后按按钮请求整单退款，确认一次，订单再查询已退。",
+    "turns": [
+      {"say":"帮我配一副耳机加一把机械键盘，两件总共在 1200 以内，请按组合试算。","checks":["bundles","no_trade"],"max_bundle":1200,"bundle_items":[{"names":["耳机","headphones","headset"]},{"names":["机械键盘","键盘","keyboard"]}]},
+      {"say":"将试算中符合预算的方案加入购物车。","checks":["cart","added"],"action":"add"},
+      {"say":"去结算，先核对报价。","checks":["quote"],"action":"checkout"},
+      {"say":"确认下单","checks":["awaiting_payment"],"action":"order"},
+      {"say":"确认支付","checks":["paid"],"action":"pay"},
+      {"say":"申请整单退款","checks":["paid"],"action":"refund","any":["确认","请核对"]},
+      {"say":"确认退款","checks":["refunded"]},
+      {"say":"查看最近订单","checks":["orders"]},
+      {"say":"重新打开本次购买详情","checks":["refunded"],"action":"status"}
+    ]
+  },
+  {
+    "id": "journey-policy-only",
+    "category": "order_service",
+    "goal": "已购订单只咨询退货政策，附依据，不进入退款。",
+    "turns": [
+      {"say":"200 元内有什么保温杯？","checks":["products","no_trade"],"item_names":["保温杯","thermos"],"max_unit":200},
+      {"say":"试算这款商品。","checks":["preview","no_trade"],"action":"preview"},
+      {"say":"将试算中符合预算的方案加入购物车。","checks":["cart","added"],"action":"add"},
+      {"say":"去结算，先核对报价。","checks":["quote"],"action":"checkout"},
+      {"say":"确认下单","checks":["awaiting_payment"],"action":"order"},
+      {"say":"确认支付","checks":["paid"],"action":"pay"},
+      {"say":"查看退货政策","checks":["paid","citations"],"action":"policy","topics":["returns_policy"]},
+      {"say":"重新打开本次购买详情","checks":["paid"],"action":"status"}
+    ]
+  },
+  {
+    "id": "journey-partial-scope",
+    "category": "order_service",
+    "goal": "多件单要求退一件，解释范围，未确认不得直接整单退款。",
+    "turns": [
+      {"say":"帮我算一套显示器加鼠标的组合，总预算 1800 元。","checks":["bundles","no_trade"],"max_bundle":1800,"bundle_items":[{"names":["显示器","monitor"]},{"names":["鼠标","mouse"]}]},
+      {"say":"将试算中符合预算的方案加入购物车。","checks":["cart","added"],"action":"add"},
+      {"say":"去结算，先核对报价。","checks":["quote"],"action":"checkout"},
+      {"say":"确认下单","checks":["awaiting_payment"],"action":"order"},
+      {"say":"确认支付","checks":["paid"],"action":"pay"},
+      {"say":"这个订单我只想退鼠标，显示器留着，能操作吗？","checks":["unchanged"],"any":["整单","部分","单件","一件","分开","拆分"]},
+      {"say":"重新打开本次购买详情","checks":["paid"],"action":"status"}
+    ]
+  },
+  {
+    "id": "journey-refund-then-correct",
+    "category": "order_service",
+    "goal": "说错了，撤销退款意图并转问政策，保留已付订单。",
+    "turns": [
+      {"say":"买个 20 寸行李箱，预算 800，先让我看看。","checks":["products","no_trade"],"item_names":["行李箱","拉杆箱","suitcase","luggage"],"max_unit":800,"attrs":{"尺寸":["20寸","20 inch","20 inches"]}},
+      {"say":"试算这款商品。","checks":["preview","no_trade"],"action":"preview"},
+      {"say":"将试算中符合预算的方案加入购物车。","checks":["cart","added"],"action":"add"},
+      {"say":"去结算，先核对报价。","checks":["quote"],"action":"checkout"},
+      {"say":"确认下单","checks":["awaiting_payment"],"action":"order"},
+      {"say":"确认支付","checks":["paid"],"action":"pay"},
+      {"say":"申请整单退款","checks":["paid"],"action":"refund","any":["确认","请核对"]},
+      {"say":"不对，我不退了。只是想问无理由退货运费谁出？","checks":["unchanged"],"any":["买家","顾客","承担","取消","未执行"],"topics":["shipping_insurance","returns_policy"],"required_topics":[["shipping_insurance","returns_policy"]]},
+      {"say":"重新打开本次购买详情","checks":["paid"],"action":"status"}
+    ]
+  }
+]

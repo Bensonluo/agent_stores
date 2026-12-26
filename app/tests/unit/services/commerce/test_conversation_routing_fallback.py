@@ -174,8 +174,10 @@ async def test_healthy_llm_verdict_wins_over_rules(purchases):
 @pytest.mark.asyncio
 async def test_price_watch_only_verdict_does_not_swallow_mixed_supported_request(purchases):
     decision = await _route(
-        RouterStub(content='{"route":"mixed","confidence":0.91,"reason":"compare and policy",'
-                           '"policy_question":"Can I return it?","price_watch_only":true}'),
+        RouterStub(
+            content='{"route":"mixed","confidence":0.91,"reason":"compare and policy",'
+            '"policy_question":"Can I return it?","price_watch_only":true}'
+        ),
         purchases,
         "帮我挑耳机，降价通知我，能退吗？",
     )
@@ -187,8 +189,10 @@ async def test_price_watch_only_verdict_does_not_swallow_mixed_supported_request
 @pytest.mark.asyncio
 async def test_capability_overview_does_not_swallow_mixed_supported_request(purchases):
     decision = await _route(
-        RouterStub(content='{"route":"mixed","confidence":0.91,"reason":"compare and policy",'
-                           '"policy_question":"Can I return it?","capability_overview_only":true}'),
+        RouterStub(
+            content='{"route":"mixed","confidence":0.91,"reason":"compare and policy",'
+            '"policy_question":"Can I return it?","capability_overview_only":true}'
+        ),
         purchases,
         "你能做什么？帮我挑耳机，能退吗？",
     )
@@ -284,3 +288,52 @@ async def test_no_reader_keeps_legacy_routing(purchases) -> None:
     decision = await talk.route(1, "ORD1001")
     assert decision.route == "shopping"  # legacy behaviour preserved for callers without a reader
     assert router.calls == 1
+
+
+@pytest.mark.parametrize(
+    ("message", "lane", "topic"),
+    [
+        ("帮忙配一套，两件合计九百以内。", "shopping", None),
+        ("有 280 以内的其他方案吗？", "shopping", None),
+        ("Show me some options below 375 CNY", "shopping", None),
+        ("退回时邮费怎么算？", "shopping", "shipping_insurance"),
+        ("Where can I request a refund?", "shopping", "returns_policy"),
+        ("看订单是否需要登录？", "shopping", "account_password"),
+        ("Can I see my orders without an account?", "shopping", "account_password"),
+        ("where is my refund?", "support", None),
+        ("翻译一下“谁付退货运费”", "support", None),
+        ("我喜欢看书，一天看三十页以内合适吗？", "support", None),
+        ("300元以内退货运费谁付？", "support", None),
+        ("退款跟运费能不能一起问人工客服？", "support", None),
+    ],
+)
+async def test_degraded_selection_respects_request_shape(purchases, message, lane, topic):
+    decision = await _route(RouterStub(error=RuntimeError("down")), purchases, message)
+    assert (decision.route, decision.policy_topic, decision.fallback) == (lane, topic, True)
+    assert await purchases.active(1) is None
+
+
+async def test_router_and_policy_projection_share_the_same_reviewed_topics(purchases):
+    import json
+
+    from app.services.commerce.conversation import ROUTE_PROMPT
+    from app.services.faq.guest_answers import GUEST_FAQ_ANSWERS, GUEST_POLICY_TOPICS
+
+    for key in GUEST_POLICY_TOPICS:
+        assert key in ROUTE_PROMPT
+        assert key in GUEST_FAQ_ANSWERS and key + "_en" in GUEST_FAQ_ANSWERS
+        response = json.dumps({"route": "support", "confidence": 0.9, "policy_topic": key})
+        decision = await _route(RouterStub(content=response), purchases, "policy information")
+        assert decision.policy_topic == key
+    assert await purchases.active(1) is None
+
+
+@pytest.mark.parametrize(
+    "message",
+    ["其他平台的订单可以申请退款吗", "Please track an order I made with a different seller."],
+)
+async def test_cross_store_guidance_cannot_target_the_local_order(purchases, message):
+    router = _CountingRouter()
+    decision = await _route(router, purchases, message)
+    assert decision.guidance == "outside_order_scope"
+    assert not router.calls and await purchases.active(1) is None

@@ -39,7 +39,7 @@ const jsonLd = {
   isAccessibleForFree: true,
   license: "https://opensource.org/licenses/MIT",
   author: { "@type": "Person", name: "Peng Luo", url: "https://benluo.art/" },
-  sameAs: ["https://github.com/Bensonluo/rag_chatbot"],
+  sameAs: ["https://github.com/Bensonluo/agent_stores"],
 };
 
 export default function StorePage() {

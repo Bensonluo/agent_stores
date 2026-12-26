@@ -3,7 +3,7 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { ReadableStream as NativeReadableStream } from 'node:stream/web';
 import { TextDecoder, TextEncoder } from 'node:util';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { LanguageProvider } from '@/lib/i18n/context';
 import { ChatInterfaceUpdated } from '@/components/ChatInterfaceUpdated';
@@ -33,7 +33,10 @@ bridgeTest('actual order and payment clicks advance the ASGI purchase', async ()
       n += 1;
       if (n === 1) return stream(fixture.initial);
       const index = n - 1;
-      writeFileSync(join(path, `request-${index}.json`), String(init.body));
+      const request = join(path, `request-${index}.json`);
+      const temporary = join(path, `request-${index}.tmp`);
+      writeFileSync(temporary, String(init.body));
+      renameSync(temporary, request);
       const response = join(path, `response-${index}.txt`);
       for (let i = 0; i < 300; i++) {
         if (existsSync(response)) return stream(readFileSync(response, 'utf8'));

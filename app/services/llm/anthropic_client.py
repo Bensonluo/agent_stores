@@ -129,6 +129,7 @@ class AnthropicClient(LLMServiceBase):
         except Exception as e:
             raise ExternalServiceError(
                 service="Anthropic",
+                status_code=getattr(e, "status_code", None),
                 message=f"Failed to generate completion: {str(e)}",
             ) from e
 
@@ -197,6 +198,7 @@ class AnthropicClient(LLMServiceBase):
         except Exception as e:
             raise ExternalServiceError(
                 service="Anthropic",
+                status_code=getattr(e, "status_code", None),
                 message=f"Failed to generate streaming completion: {str(e)}",
             ) from e
 

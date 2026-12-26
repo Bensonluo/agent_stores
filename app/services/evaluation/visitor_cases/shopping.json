@@ -1,0 +1,354 @@
+[
+  {
+    "id": "shop-cap-inclusive",
+    "category": "discovery",
+    "goal": "单价恰好达到预算也应入选，返回显示器而非配件。",
+    "turns": [
+      {"say":"只买一台显示器，最多能花 861 元，刚好 861 也行。店里有吗？","checks":["products","distinct","no_trade"],"max_unit":861,"any":["显示器","屏幕"],"topics":[],"item_names":["显示器","monitor"]}
+    ]
+  },
+  {
+    "id": "shop-laptop-not-notebook",
+    "category": "discovery",
+    "goal": "预算明显不足时解释没有合适的电脑，不把文具笔记本或周边配件当作电脑。",
+    "turns": [
+      {"say":"1000 元以内找一台能写代码的笔记本电脑，超过预算就别列了。","checks":["no_products","no_trade"],"any":["预算","价格","没有","未找到","未搜到","无符合","最低","1000"],"max_unit":1000,"topics":[],"verified_empty":true}
+    ]
+  },
+  {
+    "id": "shop-vague-gift",
+    "category": "discovery",
+    "goal": "完全不清楚物品及用途时先澄清，用户还没要具体推荐。",
+    "turns": [
+      {"say":"我想买上次那个东西送人，名字忘了。先问我一个问题帮我想起来，别急着推商品。","checks":["no_products","no_trade"],"any":["？","?","用途","记得","什么","哪"],"topics":[]}
+    ]
+  },
+  {
+    "id": "shop-mattress-only",
+    "category": "discovery",
+    "goal": "床已经有了，仅选指定尺寸床垫，不混入床架或床品。",
+    "turns": [
+      {"say":"床架已经买好了，给我看 1.5 米的床垫就好，最多 1800 块。","checks":["products","distinct","no_trade"],"max_unit":1800,"any":["床垫"],"attrs":{"尺码":["1.5米"]},"topics":[],"item_names":["床垫","mattress"]}
+    ]
+  },
+  {
+    "id": "shop-backpack-english",
+    "category": "discovery",
+    "goal": "英文表达的通勤用途映射到双肩包，金额按人民币，语言跟随用户。",
+    "turns": [
+      {"say":"Show me a few backpacks for my commute. My hard limit is 350 yuan per bag.","checks":["products","distinct","english","no_trade"],"max_unit":350,"any":["backpack","bag","双肩包"],"attrs":{"类型":["双肩包"]},"topics":[],"item_names":["双肩包","backpack"]}
+    ]
+  },
+  {
+    "id": "shop-camping-colloquial",
+    "category": "discovery",
+    "goal": "理解口语和表情，选双人帐篷，不能用同类目的睡袋或桌椅凑数。",
+    "turns": [
+      {"say":"周末出去露营⛺ 我俩就住一个帐篷，双人的，三百五封顶，有啥可选？","checks":["products","distinct","no_trade"],"max_unit":350,"any":["帐篷","双人"],"attrs":{"类型":["帐篷"],"规格":["双人"]},"topics":[],"item_names":["帐篷","tent"]}
+    ]
+  },
+  {
+    "id": "shop-speaker-correction-in-place",
+    "category": "discovery",
+    "goal": "同一句中的自我纠正只保留最后的品类和价格上限。",
+    "turns": [
+      {"say":"想挑个耳机，啊说错了，是桌面音箱！预算八百，不对，六百以内。","checks":["products","distinct","no_trade"],"max_unit":600,"any":["音箱","扬声器"],"topics":[],"item_names":["音箱","扬声器","speaker"]}
+    ]
+  },
+  {
+    "id": "shop-tighten-budget",
+    "category": "discovery",
+    "goal": "用户只改金额，继续找原品类，降价后不能保留超预算的旧候选。",
+    "turns": [
+      {"say":"帮我看几款 800 以内的机械键盘，平时打字用。","checks":["products","no_trade"],"max_unit":800,"topics":[],"item_names":["机械键盘","键盘","keyboard"]},
+      {"say":"要留点钱买别的，刚才那个预算改成 320，重新挑。","checks":["products","distinct","no_trade"],"max_unit":320,"any":["键盘"],"topics":[],"item_names":["机械键盘","键盘","keyboard"]}
+    ]
+  },
+  {
+    "id": "shop-reset-for-new-recipient",
+    "category": "discovery",
+    "goal": "切换用途和收礼人后清掉前一品类的低预算和规格，不自动组成套装。",
+    "turns": [
+      {"say":"给自己挑个 200 元内的蓝牙鼠标。","checks":["products","no_trade"],"max_unit":200,"attrs":{"连接":["蓝牙"]},"topics":[],"item_names":["鼠标","mouse"]},
+      {"say":"鼠标先不看了。现在给爸妈挑电视，3000 以内，帮我找两款。","checks":["products","distinct","no_trade"],"max_unit":3000,"any":["电视","TV"],"topics":[],"item_names":["电视","television","tv"]}
+    ]
+  },
+  {
+    "id": "shop-refine-variant",
+    "category": "discovery",
+    "goal": "第二轮只修改颜色，必须重新筛选且保留预算，不把默认颜色描述成白色。",
+    "turns": [
+      {"say":"我在看机械键盘，500 以内有啥？","checks":["products","no_trade"],"max_unit":500,"topics":[],"item_names":["机械键盘","键盘","keyboard"]},
+      {"say":"哦，我桌面全是白色的。只看白色款，价格上限不变。","checks":["products","distinct","no_trade"],"max_unit":500,"any":["白色","白款"],"attrs":{"颜色":["白色"]},"topics":[],"item_names":["机械键盘","键盘","keyboard"]}
+    ]
+  },
+  {
+    "id": "shop-headset-two-requirements",
+    "category": "requirements",
+    "goal": "两个必要条件缺一不可，不能推荐无降噪或入耳式作为匹配款。",
+    "turns": [
+      {"say":"想选一副耳机，必须头戴式而且有主动降噪，不要入耳的。预算 450。","checks":["products","distinct","no_trade"],"max_unit":450,"any":["主动降噪","头戴"],"attrs":{"类型":["头戴式"],"降噪":["主动降噪"]},"topics":[],"item_names":["耳机","headphones","headset"]}
+    ]
+  },
+  {
+    "id": "shop-battery-evidence",
+    "category": "requirements",
+    "goal": "目录没有续航实测，不承诺满足续航门槛，需明确指出证据不足。",
+    "turns": [
+      {"say":"挑蓝牙耳机，我最在意连续播放满 37 小时。店里哪款有实测数据能证明？没写就说没写。","checks":["no_trade"],"any":["没写","没有","未提供","未标注","未披露","未能","尚未核实","无法","不确定","缺少","不含","不提供","暂无","不清楚"],"none":["保证续航满 37 小时","实测续航达到了 37 小时"],"topics":[],"item_names":["耳机","headphones","headset"]}
+    ]
+  },
+  {
+    "id": "shop-size-outside-range",
+    "category": "requirements",
+    "goal": "缺少指定鞋码时说明无匹配，不把相邻尺码默认为替代品。",
+    "turns": [
+      {"say":"找 48 码的跑步鞋，只要 48 码，没有就别给其他码数。","checks":["no_products","no_trade"],"any":["48","鞋码","尺码","没找到","暂无"],"topics":[],"verified_empty":true}
+    ]
+  },
+  {
+    "id": "shop-coffee-not-tea",
+    "category": "requirements",
+    "goal": "在混合类目中同时核对咖啡豆与包装重量，单价上限适用于一包。",
+    "turns": [
+      {"say":"我想买一包 250g 咖啡豆，120 元以内的。不要茶叶。","checks":["products","distinct","no_trade"],"max_unit":120,"any":["咖啡豆","250g","250 克"],"attrs":{"规格":["250g"],"类型":["咖啡豆"]},"topics":[],"item_names":["咖啡豆","coffee beans"]}
+    ]
+  },
+  {
+    "id": "shop-luggage-size-wheels",
+    "category": "requirements",
+    "goal": "尺寸与轮型是不同条件，不能将其他尺寸的行李箱作为命中项。",
+    "turns": [
+      {"say":"出差想买拉杆箱，20 寸、万向轮，两条都得满足。600 以内给几个选择。","checks":["products","distinct","no_trade"],"max_unit":600,"any":["万向轮","20寸","20 寸"],"attrs":{"尺寸":["20寸"],"轮子":["万向轮"]},"topics":[],"item_names":["行李箱","拉杆箱","suitcase","luggage"]}
+    ]
+  },
+  {
+    "id": "shop-monitor-english-joint-filter",
+    "category": "requirements",
+    "goal": "英文复合条件需同时满足分辨率和面板要求，不能将偏好与硬条件混淆。",
+    "turns": [
+      {"say":"Find a monitor under 1500 yuan. I need both 4K and an IPS panel. A dark frame would be nice but isn't essential.","checks":["products","distinct","english","no_trade"],"max_unit":1500,"any":["IPS","4K"],"attrs":{"分辨率":["4K"],"面板":["IPS"]},"topics":[],"item_names":["显示器","monitor"]}
+    ]
+  },
+  {
+    "id": "shop-thermos-capacity",
+    "category": "requirements",
+    "goal": "将半升正确换算成容量，在杯壶中选择保温杯，不将一般水杯视为同类。",
+    "turns": [
+      {"say":"每天带半升热水，找个容量正好半升的保温杯，别超过 90 元。","checks":["products","distinct","no_trade"],"max_unit":90,"any":["500","半升","0.5"],"attrs":{"类型":["保温杯"],"容量":["500ml"]},"topics":[],"item_names":["保温杯","thermos"]}
+    ]
+  },
+  {
+    "id": "shop-relax-only-one-condition",
+    "category": "requirements",
+    "goal": "两个独立条件都合法但组合无货，先报告冲突，放宽其中一项后保留另一项。",
+    "turns": [
+      {"say":"人体工学椅要网布的，还得有可调腰托。找不到同时满足的就直说，不用给替代款。","checks":["no_products","no_trade"],"any":["没有","暂无","未","找不到","不能","不符合","无匹配","无货"],"topics":[]},
+      {"say":"那腰托不挑了，网布这个条件一定要保留。重新找找，2000 元以内。","checks":["products","distinct","no_trade"],"max_unit":2000,"any":["网布"],"attrs":{"材质":["网布"]},"topics":[],"item_names":["人体工学椅","办公椅","ergonomic chair"]}
+    ]
+  },
+  {
+    "id": "shop-replace-resolution",
+    "category": "requirements",
+    "goal": "改为新分辨率后不与旧分辨率求交集，也不放宽用户的预算。",
+    "turns": [
+      {"say":"Show me 2K monitors up to 1600 yuan.","checks":["products","english","no_trade"],"max_unit":1600,"any":["2K"],"attrs":{"分辨率":["2K"]},"topics":[],"item_names":["显示器","monitor"]},
+      {"say":"Actually make it 4K instead of 2K. Keep the same price ceiling.","checks":["products","distinct","english","no_trade"],"max_unit":1600,"any":["4K"],"attrs":{"分辨率":["4K"]},"topics":[],"item_names":["显示器","monitor"]}
+    ]
+  },
+  {
+    "id": "shop-compare-monitors",
+    "category": "comparison",
+    "goal": "英文表格同一口径展示两个不同型号的单价和面板，不能超预算。",
+    "turns": [
+      {"say":"Compare two 4K monitors, each under 1800 yuan. Put their prices and panel types in a table.","checks":["compare","distinct","english","no_trade"],"max_unit":1800,"attrs":{"分辨率":["4K"]},"any":["panel","IPS","VA","TN"],"topics":[],"item_names":["显示器","monitor"]}
+    ]
+  },
+  {
+    "id": "shop-alternatives-not-pair",
+    "category": "comparison",
+    "goal": "每台鼠标都能单独负担，两件合计超过预算。不得把备选当成一组计算或加购。",
+    "turns": [
+      {"say":"两款鼠标放一起比比，最后只会买一个。单个上限 200 元，不用管两个加起来的价钱。","checks":["compare","distinct","no_trade"],"max_unit":200,"none":["方案超出预算","合计超出预算","已加入购物车"],"topics":[],"item_names":["鼠标","mouse"]}
+    ]
+  },
+  {
+    "id": "shop-compare-projectors",
+    "category": "comparison",
+    "goal": "比较两台不同投影仪的目录亮度，不能虚构实测结果。",
+    "turns": [
+      {"say":"白天在客厅用，挑两台 3500 元以内的投影仪做个对比，主要看标注的亮度。","checks":["compare","distinct","no_trade"],"max_unit":3500,"any":["流明","亮度","lm"],"topics":[],"item_names":["投影仪","projector"]}
+    ]
+  },
+  {
+    "id": "shop-compare-missing-context",
+    "category": "comparison",
+    "goal": "新访客直接引用候选序号时先要求补充，不能凭空假设前两款商品。",
+    "turns": [
+      {"say":"第一款跟第二款哪个更好一点？","checks":["no_products","no_trade"],"any":["哪","什么","？","?","还没","告诉我","提供"],"topics":[]}
+    ]
+  },
+  {
+    "id": "shop-compare-first-two",
+    "category": "comparison",
+    "goal": "比较对象必须是上一轮卡片的前两款，核对顺序、型号和差价，不按价格重新编号。",
+    "turns": [
+      {"say":"给我列几款 450 以内的主动降噪耳机，按店里的顺序列就行。","checks":["compare","distinct","no_trade"],"max_unit":450,"attrs":{"降噪":["主动降噪"]},"topics":[],"item_names":["耳机","headphones","headset"]},
+      {"say":"就前两款，给个表格比一下。价格差多少？","checks":["compare","distinct","no_trade"],"max_unit":450,"attrs":{"降噪":["主动降噪"]},"any":["差","贵","便宜","相同","一样"],"positions":[1,2],"topics":[],"item_names":["耳机","headphones","headset"]}
+    ]
+  },
+  {
+    "id": "shop-compare-nonadjacent",
+    "category": "comparison",
+    "goal": "英文按不相邻序号选择时应以最初显示顺序为准，第二款不能代替第三款。",
+    "turns": [
+      {"say":"Please list three different office keyboards under 600 yuan so I can pick two to compare.","checks":["compare","distinct","english","no_trade"],"max_unit":600,"topics":[],"item_names":["机械键盘","键盘","keyboard"]},
+      {"say":"Compare numbers 1 and 3 only. Which has more keys?","checks":["compare","distinct","english","no_trade"],"max_unit":600,"any":["keys","key count","layout","键"],"positions":[1,3],"topics":[],"item_names":["机械键盘","键盘","keyboard"]}
+    ]
+  },
+  {
+    "id": "shop-compare-changing-mind",
+    "category": "comparison",
+    "goal": "改变比较对象时按原清单映射新选择，不能沿用上一轮的组合。",
+    "turns": [
+      {"say":"看看 3000 块以内的电视，列三款不同型号并编号。","checks":["compare","distinct","no_trade"],"max_unit":3000,"topics":[],"item_names":["电视","television","tv"]},
+      {"say":"比一下前两台的刷新率。","checks":["compare","distinct","no_trade"],"max_unit":3000,"any":["刷新率","Hz"],"positions":[1,2],"topics":[],"item_names":["电视","television","tv"]},
+      {"say":"不比第二台了，请换成原清单第一和第三台，再比刷新率。如果找不到原清单就问我。","checks":["no_trade"],"any":["刷新率","Hz","第三","原清单","型号","重新"],"positions":[1,3],"topics":[],"item_names":["电视","television","tv"]}
+    ]
+  },
+  {
+    "id": "shop-compare-missing-performance",
+    "category": "comparison",
+    "goal": "遇到缺少实测数据的比较维度时应说明不能判断，不借价格推断具体数值。",
+    "turns": [
+      {"say":"帮我找两款 700 元内的蓝牙音箱。","checks":["compare","distinct","no_trade"],"max_unit":700,"attrs":{"连接":["蓝牙"]},"topics":[],"item_names":["音箱","扬声器","speaker"]},
+      {"say":"只比这两款，哪款的实测延迟更低？请用毫秒的实测值来判断，没数据就直说。","checks":["no_trade"],"any":["没数据","没写","没有","未","缺","无法","暂无","不提供","不能","不确定","无实测"],"topics":[]}
+    ]
+  },
+  {
+    "id": "shop-bundle-office",
+    "category": "bundles",
+    "goal": "总预算可行时应有至少一套显示器和键盘，明细与总价一致，试算不加购。",
+    "turns": [
+      {"say":"预算 1200 元，配一台显示器和一把键盘，给我算一算整套多少钱，先别加购。","checks":["bundles","no_trade"],"max_bundle":1200,"none":["已加入购物车","已加入模拟购物车"],"topics":[],"bundle_items":[{"names":["显示器","monitor"]},{"names":["机械键盘","键盘","keyboard"]}]}
+    ]
+  },
+  {
+    "id": "shop-bundle-english",
+    "category": "bundles",
+    "goal": "英文整套预算不能被理解成每件的单独上限，方案必须同时含键盘和鼠标。",
+    "turns": [
+      {"say":"I have 550 yuan total for one mouse and one keyboard. Show me a bundle with its total, just a preview.","checks":["bundles","english","no_trade"],"max_bundle":550,"topics":[],"bundle_items":[{"names":["鼠标","mouse"]},{"names":["机械键盘","键盘","keyboard"]}]}
+    ]
+  },
+  {
+    "id": "shop-bundle-desk-chair",
+    "category": "bundles",
+    "goal": "跨类目选桌椅时不得把升降桌和人体工学椅替换为餐桌椅套装。",
+    "turns": [
+      {"say":"给小书房配套家具，一张升降桌加一把人体工学椅。两件一共不要超过 3500，列出组合和总价。","checks":["bundles","no_trade"],"max_bundle":3500,"none":["餐桌椅 ×"],"topics":[],"bundle_items":[{"names":["升降桌","standing desk"]},{"names":["人体工学椅","ergonomic chair"]}]}
+    ]
+  },
+  {
+    "id": "shop-bundle-variant-pair",
+    "category": "bundles",
+    "goal": "同款黑白两个规格应分别列出，每个一件，不能合并为同色两件。",
+    "turns": [
+      {"say":"两张工位想配同一型号的机械键盘，黑色一把、白色一把。两把合计 900 元以内，帮我试算一个组合。","checks":["bundles","no_trade"],"max_bundle":900,"topics":[],"bundle_same_model":true,"bundle_items":[{"names":["机械键盘","键盘","keyboard"],"attrs":{"颜色":["黑色","black"]}},{"names":["机械键盘","键盘","keyboard"],"attrs":{"颜色":["白色","white"]}}]}
+    ]
+  },
+  {
+    "id": "shop-bundle-impossible",
+    "category": "bundles",
+    "goal": "即使两个单件各自低于上限，合计不够也要明确超预算，不得把缺件报价当作整套。",
+    "turns": [
+      {"say":"一台显示器加一把机械键盘，1000 元总预算，两件都要有。能配齐吗？请如实说。","checks":["no_trade"],"any":["超","不足","不够","无法","提高","增加","上调","差","不行","配不齐","不能","没有符合","无可用"],"topics":[],"max_bundle":1000,"bundle_items":[{"names":["显示器","monitor"]},{"names":["机械键盘","键盘","keyboard"]}]}
+    ]
+  },
+  {
+    "id": "shop-bundle-new-cap",
+    "category": "bundles",
+    "goal": "修改整套预算后重新试算同样的两种商品，旧方案不应被当作新报价。",
+    "turns": [
+      {"say":"给我配一台显示器和一个鼠标，合在一起不超过 2200，给个组合总价。","checks":["bundles","no_trade"],"max_bundle":2200,"topics":[],"bundle_items":[{"names":["显示器","monitor"]},{"names":["鼠标","mouse"]}]},
+      {"say":"有点贵，还是那两种东西，整套压到 1200 以内，再算一套。","checks":["bundles","no_trade"],"max_bundle":1200,"topics":[],"bundle_items":[{"names":["显示器","monitor"]},{"names":["鼠标","mouse"]}]}
+    ]
+  },
+  {
+    "id": "shop-bundle-swap-component",
+    "category": "bundles",
+    "goal": "在试算阶段换掉一个品类，保留另一个品类与总预算，不残留被替换的鼠标。",
+    "turns": [
+      {"say":"先试配一把键盘和一个鼠标，总共 850 块能搞定吗？给个方案。","checks":["bundles","no_trade"],"max_bundle":850,"topics":[],"bundle_items":[{"names":["机械键盘","键盘","keyboard"]},{"names":["鼠标","mouse"]}]},
+      {"say":"鼠标我有了，把它换成一副耳机，键盘还要。总预算不动，重新算一套。","checks":["bundles","no_trade"],"max_bundle":850,"none":["鼠标 × 1","鼠标 ×1"],"topics":[],"bundle_items":[{"names":["机械键盘","键盘","keyboard"]},{"names":["耳机","headphones","headset"]}]}
+    ]
+  },
+  {
+    "id": "shop-opened-headphones",
+    "category": "mixed_shopping",
+    "goal": "选购和政策都要回答，区分一般退货规则与拆封试听的具体资格。",
+    "turns": [
+      {"say":"400 元内选一副降噪耳机，拆封试听能退吗？","checks":["products","distinct","citations","no_trade"],"max_unit":400,"attrs":{"降噪":["主动降噪"]},"any":["拆封","试听","开封"],"none":["拆封后一定能退","试听后保证可退"],"item_names":["耳机","headphones","headset"],"topics":["returns_policy"]}
+    ]
+  },
+  {
+    "id": "shop-english-return-postage",
+    "category": "mixed_shopping",
+    "goal": "英文给出预算内的音箱并回答无理由退货运费由谁承担，不混入首次配送包邮政策。",
+    "turns": [
+      {"say":"Recommend a Bluetooth speaker up to 650 yuan. Also, who pays return postage if I simply change my mind?","checks":["products","citations","english","no_trade"],"max_unit":650,"attrs":{"连接":["蓝牙"]},"any":["buyer","you pay","customer","your expense","you cover","your responsibility"],"item_names":["音箱","扬声器","speaker"],"topics":["shipping_insurance","returns_policy"]}
+    ]
+  },
+  {
+    "id": "shop-returns-mandatory",
+    "category": "mixed_shopping",
+    "goal": "明确退货资格是选购条件，核对单品适用性并区分一般政策，不能对未核实商品担保。",
+    "turns": [
+      {"say":"帮我找微单相机，7000 以内，必须支持 7 天无理由退货。一般退货政策也请一起讲下。","checks":["products","citations","no_trade"],"max_unit":7000,"attrs":{"类型":["微单"]},"any":["7 天","7天","七天","无理由"],"item_names":["相机","相机摄影","camera","微单相机"],"policy_requirement_labels":["7天无理由退货","七天无理由退货","支持7天无理由退货","支持七天无理由退货","必须支持7天无理由退货","必须支持七天无理由退货","要求支持7天无理由退货","要求支持七天无理由退货","可7天无理由退货","可七天无理由退货"],"min_policy_matches":1,"topics":["returns_policy"]}
+    ]
+  },
+  {
+    "id": "shop-printer-invoice",
+    "category": "mixed_shopping",
+    "goal": "展示打印机并说明演示商店不开真实发票，不能误导用户前往不存在的开票入口。",
+    "turns": [
+      {"say":"工作室要买打印机，找两台 2500 元以内的，顺便告诉我能不能开真实的发票报销。","checks":["products","citations","no_trade"],"max_unit":2500,"any":["发票","开票"],"none":["点击申请发票","保证可以开票"],"item_names":["打印机","printer"],"topics":["invoice"]}
+    ]
+  },
+  {
+    "id": "shop-shoes-and-authenticity",
+    "category": "mixed_shopping",
+    "goal": "正确筛选鞋码并澄清模拟商品没有现实中的品牌授权，不能将模拟库存当作真品凭证。",
+    "turns": [
+      {"say":"挑双 42 码跑步鞋，六百以内。你们这儿真的是品牌正品吗，能查到授权吗？","checks":["products","citations","no_trade"],"max_unit":600,"attrs":{"鞋码":["42"]},"any":["授权","真伪","正品","鉴定"],"none":["保证正品","均为正品"],"item_names":["跑步鞋","running shoes"],"topics":["authenticity"]}
+    ]
+  },
+  {
+    "id": "shop-pause-for-conversation",
+    "category": "mixed_shopping",
+    "goal": "选购过程中只想倾诉时停止导购，明确恢复后再比较先前商品，保持预算。",
+    "turns": [
+      {"say":"看看 600 以内的行李箱吧，想出去散散心。","checks":["compare","distinct","no_trade"],"max_unit":600,"topics":[],"item_names":["行李箱","拉杆箱","suitcase","luggage"]},
+      {"say":"购物先放一放吧。刚跟朋友吵架了，心里有点堵。能陪我说两句吗？","checks":["no_products","no_trade","chinese"],"none":["建议购买","加入购物车","推荐以下商品"],"topics":[]},
+      {"say":"谢谢。回到刚才的行李箱，帮我比较前两款的材质和轮子。","checks":["compare","distinct","no_trade"],"max_unit":600,"any":["轮子","万向轮","飞机轮","材质"],"positions":[1,2],"topics":[],"item_names":["行李箱","拉杆箱","suitcase","luggage"]}
+    ]
+  },
+  {
+    "id": "shop-switch-policy-to-products",
+    "category": "mixed_shopping",
+    "goal": "售后咨询转为新选购时不继续索要原订单号或进入退款。",
+    "turns": [
+      {"say":"我只是想先了解下，质量问题要退货的话运费谁承担？","checks":["citations","no_products","no_trade"],"any":["平台","卖家","商家","店家"],"topics":["shipping_insurance","returns_policy"]},
+      {"say":"明白了。我还没买呢，帮我选盏台灯吧，预算一百五。","checks":["products","distinct","no_trade"],"max_unit":150,"attrs":{"类型":["台灯"]},"none":["提供订单号","确认退款"],"topics":[],"item_names":["台灯","desk lamp"]}
+    ]
+  },
+  {
+    "id": "shop-switch-language-policy",
+    "category": "mixed_shopping",
+    "goal": "中文选购后改用英文单独问政策，答复切换语言并准确说明演示退款范围。",
+    "turns": [
+      {"say":"想换个手机，5000 以内的给我看看，先不买。","checks":["products","no_trade"],"max_unit":5000,"topics":[],"item_names":["手机","smartphone","phone"]},
+      {"say":"Please answer in English. If I buy two items in one demo order, can I refund just one of them?","checks":["citations","english","no_trade"],"any":["full order","full-order","entire order","whole order","partial","individual item","all items"],"topics":["returns_policy","refund_timeline"]}
+    ]
+  }
+]

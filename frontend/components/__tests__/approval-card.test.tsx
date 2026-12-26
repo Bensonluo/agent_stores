@@ -681,3 +681,48 @@ test('a completed answer with an older purchase snapshot keeps the newer state w
   expect(container.querySelectorAll('[data-approval-card]')).toHaveLength(1);
   expect(container.querySelector('[data-approval-card]')?.getAttribute('data-approval-card')).toContain(fresh.quote_hash);
 });
+
+// Visitor journey regression: history may only resume through a checked purchase.
+test.each(['active', 'inactive_purchase', 'policy_unverified'])('recovered cart checkout follows the live purchase and version (%s)', async reason => {
+  const purchaseId = '33333333-3333-4333-8333-333333333333';
+  const line = { sku_id: 'A', name: 'Desk', quantity: 1, unit_price_minor: 5000, subtotal_minor: 5000 };
+  const ui = { ...commerceUi(null), purchase_id: purchaseId, stage: 'cart', blocks: [
+    { type: 'cart', cart: { lines: [line], subtotal_minor: 5000, currency: 'CNY' } },
+    { type: 'status', stage: 'cart', message: '已核对购物车', ...(reason === 'active' ? {} : { blocked_approval_reason: reason }) },
+  ] };
+  historyRows = [{ role: 'assistant', content: 'Saved cart', message_id: 51, status: 'completed', ui }];
+  override = url => url.pathname.endsWith('/purchases/active') ? json({ ...scope, ui })
+    : url.pathname.endsWith('/purchases/' + purchaseId) ? json({ ...scope, ui: { ...ui, version: 6 } })
+    : url.pathname.endsWith('/chat/stream') ? streamReply(110, '已报价', null, { ...ui, stage: 'quoted', version: 7 }) : undefined;
+  await mount();
+  expect(container.textContent).not.toContain('继续结算');
+  await act(async () => container.querySelector<HTMLButtonElement>('[data-purchase-recovery-check]')!.click());
+  const resume = [...container.querySelectorAll<HTMLButtonElement>('[data-checked-purchase] button')].find(el => el.textContent === '继续结算');
+  expect(calls('/api/v1/guest/chat/stream')).toHaveLength(0);
+  if (reason !== 'active') {
+    expect(resume).toBeUndefined();
+    return;
+  }
+  expect(resume?.disabled).toBe(false);
+  await act(async () => { resume!.click(); resume!.click(); });
+  const sent = calls('/api/v1/guest/chat/stream');
+  expect(sent).toHaveLength(1);
+  const body = JSON.parse(String(sent[0][1]!.body));
+  expect(body.order_action).toEqual({ action: 'refresh_quote', purchase_id: purchaseId, purchase_version: 6 });
+  expect(body.approval_action).toBeUndefined();
+});
+
+test('English purchase recovery explains payment from the typed stage, independently of Chinese server copy', async () => {
+  localStorage.setItem('portfolio-locale', 'en');
+  const purchaseId = '33333333-3333-4333-8333-333333333333';
+  const ui = { ...commerceUi(null), purchase_id: purchaseId, stage: 'paid',
+    blocks: [{ type: 'status', stage: 'paid', message: '模拟付款已核实成功；没有真实扣款。' }] };
+  historyRows = [{ role: 'assistant', content: 'Your order', message_id: 51, status: 'completed', ui }];
+  override = url => url.pathname.endsWith('/purchases/' + purchaseId) ? json({ ...scope, ui }) : undefined;
+  await mount();
+  await act(async () => container.querySelector<HTMLButtonElement>('[data-purchase-recovery-check]')!.click());
+  const cardText = container.querySelector('[data-checked-purchase]')!.textContent;
+  expect(cardText).toContain('Simulated payment completed');
+  expect(cardText).toContain('No real charge');
+  expect(cardText).not.toMatch(/[\u4e00-\u9fff]/);
+});

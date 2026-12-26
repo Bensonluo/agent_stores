@@ -149,6 +149,34 @@ class TestOpenAIClient:
         with pytest.raises(ExternalServiceError):
             await client.generate(messages=messages)
 
+    @pytest.mark.parametrize(
+        ("status", "retry"), [(401, False), (402, False), (429, True), (503, True)]
+    )
+    @pytest.mark.parametrize("stream", [True, False])
+    async def test_upstream_status_reaches_retry_policy(
+        self, status: int, retry: bool, stream: bool
+    ) -> None:
+        from app.core.exceptions import ExternalServiceError
+        from app.services.llm.base import LLMMessage
+        from app.services.llm.openai_client import OpenAIClient
+        from app.services.llm.resilience import is_transient
+
+        class ProviderResponseError(Exception):
+            status_code = status
+
+        upstream = Mock()
+        upstream.chat.completions.create = AsyncMock(side_effect=ProviderResponseError())
+        client = OpenAIClient(api_key="test-key", model="test", client=upstream)
+        messages = [LLMMessage(role="user", content="Hello")]
+        with pytest.raises(ExternalServiceError) as failure:
+            if stream:
+                async for _ in client.generate_stream(messages):
+                    pytest.fail("An error must not emit tokens")
+            else:
+                await client.generate_with_tools(messages, tools=[])
+        assert failure.value.status_code == status
+        assert is_transient(failure.value) is retry
+
     def test_estimate_tokens(self):
         """Test token estimation"""
         # Arrange

@@ -9,12 +9,14 @@ the type: a stage added to one and not the other fails here, not live.
 """
 
 import inspect
+from datetime import UTC, datetime
 from typing import get_args
 
 import pytest
 
 from app.models.schemas.commerce import (
     CartLineSelection,
+    CommerceBlock,
     CommerceStage,
     CommerceView,
     PaymentBlock,
@@ -25,19 +27,19 @@ from app.tests.unit.services.commerce.test_purchase_workflow import shop as shop
 PURCHASE = "11111111-1111-4111-8111-111111111111"
 
 
-def _view(stage: str, *blocks: object) -> CommerceView:
+def _view(stage: CommerceStage, *blocks: CommerceBlock) -> CommerceView:
     return CommerceView(
         purchase_id=PURCHASE,
         version=7,
-        stage=stage,  # type: ignore[arg-type]
-        snapshot_at="2026-11-30T00:00:00Z",  # type: ignore[arg-type]
-        blocks=list(blocks),  # type: ignore[arg-type]
+        stage=stage,
+        snapshot_at=datetime(2026, 11, 30, tzinfo=UTC),
+        blocks=list(blocks),
     )
 
 
 @pytest.mark.parametrize("stage", sorted(get_args(CommerceStage)))
 @pytest.mark.parametrize("english", [False, True])
-def test_describe_renders_every_stage(stage: str, english: bool) -> None:
+def test_describe_renders_every_stage(stage: CommerceStage, english: bool) -> None:
     """Every CommerceStage, in both scripts, renders without raising and
     carries the provider-facts notice. This is the pin: a stage in the type
     but not in the guidance table fails here."""
@@ -89,6 +91,7 @@ async def _refunded_view(shop) -> CommerceView:
     view = await service.mock_pay(1, view.purchase_id, view.version)
     assert view.stage == "paid"
     refunded = await service.refund(1, view.purchase_id, view.version)
+    assert isinstance(refunded, CommerceView)
     assert refunded.stage == "refunded"
     return refunded
 

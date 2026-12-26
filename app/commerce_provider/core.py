@@ -370,7 +370,7 @@ class CommerceProviderCore:
             categories = [item for item in categories if item.category_id in category_ids]
             if not categories:
                 raise ProviderNotFoundError("模拟类目不存在")
-        return CatalogTaxonomy(categories=categories)
+        return CatalogTaxonomy(categories=[category.catalog_entry() for category in categories])
 
     async def get_product(self, owner_user_id: int, sku_id: str) -> CatalogItem:
         self._require_owner(owner_user_id)

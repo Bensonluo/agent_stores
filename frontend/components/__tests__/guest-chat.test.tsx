@@ -66,8 +66,8 @@ function sseData(content: string): string {
   // multi-line reply text must be encoded as one data line per source line.
   return content.split('\n').map(line => `data: ${line}`).join('\n');
 }
-function streamReply(messageId: number, content: string): Response {
-  const receipt = { message_id: messageId, status: 'completed', session_id: currentVisitor.session.id, session_key: currentVisitor.session.session_key };
+function streamReply(messageId: number, content: string, recent_orders?: unknown): Response {
+  const receipt = { recent_orders, message_id: messageId, status: 'completed', session_id: currentVisitor.session.id, session_key: currentVisitor.session.session_key };
   const bytes = new TextEncoder().encode(`${sseData(content)}\n\nevent: completion\ndata: ${JSON.stringify(receipt)}\n\ndata: [DONE]\n\n`);
   return { ok: true, status: 200, headers: { get: () => 'text/event-stream' }, body: new NativeReadableStream({ start(controller) { controller.enqueue(bytes); controller.close(); } }) } as unknown as Response;
 }
@@ -247,4 +247,91 @@ test('example prompts fill an empty draft without sending or replacing a draft',
   const other = Array.from(container.querySelectorAll('button')).find(el => el.textContent?.includes('monitor and keyboard'))!;
   await act(async () => other.click());
   expect(input.value).toBe('My own draft');
+});
+
+test('an untouched example can be switched but a manual draft is preserved', async () => {
+  await mount();
+  const input = container.querySelector<HTMLInputElement>('input[aria-label="Message"]')!;
+  const prompts = container.querySelectorAll<HTMLButtonElement>('#chat-examples button');
+  await act(async () => prompts[0].click());
+  await act(async () => prompts[1].click());
+  expect(input.value).toBe(prompts[1].textContent);
+  await write('input[aria-label="Message"]', 'I changed my mind');
+  await act(async () => prompts[2].click());
+  expect(input.value).toBe('I changed my mind');
+  expect(container.textContent).toContain('Your draft is safe');
+  await write('input[aria-label="Message"]', '');
+  await act(async () => prompts[2].click());
+  expect(input.value).toBe(prompts[2].textContent);
+  expect(container.textContent).not.toContain('Your draft is safe');
+  expect(calls('/api/v1/guest/chat/stream')).toHaveLength(0);
+});
+
+test('history-only outage keeps the session and draft, with a read-only retry', async () => {
+  override = url => url.pathname.endsWith('/guest/history') ? json({}, 503) : undefined;
+  await mount();
+  expect(container.textContent).toContain('Past messages could not be loaded');
+  expect(container.textContent).not.toContain('visitor conversation could not be verified');
+  await write('input[aria-label="Message"]', 'Keep this draft');
+  expect(container.querySelector<HTMLButtonElement>('button[aria-label="Send message"]')!.disabled).toBe(false);
+  override = undefined;
+  await click('Retry history');
+  expect(calls('/api/v1/guest/bootstrap')).toHaveLength(1);
+  expect(calls('/api/v1/guest/history')).toHaveLength(2);
+  expect(calls('/api/v1/guest/chat/stream')).toHaveLength(0);
+  expect(container.textContent).toContain('This visitor history');
+  expect(container.textContent).not.toContain('Retry history');
+  expect(container.querySelector<HTMLInputElement>('input[aria-label="Message"]')?.value).toBe('Keep this draft');
+});
+
+
+const recent = [
+  { purchase_id: '22222222-2222-4222-8222-222222222222', order_id: 'order-newest' },
+  { purchase_id: '33333333-3333-4333-8333-333333333333', order_id: 'order-earlier' },
+];
+const orderButtons = () => Array.from(container.querySelectorAll<HTMLButtonElement>('[data-recent-orders] button'));
+function paidOrder(order: typeof recent[number]) {
+  return json({ ...scope, ui: { mode: 'mock', purchase_id: order.purchase_id, stage: 'paid', version: 7,
+    blocks: [{ type: 'payment', order_id: order.order_id, payment_id: 'paid', currency: 'CNY', status: 'paid', total_minor: 25000 }] } });
+}
+
+test('recent orders receipt opens the selected original purchase and ties a refund request to it', async () => {
+  override = url => {
+    if (url.pathname.endsWith('/chat/stream')) return streamReply(101, 'Your two recent orders', recent);
+    if (url.pathname.endsWith('/' + recent[1].purchase_id)) return paidOrder(recent[1]);
+  };
+  await mount();
+  await click('Recent orders');
+  expect(orderButtons().map(el => el.textContent)).toEqual(recent.map(row => 'View this order' + row.order_id));
+  expect(commerceRequests()).toHaveLength(0);
+  await act(async () => orderButtons()[1].click());
+  expect(commerceRequests()).toHaveLength(1);
+  expect(document.activeElement).toBe(container.querySelector('[data-checked-purchase]'));
+  expect(document.activeElement?.textContent).toContain(recent[1].order_id);
+  await click('Request full-order refund');
+  expect(JSON.parse(calls('/api/v1/guest/chat/stream')[1][1].body).order_action)
+    .toEqual({ action: 'request_full_refund', purchase_id: recent[1].purchase_id });
+});
+
+test('restored order links require a completed assistant turn and a matching fresh lookup, including retries', async () => {
+  const turn = { role: 'assistant', status: 'completed', content: 'Previous orders', recent_orders: recent };
+  historyRows = [
+    { ...turn, role: 'user' }, { ...turn, status: 'failed' }, { ...turn, recent_orders: Array(11).fill(recent[0]) },
+    { ...turn, recent_orders: [recent[0], { ...recent[1], order_id: recent[0].order_id }] },
+    { ...turn, recent_orders: [{ ...recent[0], order_id: 'x'.repeat(65) }, { ...recent[1], purchase_id: 'invalid' }] },
+    { ...turn, message_id: 52 },
+  ];
+  let mismatch = true;
+  override = url => url.pathname.endsWith('/' + recent[0].purchase_id)
+    ? paidOrder({ ...recent[0], order_id: mismatch ? 'different' : recent[0].order_id }) : undefined;
+  await mount();
+  expect(orderButtons()).toHaveLength(2);
+  expect(commerceRequests()).toHaveLength(0);
+  await act(async () => orderButtons()[0].click());
+  await click('Retry this lookup');
+  expect(container.querySelector('[data-checked-purchase]')).toBeNull();
+  mismatch = false;
+  await click('Retry this lookup');
+  expect(container.querySelector('[data-checked-purchase]')?.textContent).toContain(recent[0].order_id);
+  expect(calls('/api/v1/guest/chat/stream')).toHaveLength(0);
 });

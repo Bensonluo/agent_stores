@@ -213,6 +213,30 @@ def acknowledgement_only(text: str) -> bool:
     )
 
 
+_GRATITUDE = frozenset({"谢谢", "谢谢你", "多谢", "感谢", "非常感谢", "thanks", "thank"})
+_COURTESY = _GRATITUDE | {
+    "好",
+    "好的",
+    "好嘞",
+    "嗯",
+    "嗯嗯",
+    "ok",
+    "okay",
+    "you",
+    "very",
+    "much",
+    "a",
+    "lot",
+    "so",
+}
+
+
+def gratitude_only(text: str) -> bool:
+    """Recognize a complete social closing without consuming an action request."""
+    tokens = _acknowledgement_tokens(text)
+    return bool(set(tokens) & _GRATITUDE) and all(word in _COURTESY for word in tokens)
+
+
 def opens_with_acknowledgement(text: str) -> bool:
     """Whether a turn opens with one of the acknowledgement words.
 
@@ -1638,8 +1662,26 @@ def cancel_frame_with_rest(lead: str, rest: Mapping[str, Any]) -> dict[str, Any]
 
 def aggregate_outputs(outputs: list[dict[str, Any]]) -> dict[str, Any]:
     """Join already gated answers without asking a model to rewrite outcomes."""
+    answers: list[str] = []
+    shown: set[str] = set()
+    for output in outputs:
+        response = output["response"]
+        if not response:
+            continue
+        # Two questions can select the same public FAQ. Collapse only its
+        # repeated copy, preserving every tool outcome and source snapshot.
+        if (
+            not output["executed_tools"]
+            and not output["action_execution"]
+            and output["citations"]
+            and all(str(ref.get("faq_id", "")).startswith("guest_") for ref in output["citations"])
+        ):
+            if response in shown:
+                continue
+            shown.add(response)
+        answers.append(response)
     return {
-        "response": "\n\n".join(output["response"] for output in outputs if output["response"]),
+        "response": "\n\n".join(answers),
         "action_execution": next(
             (
                 output["action_execution"]

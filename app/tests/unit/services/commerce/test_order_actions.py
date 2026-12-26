@@ -25,7 +25,9 @@ async def test_full_refund_click_only_prepares_selected_paid_order(shop):
     assert await _pending(maker) is None
     assert not await _refund_operations(maker)
     assert (await service.status(OWNER, second.purchase_id)).stage == "paid"
-    assert await prepare_order_assistance(service, OWNER + 1, action, english=False, now=100) is None
+    assert (
+        await prepare_order_assistance(service, OWNER + 1, action, english=False, now=100) is None
+    )
 
 
 async def test_policy_click_is_read_only_and_handles_missing_evidence(shop):
@@ -37,17 +39,29 @@ async def test_policy_click_is_read_only_and_handles_missing_evidence(shop):
         assert question == "退货政策是什么"
         return "一般商品保持完好。", []
 
-    result = await prepare_order_assistance(service, OWNER, action, english=False, now=100, policy_answer=answer)
+    result = await prepare_order_assistance(
+        service, OWNER, action, english=False, now=100, policy_answer=answer
+    )
     assert result is not None and result.view.purchase_id == first.purchase_id
     assert "尚未确认" in result.content and result.pending is None
     assert not await _refund_operations(maker)
     assert (await service.status(OWNER, second.purchase_id)).stage == "paid"
     with pytest.raises(NotFoundError):
-        await prepare_order_assistance(service, OWNER + 1, action, english=False, now=100, policy_answer=answer)
+        await prepare_order_assistance(
+            service, OWNER + 1, action, english=False, now=100, policy_answer=answer
+        )
 
 
 def test_order_assistance_does_not_accept_ambiguous_or_extra_actions():
     with pytest.raises(ValidationError):
-        OrderAssistanceAction.model_validate({"action": "refund", "purchase_id": "11111111-1111-4111-8111-111111111111"})
+        OrderAssistanceAction.model_validate(
+            {"action": "refund", "purchase_id": "11111111-1111-4111-8111-111111111111"}
+        )
     with pytest.raises(ValidationError):
-        OrderAssistanceAction.model_validate({"action": "request_full_refund", "purchase_id": "11111111-1111-4111-8111-111111111111", "amount": 1})
+        OrderAssistanceAction.model_validate(
+            {
+                "action": "request_full_refund",
+                "purchase_id": "11111111-1111-4111-8111-111111111111",
+                "amount": 1,
+            }
+        )

@@ -87,18 +87,22 @@ RECENT_ORDERS_CAP = 10
 
 
 async def recent_order_summary(
-    service: Any, owner: int, *, english: bool
+    service: Any, owner: int, *, english: bool, references: list[dict[str, str]] | None = None
 ) -> str:
     """List durable orders and verify their current payment state."""
     import asyncio
 
     async with service.sessions() as db:
-        rows = (await db.scalars(
-            select(PurchaseSession)
-            .where(PurchaseSession.owner_user_id == owner, PurchaseSession.order_id.is_not(None))
-            .order_by(PurchaseSession.created_at.desc(), PurchaseSession.id.desc())
-            .limit(RECENT_ORDERS_CAP)
-        )).all()
+        rows = (
+            await db.scalars(
+                select(PurchaseSession)
+                .where(
+                    PurchaseSession.owner_user_id == owner, PurchaseSession.order_id.is_not(None)
+                )
+                .order_by(PurchaseSession.created_at.desc(), PurchaseSession.id.desc())
+                .limit(RECENT_ORDERS_CAP)
+            )
+        ).all()
     labels = {
         "awaiting_payment": ("awaiting payment", "待付款"),
         "paid": ("paid", "已付款"),
@@ -107,13 +111,15 @@ async def recent_order_summary(
         "failed": ("failed", "失败"),
         "processing": ("processing", "处理中"),
     }
+
     async def render(row: PurchaseSession) -> str:
         snapshot = row.quote_snapshot if isinstance(row.quote_snapshot, dict) else {}
         total = snapshot.get("total_minor")
         amount = f"¥{total / 100:.2f}" if type(total) is int else "—"
         names = "、".join(
             f"{line.get('name', '')} × {line.get('quantity', '')}"
-            for line in snapshot.get("lines", [])[:3] if isinstance(line, dict)
+            for line in snapshot.get("lines", [])[:3]
+            if isinstance(line, dict)
         )
         status = "unverified"
         try:
@@ -134,10 +140,18 @@ async def recent_order_summary(
         return f"{row.order_id} · {names} · {amount} · {localized}"
 
     details = await asyncio.gather(*(render(row) for row in rows))
+    # Use the same ordered, owner-bound rows as the displayed text. Clicking
+    # only re-reads status and never authorizes a payment or refund.
+    if references is not None:
+        references.extend(
+            {"purchase_id": row.id, "order_id": row.order_id} for row in rows if row.order_id
+        )
     lines = [f"{index}. {detail}" for index, detail in enumerate(details, 1)]
-    heading = ("Recent orders (up to 10):" if english else "最近订单（最多 10 笔）：")
-    return heading + "\n" + "\n".join(lines) if lines else (
-        "No orders found." if english else "当前没有订单。"
+    heading = "Recent orders (up to 10):" if english else "最近订单（最多 10 笔）："
+    return (
+        heading + "\n" + "\n".join(lines)
+        if lines
+        else ("No orders found." if english else "当前没有订单。")
     )
 
 

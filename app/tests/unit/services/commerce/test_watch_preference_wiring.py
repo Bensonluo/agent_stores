@@ -216,9 +216,7 @@ async def test_hidden_watch_is_not_offered_triggered_or_claimed(monkeypatch):
 
 async def test_hidden_watch_only_request_does_not_consume_old_rule():
     planner = RecordingPlanner([])
-    conversation, watches, _, engine = await make_conversation(
-        planner, price_watches_enabled=False
-    )
+    conversation, watches, _, engine = await make_conversation(planner, price_watches_enabled=False)
     try:
         await watches.create(VISITOR, "ANC-02", target_price_minor=99900)
         await watches.evaluate(VISITOR, {"ANC-02": (30400, "headphones")})

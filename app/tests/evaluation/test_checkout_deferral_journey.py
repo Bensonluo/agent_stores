@@ -5,13 +5,19 @@ from sqlalchemy import select
 
 from app.models.database.session import ChatSession
 from app.models.schemas.commerce import CartLineSelection
-from app.services.commerce.conversation import defers_checkout, explicit_order_lookup
+from app.services.commerce.conversation import (
+    defers_checkout,
+    explicit_order_lookup,
+    quote_refresh_request,
+    staged_transaction_step,
+)
 from app.tests.evaluation.test_guest_commerce_flow import (
     _BROWSER,
     ShopHttp,
     _boot,
     _chat,
     _counts,
+    _operations,
     _order,
     _pay,
     _quoted,
@@ -189,6 +195,7 @@ async def test_missing_order_lookup_at_other_purchase_stages(
             owner = await db.scalar(
                 select(ChatSession.user_id).where(ChatSession.id == browser["session"]["id"])
             )
+            assert owner is not None
         current = (
             await shop.service.defer_checkout(owner, quoted["purchase_id"], quoted["version"])
         ).model_dump(mode="json")
@@ -224,6 +231,7 @@ async def test_lookup_paid_order_while_another_purchase_is_quoted(shop: ShopHttp
         owner = await db.scalar(
             select(ChatSession.user_id).where(ChatSession.id == browser["session"]["id"])
         )
+        assert owner is not None
     started = await shop.service.start(owner)
     cart = await shop.service.update_cart_lines(
         owner,
@@ -253,4 +261,129 @@ async def test_expired_quote_can_be_refreshed_by_referring_to_current_cart(
     fresh = _ui(payload)
     assert fresh["stage"] == "quoted" and fresh["version"] > old["version"]
     assert fresh["approval"]["quote_hash"] != old["approval"]["quote_hash"]
+    assert await _counts(shop) == {"order": 0, "payment": 0}
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "我还没决定下单，请重新核对一次价格，别下单。",
+        "请重新核算一次购物车总价，暂不下单。",
+        "刷新报价。不要下单",
+        "Please recheck the total, don't place the order yet.",
+        "I haven't decided to order. Refresh the quote.",
+        "重新结算当前购物车，先不要确认下单。",
+    ],
+)
+def test_affirmative_quote_refresh_does_not_withdraw_or_confirm(message: str) -> None:
+    assert quote_refresh_request(message)
+    assert not defers_checkout(message)
+    for stage in ("cart", "quoted"):
+        assert staged_transaction_step(message, stage) == "checkout"
+    for stage in ("shopping", "awaiting_payment", "paid", "refunded", "unknown"):
+        assert staged_transaction_step(message, stage) is None
+
+
+@pytest.mark.parametrize(
+    ("message", "deferred"),
+    [
+        ("先不结算，重新核对价格", True),
+        ("取消报价。重新核算总价", True),
+        ("重新核对价格，确认下单", False),
+        ("重新核对价格，确认", False),
+        ("重新核对价格，别下单。退货政策呢？", True),
+        ("请问重新核对价格吗？", False),
+        ("Please refresh the quote and then pay now.", False),
+        ("Refresh the quote. Cancel checkout.", True),
+    ],
+)
+def test_ambiguous_or_actual_defer_keeps_existing_handling(message: str, deferred: bool) -> None:
+    assert not quote_refresh_request(message)
+    assert defers_checkout(message) == deferred
+    assert staged_transaction_step(message, "quoted") is None
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("expired", [False, True])
+@pytest.mark.parametrize(
+    "message",
+    [
+        "我还没决定下单，请重新核对一次价格，别下单。",
+        "Please recheck the total, don't place the order yet.",
+    ],
+)
+async def test_reprice_and_withhold_order_keeps_a_new_confirmable_quote(
+    shop: ShopHttp, stream: bool, expired: bool, message: str
+) -> None:
+    client = shop.browsers.first
+    browser = await _boot(client)
+    old = await _quoted(shop, client, browser)
+    if expired:
+        shop.clock.advance(301)
+    before = await _operations(shop, "quote")
+    payload, content = _turn_payload(
+        await _chat(client, browser, message, stream=stream), stream=stream
+    )
+    fresh = _ui(payload)
+    assert fresh["purchase_id"] == old["purchase_id"]
+    assert fresh["stage"] == "quoted" and fresh["approval"] is not None
+    assert fresh["version"] > old["version"]
+    assert fresh["approval"]["quote_hash"] != old["approval"]["quote_hash"]
+    # Generation identifies cart edits. A reprice changes the quote/hash
+    # and purchase version while keeping that cart generation stable.
+    assert fresh["approval"]["generation"] == old["approval"]["generation"]
+    assert fresh["approval"]["purchase_version"] == fresh["version"]
+    assert await _operations(shop, "quote") == before + 1
+    assert await _counts(shop) == {"order": 0, "payment": 0}
+    assert ("No order has been placed." if message.isascii() else "尚未下单") in content
+    # A genuine new quote retains the same cart and replaces old approval.
+    assert next(b["cart"]["lines"] for b in fresh["blocks"] if b["type"] == "cart") == next(
+        b["cart"]["lines"] for b in old["blocks"] if b["type"] == "cart"
+    )
+    old_action = {
+        key: old["approval"][key]
+        for key in (
+            "action",
+            "purchase_id",
+            "purchase_version",
+            "generation",
+            "quote_hash",
+            "total_minor",
+            "currency",
+        )
+    }
+    rejected = await client.post(
+        "/api/v1/guest/chat" + ("/stream" if stream else ""),
+        headers=_BROWSER,
+        json={
+            **_scope(browser),
+            "message": "确认下单",
+            "include_completion": True,
+            "approval_action": old_action,
+        },
+    )
+    _turn_payload(rejected, stream=stream)
+    assert await _counts(shop) == {"order": 0, "payment": 0}
+
+
+@pytest.mark.parametrize("stream", [False, True])
+async def test_reprice_text_keeps_policy_gate_and_no_order(shop: ShopHttp, stream: bool) -> None:
+    client = shop.browsers.first
+    browser = await _boot(client)
+    old = await _quoted(shop, client, browser)
+    shop.clock.advance(301)
+    async with shop.browsers.case.maker() as db, db.begin():
+        row = await db.get(ChatSession, browser["session"]["id"])
+        assert row is not None
+        row.session_metadata = {
+            **(row.session_metadata or {}),
+            "shopping_context": {"fields": {}, "policy_requirement": "必须支持拆封试听后退货"},
+        }
+    before = await _operations(shop, "quote")
+    response = await _chat(client, browser, "重新核对一次价格，别下单。", stream=stream)
+    payload, content = _turn_payload(response, stream=stream)
+    view = _ui(payload)
+    assert view["purchase_id"] == old["purchase_id"] and view["approval"] is None
+    assert "尚未确认" in content
+    assert await _operations(shop, "quote") == before
     assert await _counts(shop) == {"order": 0, "payment": 0}

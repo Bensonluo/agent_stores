@@ -29,14 +29,18 @@ class CartChanges:
 
 
 def calculate_cart_changes(
-    cart: CartSnapshot | None, edits: list[CartEdit], facts: dict[str, CatalogItem],
-    *, validate_availability: bool = True,
+    cart: CartSnapshot | None,
+    edits: list[CartEdit],
+    facts: dict[str, CatalogItem],
+    *,
+    validate_availability: bool = True,
 ) -> CartChanges:
     """Apply explicit edits and check changed SKU facts without doing any writes.
 
     Facts must be refreshed for each touched SKU, including the removed side of
     a replacement. Existing untouched prices remain the cart snapshot values.
     """
+
     def canonical(sku: str) -> str:
         if not isinstance(sku, str) or not sku.strip() or len(sku.strip()) > 64:
             raise ValidationError("商品规格不可用")
@@ -85,7 +89,11 @@ def calculate_cart_changes(
         if item is None or canonical(item.sku_id) != sku:
             raise ValidationError("商品资料已变化，请重新核算")
         prices[sku] = item.unit_price_minor
-        if validate_availability and sku in after and after[sku] > min(item.available_quantity, item.max_order_quantity):
+        if (
+            validate_availability
+            and sku in after
+            and after[sku] > min(item.available_quantity, item.max_order_quantity)
+        ):
             raise ValidationError("商品数量超过当前库存或限购")
     before_minor = sum(line.subtotal_minor for line in cart.lines) if cart else 0
     after_minor = sum(prices[sku] * quantity for sku, quantity in after.items())

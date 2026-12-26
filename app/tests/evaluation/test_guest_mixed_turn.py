@@ -25,26 +25,53 @@ from app.tests.evaluation.test_guest_commerce_flow import shop as shop
 from app.tests.evaluation.test_guest_commerce_flow import visitors as visitors
 
 
-@pytest.mark.parametrize(("message", "question", "expected"), [
-    ("推荐两款400元内的耳机，拆封后能退吗？", "拆封后能退吗？", "推荐两款400元内的耳机"),
-    ("换个新需求：我想买一副400元以内的蓝牙耳机，必须是主动降噪，请推荐两款比较。拆封试听可以退货吗？",
-     "拆封试听可以退货吗？", "换个新需求：我想买一副400元以内的蓝牙耳机，必须是主动降噪，请推荐两款比较"),
-    ("Can I return it? Recommend two headphones under 400.", "Can I return it?", "Recommend two headphones under 400"),
-    ("推荐耳机，拆封后能退吗？", "拆封后是否可退？", "推荐耳机，拆封后能退吗？"),
-    ("我要能拆封退货的耳机", "拆封退货", "我要能拆封退货的耳机"),
-    ("推荐耳机，拆封能退吗？拆封能退吗？", "拆封能退吗？", "推荐耳机，拆封能退吗？拆封能退吗？"),
-    ("推荐耳机，拆封能退吗？", "推荐耳机，拆封能退吗？", "推荐耳机，拆封能退吗？"),
-    ("推荐耳机，拆封能退吗并推荐键盘？", "拆封能退吗并推荐键盘？", "推荐耳机，拆封能退吗并推荐键盘？"),
-    ("Recommend headphones. Can I return it and recommend a keyboard?", "Can I return it and recommend a keyboard?", "Recommend headphones. Can I return it and recommend a keyboard?"),
-])
-def test_shopping_only_message_removes_only_an_exact_separate_policy_clause(message, question, expected):
+@pytest.mark.parametrize(
+    ("message", "question", "expected"),
+    [
+        ("推荐两款400元内的耳机，拆封后能退吗？", "拆封后能退吗？", "推荐两款400元内的耳机"),
+        (
+            "换个新需求：我想买一副400元以内的蓝牙耳机，必须是主动降噪，请推荐两款比较。拆封试听可以退货吗？",
+            "拆封试听可以退货吗？",
+            "换个新需求：我想买一副400元以内的蓝牙耳机，必须是主动降噪，请推荐两款比较",
+        ),
+        (
+            "Can I return it? Recommend two headphones under 400.",
+            "Can I return it?",
+            "Recommend two headphones under 400",
+        ),
+        ("推荐耳机，拆封后能退吗？", "拆封后是否可退？", "推荐耳机，拆封后能退吗？"),
+        ("我要能拆封退货的耳机", "拆封退货", "我要能拆封退货的耳机"),
+        (
+            "推荐耳机，拆封能退吗？拆封能退吗？",
+            "拆封能退吗？",
+            "推荐耳机，拆封能退吗？拆封能退吗？",
+        ),
+        ("推荐耳机，拆封能退吗？", "推荐耳机，拆封能退吗？", "推荐耳机，拆封能退吗？"),
+        (
+            "推荐耳机，拆封能退吗并推荐键盘？",
+            "拆封能退吗并推荐键盘？",
+            "推荐耳机，拆封能退吗并推荐键盘？",
+        ),
+        (
+            "Recommend headphones. Can I return it and recommend a keyboard?",
+            "Can I return it and recommend a keyboard?",
+            "Recommend headphones. Can I return it and recommend a keyboard?",
+        ),
+    ],
+)
+def test_shopping_only_message_removes_only_an_exact_separate_policy_clause(
+    message, question, expected
+):
     assert shopping_only_message(message, question) == expected
 
 
 @pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.parametrize("available", [False, True])
 async def test_mixed_policy_clause_is_not_sent_to_shopping_planner(
-    shop: ShopHttp, monkeypatch: pytest.MonkeyPatch, stream: bool, available: bool,
+    shop: ShopHttp,
+    monkeypatch: pytest.MonkeyPatch,
+    stream: bool,
+    available: bool,
 ) -> None:
     client = shop.browsers.first
     browser = await _boot(client)
@@ -53,13 +80,17 @@ async def test_mixed_policy_clause_is_not_sent_to_shopping_planner(
     seen = []
 
     async def route(*args: Any, **kwargs: Any) -> LLMResponse:
-        return LLMResponse(content=json.dumps({"route": "mixed", "confidence": 0.99,
-                                               "policy_question": question}), model="test")
+        return LLMResponse(
+            content=json.dumps({"route": "mixed", "confidence": 0.99, "policy_question": question}),
+            model="test",
+        )
 
     async def policy(*args: Any, **kwargs: Any) -> tuple[str, list[dict[str, Any]]]:
         if not available:
             raise RuntimeError("source unavailable")
-        return "退货须保持商品完好。", [{"source_type": "faq", "faq_id": "returns", "excerpt": "保持完好"}]
+        return "退货须保持商品完好。", [
+            {"source_type": "faq", "faq_id": "returns", "excerpt": "保持完好"}
+        ]
 
     async def planner(messages, tools):
         seen.extend(messages)
@@ -72,20 +103,30 @@ async def test_mixed_policy_clause_is_not_sent_to_shopping_planner(
     monkeypatch.setattr(shop.provider, "generate_with_tools", planner)
     monkeypatch.setattr(shop.browsers.case.chat, "answer_policy_question", policy)
     response = await client.post(
-        "/api/v1/guest/chat" + ("/stream" if stream else ""), headers=_BROWSER,
-        json={**_scope(browser), "message": message, "include_completion": True, "include_citations": True},
+        "/api/v1/guest/chat" + ("/stream" if stream else ""),
+        headers=_BROWSER,
+        json={
+            **_scope(browser),
+            "message": message,
+            "include_completion": True,
+            "include_citations": True,
+        },
     )
     assert response.status_code == 200
     text = _stream_parse(response.text)[0] if stream else response.json()["content"]
     assert "推荐两款耳机" in text and "目录没有政策信息" not in text
     assert ("退货须保持商品完好" if available else "政策暂时无法查询") in text
-    assert next(m.content for m in reversed(seen) if m.role == "user") == "换个新需求：我想买一副400元以内的蓝牙耳机，必须是主动降噪，请推荐两款比较"
+    assert (
+        next(m.content for m in reversed(seen) if m.role == "user")
+        == "换个新需求：我想买一副400元以内的蓝牙耳机，必须是主动降噪，请推荐两款比较"
+    )
     history = await _history(client, browser)
     assert history["messages"][0]["content"] == message
 
 
 async def test_general_policy_lookup_runs_during_shopping_planner(
-    shop: ShopHttp, monkeypatch: pytest.MonkeyPatch,
+    shop: ShopHttp,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     client = shop.browsers.first
     browser = await _boot(client)
@@ -94,8 +135,12 @@ async def test_general_policy_lookup_runs_during_shopping_planner(
     original_planner = shop.provider.generate_with_tools
 
     async def route(*args: Any, **kwargs: Any) -> LLMResponse:
-        return LLMResponse(content=json.dumps({"route": "mixed", "confidence": 0.99,
-                                               "policy_question": "退货政策是什么？"}), model="test")
+        return LLMResponse(
+            content=json.dumps(
+                {"route": "mixed", "confidence": 0.99, "policy_question": "退货政策是什么？"}
+            ),
+            model="test",
+        )
 
     async def policy(*args: Any, **kwargs: Any) -> tuple[str, list[dict[str, Any]]]:
         policy_started.set()
@@ -112,7 +157,8 @@ async def test_general_policy_lookup_runs_during_shopping_planner(
     monkeypatch.setattr(shop.browsers.case.chat, "answer_policy_question", policy)
     shop.provider.plans.extend([{"tool": "search_products", "arguments": {"query": "耳机"}}, None])
     response = await client.post(
-        "/api/v1/guest/chat", headers=_BROWSER,
+        "/api/v1/guest/chat",
+        headers=_BROWSER,
         json={**_scope(browser), "message": "推荐耳机，退货政策是什么？"},
     )
     assert response.status_code == 200
@@ -122,7 +168,9 @@ async def test_general_policy_lookup_runs_during_shopping_planner(
 
 @pytest.mark.parametrize("stream", [False, True])
 async def test_policy_requirement_clear_invalidates_bundle_without_cart_write(
-    shop: ShopHttp, monkeypatch: pytest.MonkeyPatch, stream: bool,
+    shop: ShopHttp,
+    monkeypatch: pytest.MonkeyPatch,
+    stream: bool,
 ) -> None:
     client = shop.browsers.first
     browser = await _boot(client)
@@ -138,25 +186,44 @@ async def test_policy_requirement_clear_invalidates_bundle_without_cart_write(
 
     async def policy(q, session_id, user_id):
         calls.append(q)
-        return "商品需要完好。", [{"source_type": "faq", "faq_id": "returns", "excerpt": "商品需要完好。"}]
+        return "商品需要完好。", [
+            {"source_type": "faq", "faq_id": "returns", "excerpt": "商品需要完好。"}
+        ]
 
     monkeypatch.setattr(shop.provider, "generate", route)
     monkeypatch.setattr(shop.browsers.case.chat, "answer_policy_question", policy)
-    shop.provider.plans.extend([
-        {"tool": "search_products", "arguments": {"query": "耳机"}},
-        {"tool": "search_products", "arguments": {"query": "键盘"}},
-        {"tool": "build_bundles", "arguments": {"options": [{
-            "label": "组合", "lines": [{"sku_id": "ANC-02", "quantity": 1},
-                                    {"sku_id": "KEY-01", "quantity": 1}],
-        }]}},
-        None,
-    ])
+    shop.provider.plans.extend(
+        [
+            {"tool": "search_products", "arguments": {"query": "耳机"}},
+            {"tool": "search_products", "arguments": {"query": "键盘"}},
+            {
+                "tool": "build_bundles",
+                "arguments": {
+                    "options": [
+                        {
+                            "label": "组合",
+                            "lines": [
+                                {"sku_id": "ANC-02", "quantity": 1},
+                                {"sku_id": "KEY-01", "quantity": 1},
+                            ],
+                        }
+                    ]
+                },
+            },
+            None,
+        ]
+    )
 
-    async def turn(message):
+    async def turn(message: str):
         response = await client.post(
-            "/api/v1/guest/chat" + ("/stream" if stream else ""), headers=_BROWSER,
-            json={**_scope(browser), "message": message, "include_completion": True,
-                  "include_citations": True},
+            "/api/v1/guest/chat" + ("/stream" if stream else ""),
+            headers=_BROWSER,
+            json={
+                **_scope(browser),
+                "message": message,
+                "include_completion": True,
+                "include_citations": True,
+            },
         )
         assert response.status_code == 200, response.text
         if stream:
@@ -167,12 +234,14 @@ async def test_policy_requirement_clear_invalidates_bundle_without_cart_write(
 
     first = await turn("配耳机和键盘，要求拆封能退")
     assert first["bundles"] and not first["bundles_stale"]
-    assert first["shopping_context"]["policy_requirement"] == question
+    assert first["shopping_context"]["policy_requirement"] == "要求拆封能退"
     assert await _operations(shop, "update_cart") == 0
-    shop.provider.plans.extend([
-        {"tool": "update_shopping_context", "arguments": {"clear_policy_requirement": True}},
-        None,
-    ])
+    shop.provider.plans.extend(
+        [
+            {"tool": "update_shopping_context", "arguments": {"clear_policy_requirement": True}},
+            None,
+        ]
+    )
     cleared = await turn("拆封退货条件不要求了")
     assert "policy_requirement" not in cleared["shopping_context"]
     assert cleared["bundles_stale"]
@@ -182,7 +251,9 @@ async def test_policy_requirement_clear_invalidates_bundle_without_cart_write(
 
 @pytest.mark.parametrize("stream", [False, True])
 async def test_required_policy_is_fetched_before_recommendation_and_remains_unknown(
-    shop: ShopHttp, monkeypatch: pytest.MonkeyPatch, stream: bool,
+    shop: ShopHttp,
+    monkeypatch: pytest.MonkeyPatch,
+    stream: bool,
 ) -> None:
     client = shop.browsers.first
     browser = await _boot(client)
@@ -190,16 +261,27 @@ async def test_required_policy_is_fetched_before_recommendation_and_remains_unkn
     order: list[str] = []
 
     async def route(*args: Any, **kwargs: Any) -> LLMResponse:
-        return LLMResponse(content=json.dumps({
-            "route": "mixed", "confidence": 0.99, "policy_question": question,
-            "policy_relation": "required",
-        }, ensure_ascii=False), model="test")
+        return LLMResponse(
+            content=json.dumps(
+                {
+                    "route": "mixed",
+                    "confidence": 0.99,
+                    "policy_question": question,
+                    "policy_relation": "required",
+                },
+                ensure_ascii=False,
+            ),
+            model="test",
+        )
 
     async def policy(q: str, session_id: int, user_id: int):
         order.append("policy")
-        return "商品保持完好。", [{"source_type": "faq", "faq_id": "returns", "excerpt": "商品保持完好。"}]
+        return "商品保持完好。", [
+            {"source_type": "faq", "faq_id": "returns", "excerpt": "商品保持完好。"}
+        ]
 
     original = shop.provider.generate_with_tools
+
     async def planner(*args: Any, **kwargs: Any):
         order.append("planner")
         return await original(*args, **kwargs)
@@ -209,9 +291,14 @@ async def test_required_policy_is_fetched_before_recommendation_and_remains_unkn
     monkeypatch.setattr(shop.browsers.case.chat, "answer_policy_question", policy)
     shop.provider.plans.extend([{"tool": "search_products", "arguments": {"query": "耳机"}}, None])
     response = await client.post(
-        "/api/v1/guest/chat" + ("/stream" if stream else ""), headers=_BROWSER,
-        json={**_scope(browser), "message": "推荐耳机，必须能拆封试听后退货",
-              "include_completion": True, "include_citations": True},
+        "/api/v1/guest/chat" + ("/stream" if stream else ""),
+        headers=_BROWSER,
+        json={
+            **_scope(browser),
+            "message": "推荐耳机，必须能拆封试听后退货",
+            "include_completion": True,
+            "include_citations": True,
+        },
     )
     if stream:
         text, completions, _ = _stream_parse(response.text)
@@ -222,7 +309,7 @@ async def test_required_policy_is_fetched_before_recommendation_and_remains_unkn
     assert order[0] == "policy"
     assert order.count("policy") == 1
     assert "不能确认满足要求" in text
-    assert view["shopping_context"]["policy_requirement"] == question
+    assert view["shopping_context"]["policy_requirement"] == "必须能拆封试听后退货"
     assert view["policy_checks"]
     assert all(check["status"] == "unknown" for check in view["policy_checks"])
     history = await _history(client, browser)
@@ -231,15 +318,25 @@ async def test_required_policy_is_fetched_before_recommendation_and_remains_unkn
 
 @pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.parametrize("failure", [RuntimeError, TimeoutError])
-async def test_required_policy_unavailable_does_not_claim_eligibility(shop: ShopHttp, monkeypatch, stream, failure):
+async def test_required_policy_unavailable_does_not_claim_eligibility(
+    shop: ShopHttp, monkeypatch, stream, failure
+):
     client = shop.browsers.first
     browser = await _boot(client)
 
     async def route(*args, **kwargs):
-        return LLMResponse(content=json.dumps({
-            "route": "mixed", "confidence": 0.99, "policy_question": "拆封能退吗？",
-            "policy_relation": "required",
-        }, ensure_ascii=False), model="test")
+        return LLMResponse(
+            content=json.dumps(
+                {
+                    "route": "mixed",
+                    "confidence": 0.99,
+                    "policy_question": "拆封能退吗？",
+                    "policy_relation": "required",
+                },
+                ensure_ascii=False,
+            ),
+            model="test",
+        )
 
     async def unavailable(*args, **kwargs):
         raise failure("unavailable")
@@ -247,9 +344,15 @@ async def test_required_policy_unavailable_does_not_claim_eligibility(shop: Shop
     monkeypatch.setattr(shop.provider, "generate", route)
     monkeypatch.setattr(shop.browsers.case.chat, "answer_policy_question", unavailable)
     shop.provider.plans.extend([{"tool": "search_products", "arguments": {"query": "耳机"}}, None])
-    response = await client.post("/api/v1/guest/chat" + ("/stream" if stream else ""), headers=_BROWSER, json={
-        **_scope(browser), "message": "必须可以拆封退的耳机", "include_completion": True,
-    })
+    response = await client.post(
+        "/api/v1/guest/chat" + ("/stream" if stream else ""),
+        headers=_BROWSER,
+        json={
+            **_scope(browser),
+            "message": "必须可以拆封退的耳机",
+            "include_completion": True,
+        },
+    )
     assert response.status_code == 200
     if stream:
         content, completions, _ = _stream_parse(response.text)
@@ -336,7 +439,8 @@ async def test_mixed_turn_has_one_receipt_and_persists_policy_evidence(
     assert any(
         "Policy information or an availability notice is added to the same reply" in message.content
         and "Do not describe this internal handoff, promise a later reply" in message.content
-        and "do not answer the policy question or treat it as a shopping requirement" in message.content
+        and "do not answer the policy question or treat it as a shopping requirement"
+        in message.content
         for turn in shop.provider.tool_messages
         for message in turn
         if message.role == "system"
@@ -423,15 +527,25 @@ async def test_policy_unavailable_does_not_hide_the_shopping_result_or_invent_ev
 @pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.parametrize("available", [False, True])
 async def test_english_mixed_turn_policy_is_in_same_reply_or_reports_unavailable(
-    shop: ShopHttp, monkeypatch: pytest.MonkeyPatch, stream: bool, available: bool,
+    shop: ShopHttp,
+    monkeypatch: pytest.MonkeyPatch,
+    stream: bool,
+    available: bool,
 ) -> None:
     client = shop.browsers.first
     browser = await _boot(client)
 
     async def route(*args: Any, **kwargs: Any) -> LLMResponse:
-        return LLMResponse(content=json.dumps({
-            "route": "mixed", "confidence": 0.99, "policy_question": "What is the return policy?",
-        }), model="test")
+        return LLMResponse(
+            content=json.dumps(
+                {
+                    "route": "mixed",
+                    "confidence": 0.99,
+                    "policy_question": "What is the return policy?",
+                }
+            ),
+            model="test",
+        )
 
     async def policy(*args: Any, **kwargs: Any) -> tuple[str, list[dict[str, Any]]]:
         if not available:
@@ -442,11 +556,18 @@ async def test_english_mixed_turn_policy_is_in_same_reply_or_reports_unavailable
 
     monkeypatch.setattr(shop.provider, "generate", route)
     monkeypatch.setattr(shop.browsers.case.chat, "answer_policy_question", policy)
-    shop.provider.plans.extend([{"tool": "search_products", "arguments": {"query": "headphones"}}, None])
+    shop.provider.plans.extend(
+        [{"tool": "search_products", "arguments": {"query": "headphones"}}, None]
+    )
     response = await client.post(
-        "/api/v1/guest/chat" + ("/stream" if stream else ""), headers=_BROWSER,
-        json={**_scope(browser), "message": "Recommend headphones and explain the return policy.",
-              "include_completion": True, "include_citations": True},
+        "/api/v1/guest/chat" + ("/stream" if stream else ""),
+        headers=_BROWSER,
+        json={
+            **_scope(browser),
+            "message": "Recommend headphones and explain the return policy.",
+            "include_completion": True,
+            "include_citations": True,
+        },
     )
     assert response.status_code == 200
     if stream:
@@ -460,5 +581,7 @@ async def test_english_mixed_turn_policy_is_in_same_reply_or_reports_unavailable
         assert "The policy answer is temporarily unavailable; please ask again." in text
     assert any(
         "Do not describe this internal handoff, promise a later reply" in message.content
-        for turn in shop.provider.tool_messages for message in turn if message.role == "system"
+        for turn in shop.provider.tool_messages
+        for message in turn
+        if message.role == "system"
     )

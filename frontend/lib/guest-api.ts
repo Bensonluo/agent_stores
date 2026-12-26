@@ -1,4 +1,4 @@
-import { API_ENDPOINTS, ApiClient, ChatStreamError, parseSourceCitations, retryAfterFrom, type ChatCompletion, type ApprovalAction, type ShoppingAction, type OrderAction, type ChatHistoryResponse, type ChatMessage, type SourceCitation, type TraceEvent } from './api';
+import { API_ENDPOINTS, ApiClient, ChatStreamError, isUuid as uuid, parseRecentOrders, parseSourceCitations, retryAfterFrom, type ChatCompletion, type ApprovalAction, type ShoppingAction, type OrderAction, type ChatHistoryResponse, type ChatMessage, type SourceCitation, type TraceEvent } from './api';
 import { parseShoppingView } from './shopping-ui';
 import { parsePurchaseStatus, type PurchaseStatus } from './purchase-status';
 
@@ -11,7 +11,6 @@ export type GuestMessage = ChatMessage;
 export interface GuestHistory extends ChatHistoryResponse { session_key: string; messages: GuestMessage[] }
 const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const id = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v > 0;
-const uuid = (v: unknown): v is string => typeof v === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(v);
 const invalid = (): never => { throw new ChatStreamError('invalid_response'); };
 const validScope = (v: GuestScope) => id(v.session_id) && uuid(v.session_key);
 export const guestScope = (v: GuestIdentity): GuestScope => ({ session_id: v.session.id, session_key: v.session.session_key });
@@ -89,8 +88,10 @@ export class GuestApi {
       if (!record(row) || typeof row.role !== 'string' || !['user', 'assistant', 'system'].includes(row.role) || typeof row.content !== 'string') return invalid();
       const messageId = id(row.message_id) && counts.get(row.message_id) === 1 ? row.message_id : undefined;
       const status = typeof row.status === 'string' && ['pending', 'processing', 'completed', 'failed'].includes(row.status) ? row.status as GuestMessage['status'] : undefined;
-      const shopping = row.role === 'assistant' && status === 'completed' ? parseShoppingView(row.ui) : null;
-      return { role: row.role as GuestMessage['role'], content: row.content, message_id: messageId, status, ...(typeof row.timestamp === 'string' ? { timestamp: row.timestamp } : {}), ...(messageId && (row.user_rating === 1 || row.user_rating === 0 || row.user_rating === -1) ? { user_rating: row.user_rating } : {}), ...(shopping ? { shopping } : {}), citations: parseSourceCitations(row.citations) };
+      const completedReply = row.role === 'assistant' && status === 'completed';
+      const shopping = completedReply ? parseShoppingView(row.ui) : null;
+      const recent_orders = completedReply ? parseRecentOrders(row.recent_orders) : undefined;
+      return { role: row.role as GuestMessage['role'], content: row.content, message_id: messageId, status, ...(typeof row.timestamp === 'string' ? { timestamp: row.timestamp } : {}), ...(messageId && (row.user_rating === 1 || row.user_rating === 0 || row.user_rating === -1) ? { user_rating: row.user_rating } : {}), ...(shopping ? { shopping } : {}), ...(recent_orders ? { recent_orders } : {}), citations: parseSourceCitations(row.citations) };
     });
     return { session_id: scope.session_id, session_key: scope.session_key, messages };
   }

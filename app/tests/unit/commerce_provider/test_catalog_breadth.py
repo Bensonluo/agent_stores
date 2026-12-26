@@ -70,6 +70,44 @@ def test_sku_space_is_composed_from_the_taxonomy() -> None:
     assert catalog.total_skus == TOTAL_SKUS
 
 
+def test_every_canonical_name_resolves_to_its_own_shelf_and_varied_brands() -> None:
+    """Changing the sort cannot make another category eligible."""
+    catalog = VirtualCatalog()
+    for category in CATEGORIES:
+        plan = catalog._plan_tokens(catalog._tokenize(category.name))
+        assert {catalog._category_of_pair(i).category_id for i in plan.pair_indexes} == {
+            category.category_id,
+        }, category.name
+        page = catalog.search(query=category.name, page_size=5)
+        assert len({row.attributes["品牌"] for row in page.items}) == 5, category.name
+        assert all(row.category_id == category.category_id for row in page.items)
+
+
+@pytest.mark.parametrize("sort", ["relevance", "price_asc", "price_desc", "newest"])
+@pytest.mark.parametrize("query", ["机械键盘", "键盘", "家用机械键盘"])
+def test_filters_cannot_cause_fallback_to_a_partial_alias(query, sort) -> None:
+    catalog = VirtualCatalog()
+    page = catalog.search(query=query, sort=sort, page_size=5)
+    assert {item.category_id for item in page.items} == {"keyboard"}
+    # An unrelated, cheaper category with a single-character alias cannot
+    # fill the result list when the intended shelf exceeds the budget.
+    page = catalog.search(query=query, sort=sort, filters=CatalogFilters(max_price_minor=10_000))
+    assert page.items == []
+
+
+def test_diversity_preserves_stable_pages_distinct_specs_and_brand_filters() -> None:
+    catalog = VirtualCatalog()
+    first = catalog.search(query="显示器", page_size=5)
+    assert len({item.attributes["分辨率"] for item in first.items}) >= 2
+    assert first.next_page_token
+    second = catalog.search(query="显示器", page_size=5, page_token=first.next_page_token)
+    assert first.items + second.items == catalog.search(query="显示器", page_size=10).items
+    assert len({item.sku_id for item in first.items + second.items}) == 10
+    brand = first.items[0].attributes["品牌"]
+    filtered = catalog.search(query="显示器", filters=CatalogFilters(attributes={"品牌": [brand]}))
+    assert {item.attributes["品牌"] for item in filtered.items} == {brand}
+
+
 @pytest.mark.parametrize(
     "domain,term,target_id",
     [

@@ -6,7 +6,7 @@ Chat entry: https://benluo.art/store/
 
 ## API
 - [Health](https://benluo.art/health): liveness of the deployed engine
-- [Repository](https://github.com/Bensonluo/rag_chatbot): full REST/MCP surface, one-command full-stack demo, evaluation baselines (API docs render at `/docs` on any local run)
+- [Repository](https://github.com/Bensonluo/agent_stores): full REST/MCP surface, one-command full-stack demo, evaluation baselines (API docs render at `/docs` on any local run)
 
 ## MCP
 

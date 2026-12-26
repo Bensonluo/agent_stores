@@ -42,14 +42,18 @@ class PreparedOrderAssistance:
     performed: bool = False
 
 
-def blocked_approval_view(view: CommerceView, reason: Literal["policy_unverified", "inactive_purchase"]) -> CommerceView:
+def blocked_approval_view(
+    view: CommerceView, reason: Literal["policy_unverified", "inactive_purchase"]
+) -> CommerceView:
     message = (
         "尚未确认购物车商品符合必要条件，请先核实或调整需求。"
-        if reason == "policy_unverified" else "这笔购买已不是当前可操作的购买，仅可查看其状态。"
+        if reason == "policy_unverified"
+        else "这笔购买已不是当前可操作的购买，仅可查看其状态。"
     )
     blocks = [
         block.model_copy(update={"message": message, "blocked_approval_reason": reason})
-        if isinstance(block, StatusBlock) else block
+        if isinstance(block, StatusBlock)
+        else block
         for block in view.blocks
     ]
     return view.model_copy(update={"approval": None, "blocks": blocks})
@@ -73,26 +77,46 @@ async def prepare_order_assistance(
     if action.action == "refresh_quote":
         view = await service.status(owner, action.purchase_id)
         if view.stage not in {"cart", "quoted"} or view.version != action.purchase_version:
-            content = ("This purchase has changed. Check its current status before continuing."
-                       if english else "这笔购买状态已变化，请重新核对后再操作。")
-            if view.stage in {"cart", "quoted", "awaiting_payment"} and not await service.is_active_purchase(owner, action.purchase_id):
+            content = (
+                "This purchase has changed. Check its current status before continuing."
+                if english
+                else "这笔购买状态已变化，请重新核对后再操作。"
+            )
+            if view.stage in {
+                "cart",
+                "quoted",
+                "awaiting_payment",
+            } and not await service.is_active_purchase(owner, action.purchase_id):
                 view = blocked_approval_view(view, "inactive_purchase")
             return PreparedOrderAssistance(view, content)
         assert action.purchase_version is not None
         view = await service.prepare_checkout(owner, action.purchase_id, action.purchase_version)
-        if view.stage == "quoted" and not await service.is_active_purchase(owner, action.purchase_id):
+        if view.stage == "quoted" and not await service.is_active_purchase(
+            owner, action.purchase_id
+        ):
             return PreparedOrderAssistance(
                 blocked_approval_view(view, "inactive_purchase"),
                 "The quote was refreshed for reference. This purchase is no longer active, and cannot be confirmed."
-                if english else "已重新核算报价供参考。这笔购买已不是当前可操作的购买，不能确认下单。",
+                if english
+                else "已重新核算报价供参考。这笔购买已不是当前可操作的购买，不能确认下单。",
                 performed=True,
             )
-        content = ("Please review the new quote. No order has been placed."
-                   if english else "请核对新报价，尚未下单。") if view.stage == "quoted" else (
-            "The quote could not be confirmed. Check this purchase's current status."
-            if english else "报价暂未确认，请核对这笔购买的当前状态。"
+        content = (
+            (
+                "Please review the new quote. No order has been placed."
+                if english
+                else "请核对新报价，尚未下单。"
+            )
+            if view.stage == "quoted"
+            else (
+                "The quote could not be confirmed. Check this purchase's current status."
+                if english
+                else "报价暂未确认，请核对这笔购买的当前状态。"
+            )
         )
-        return PreparedOrderAssistance(view, content, performed=view.stage == "quoted" and view.approval is not None)
+        return PreparedOrderAssistance(
+            view, content, performed=view.stage == "quoted" and view.approval is not None
+        )
     if action.action == "request_full_refund":
         selected = await resolve_refund_target(service, owner, action.purchase_id)
         if selected.view is None:
@@ -105,6 +129,7 @@ async def prepare_order_assistance(
         )
 
     view = await service.status(owner, action.purchase_id)
+    citations: list[dict[str, Any]]
     if policy_answer is None:
         answer, citations = "", []
     else:
@@ -117,10 +142,15 @@ async def prepare_order_assistance(
     if not answer.strip():
         return PreparedOrderAssistance(
             view,
-            "The return policy is unavailable. Please try again." if english else "退货政策暂时无法查询，请稍后再试。",
+            "The return policy is unavailable. Please try again."
+            if english
+            else "退货政策暂时无法查询，请稍后再试。",
         )
     disclaimer = (
         "This is general policy. Item-specific eligibility has not been confirmed."
-        if english else "以上是通用政策，尚未确认本单商品是否符合退货条件。"
+        if english
+        else "以上是通用政策，尚未确认本单商品是否符合退货条件。"
     )
-    return PreparedOrderAssistance(view, f"{answer}\n\n{disclaimer}", citations=normalize_citations(citations))
+    return PreparedOrderAssistance(
+        view, f"{answer}\n\n{disclaimer}", citations=normalize_citations(citations)
+    )

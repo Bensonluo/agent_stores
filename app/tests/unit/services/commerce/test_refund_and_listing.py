@@ -212,6 +212,7 @@ async def test_recent_order_summary_includes_both_paid_and_refunded(shop):
     assert first_id not in await recent_order_summary(service, 2, english=False)
 
     from unittest.mock import AsyncMock, patch
+
     with patch.object(service.port, "get_status", new=AsyncMock(side_effect=TimeoutError)):
         unavailable = await recent_order_summary(service, 1, english=False)
     assert unavailable.count("状态未核实") == 2

@@ -110,7 +110,7 @@ export function StoreLanding() {
                   {copy.nav.service}
                 </a>
                 <a
-                  href="https://github.com/Bensonluo/rag_chatbot"
+                  href="https://github.com/Bensonluo/agent_stores"
                   className={styles.hideM}
                 >
                   {copy.nav.code}
@@ -251,7 +251,7 @@ export function StoreLanding() {
               <Bi>{(copy) => <a href="#demo">{copy.footer.demo}</a>}</Bi>
               <Bi>
                 {(copy) => (
-                  <a href="https://github.com/Bensonluo/rag_chatbot">
+                  <a href="https://github.com/Bensonluo/agent_stores">
                     {copy.footer.code}
                   </a>
                 )}
@@ -263,7 +263,7 @@ export function StoreLanding() {
           </div>
           <div className={`${styles.legal} ${styles.mono}`}>
             <Bi>{(copy) => <span>{copy.footer.legal}</span>}</Bi>
-            <span>github.com/Bensonluo/rag_chatbot</span>
+            <span>github.com/Bensonluo/agent_stores</span>
           </div>
         </div>
       </footer>

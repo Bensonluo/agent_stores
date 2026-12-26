@@ -44,6 +44,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from app.commerce_provider.errors import ProviderRejectedError
+from app.commerce_provider.return_policy import return_evidence
 from app.models.schemas.commerce import (
     CatalogCategory,
     CatalogFilters,
@@ -2598,9 +2599,15 @@ class VirtualCatalog:
             unit_price_minor=self._unit_price(pair_index, model_index),
             available_quantity=available,
             max_order_quantity=self._max_order_quantity(n),
+            policy_evidence=(
+                return_evidence(pair_index % BRAND_COUNT)
+                if self._pair_category_index[pair_index] < self._initial_category_count
+                else []
+            ),
             catalog_origin=(
                 "generated_category"
-                if self._pair_category_index[pair_index] >= self._initial_category_count else None
+                if self._pair_category_index[pair_index] >= self._initial_category_count
+                else None
             ),
         )
 
@@ -2650,10 +2657,33 @@ class VirtualCatalog:
         text_terms: list[str] = []
         for token in tokens:
             pair_match: set[int] = set()
+            # A provider category name is already a resolved target. A shorter
+            # alias must never pull a neighbouring shelf into that search, even
+            # if the intended shelf is empty under a price/attribute filter.
+            exact_names: set[int] = set()
+            exact_aliases: set[int] = set()
+            contained: dict[int, set[int]] = {}
             for category_index, category in enumerate(self._categories):
-                aliases = (category.name, *category.provider_aliases)
-                if self._token_matches(token, aliases):
-                    pair_match.update(self._category_pairs(category_index))
+                if category.name.lower() == token:
+                    exact_names.update(self._category_pairs(category_index))
+                elif any(alias.lower() == token for alias in category.provider_aliases):
+                    exact_aliases.update(self._category_pairs(category_index))
+                else:
+                    for alias in (category.name, *category.provider_aliases):
+                        # A single character embedded in a longer query is not
+                        # enough to identify a category. Exact aliases above
+                        # remain usable whatever their length.
+                        if len(alias) >= 2 and alias.lower() in token:
+                            contained.setdefault(len(alias), set()).update(
+                                self._category_pairs(category_index)
+                            )
+                        elif len(token) >= 2 and token in alias.lower():
+                            pair_match.update(self._category_pairs(category_index))
+            if exact_names or exact_aliases or contained:
+                pair_sets.append(
+                    frozenset(exact_names or exact_aliases or contained[max(contained)])
+                )
+                continue
             for brand_index, brand in enumerate(BRANDS):
                 if self._token_matches(token, (brand.name, brand.slug)):
                     for category_index, category in enumerate(self._categories):
@@ -2709,6 +2739,33 @@ class VirtualCatalog:
         return " ".join(parts).lower()
 
 
+def _diverse_category_order(
+    catalog: VirtualCatalog, matches: list[tuple[int, int, int]]
+) -> list[tuple[int, int, int]]:
+    """Interleave brands, rotating through their available models and variants.
+
+    The catalog grid repeats the same model/variant sequence for each brand.
+    Round-robin on brands alone would still offer the same specs repeatedly.
+    Work on filtered SKU indexes so no facts, stock or prices are fabricated.
+    """
+    by_brand: dict[int, dict[int, list[tuple[int, int, int]]]] = {}
+    for match in matches:
+        brand, model, _ = catalog.decompose(match[0])
+        by_brand.setdefault(brand, {}).setdefault(model, []).append(match)
+    if len(by_brand) < 2:
+        return matches
+    queues = []
+    for index, models in enumerate(by_brand.values()):
+        groups = list(models.values())
+        start = index % len(groups)
+        queue = []
+        for variants in groups[start:] + groups[:start]:
+            offset = index % len(variants)
+            queue.extend(variants[offset:] + variants[:offset])
+        queues.append(queue)
+    return [entry for row in itertools.zip_longest(*queues) for entry in row if entry is not None]
+
+
 def _encode_page_token(digest: str, offset: int) -> str:
     raw = json.dumps({"d": digest, "o": offset}, separators=(",", ":")).encode()
     return base64.urlsafe_b64encode(raw).decode().rstrip("=")
@@ -2740,6 +2797,7 @@ def _search(
     plan = catalog._plan_tokens(tokens)
 
     context = {
+        "ranking_version": 2,
         "query": query,
         "filters": filters.model_dump(mode="json"),
         "sort": sort,
@@ -2757,6 +2815,22 @@ def _search(
         if offset < 0 or offset + page_size > MAX_WINDOW:
             raise ProviderRejectedError("翻页过深，请缩小查询范围")
     needed = min(MAX_WINDOW, max(WINDOW_MIN, offset + 2 * page_size))
+    # Use a single, cursor-independent pool when interleaving a category.
+    # Custom catalogs larger than this bounded pool keep provider index order.
+    pool_size = (
+        len(plan.pair_indexes)
+        * (catalog.models_per_pair + EXTRA_MODELS_PER_PAIR)
+        * VARIANTS_PER_MODEL
+    )
+    diversify = (
+        sort == "relevance"
+        and bool(tokens)
+        and len(plan.pair_indexes) > 1
+        and pool_size <= MAX_WINDOW
+        and len({catalog._pair_category_index[pair] for pair in plan.pair_indexes}) == 1
+    )
+    if diversify:
+        needed = max(needed, pool_size)
 
     price_min = filters.min_price_minor
     price_max = filters.max_price_minor
@@ -2902,6 +2976,8 @@ def _search(
         matches.sort(key=lambda match: (-match[1], match[0]))
     elif sort == "newest":
         matches.sort(key=lambda match: -match[0])
+    elif diversify:
+        matches = _diverse_category_order(catalog, matches)
 
     page = matches[offset : offset + page_size]
     items = [catalog.materialize(n, delta) for n, _price, delta in page]

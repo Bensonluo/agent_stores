@@ -24,29 +24,53 @@ async def test_preview_apply_replacement_preserves_other_items_and_rejects_repla
     talk, _, _, engine = await make_conversation(RecordingPlanner(script=[]))
     try:
         purchase = await talk.purchases.start(OWNER)
-        cart = await talk.purchases.update_cart_lines(OWNER, purchase.purchase_id, [
-            CartLineSelection(sku_id="ANC-02", quantity=1), CartLineSelection(sku_id="MAT-03", quantity=1),
-        ], purchase.version)
+        cart = await talk.purchases.update_cart_lines(
+            OWNER,
+            purchase.purchase_id,
+            [
+                CartLineSelection(sku_id="ANC-02", quantity=1),
+                CartLineSelection(sku_id="MAT-03", quantity=1),
+            ],
+            purchase.version,
+        )
         shown = await talk.purchases.search(OWNER, purchase.purchase_id, "键盘", page_size=3)
         new_sku = next(b for b in shown.blocks if isinstance(b, CatalogBlock)).items[0].sku_id
         async with talk.coordinator.sessions() as db:
-            row = Message(session_id=SESSION_ID, role=MessageRole.ASSISTANT, content="候选",
-                          message_metadata={"commerce_ui": shown.model_dump(mode="json")})
+            row = Message(
+                session_id=SESSION_ID,
+                role=MessageRole.ASSISTANT,
+                content="候选",
+                message_metadata={"commerce_ui": shown.model_dump(mode="json")},
+            )
             db.add(row)
             await db.commit()
             message_id = row.id
-        action = {"message_id": message_id, "purchase_id": purchase.purchase_id, "version": cart.version,
-                  "old_sku_id": "ANC-02", "new_sku_id": new_sku, "quantity": 1}
+        action = {
+            "message_id": message_id,
+            "purchase_id": purchase.purchase_id,
+            "version": cart.version,
+            "old_sku_id": "ANC-02",
+            "new_sku_id": new_sku,
+            "quantity": 1,
+        }
         preview = await preview_replacement(talk, OWNER, SESSION_ID, cart, action)
         assert preview.replacement_preview is not None
         assert (await talk.purchases.status(OWNER, purchase.purchase_id)).version == cart.version
         async with talk.coordinator.sessions() as db:
-            row = Message(session_id=SESSION_ID, role=MessageRole.ASSISTANT, content="预览",
-                          message_metadata={"commerce_ui": preview.model_dump(mode="json")})
+            row = Message(
+                session_id=SESSION_ID,
+                role=MessageRole.ASSISTANT,
+                content="预览",
+                message_metadata={"commerce_ui": preview.model_dump(mode="json")},
+            )
             db.add(row)
             await db.commit()
             preview_id = row.id
-        application = {"message_id": preview_id, "purchase_id": purchase.purchase_id, "version": cart.version}
+        application = {
+            "message_id": preview_id,
+            "purchase_id": purchase.purchase_id,
+            "version": cart.version,
+        }
         changed = await apply_replacement(talk, OWNER, SESSION_ID, cart, application)
         lines = next(b.cart.lines for b in changed.blocks if isinstance(b, CartBlock))
         assert {line.sku_id for line in lines} == {new_sku, "MAT-03"}
@@ -60,24 +84,44 @@ async def test_apply_replacement_rejects_changed_specs_even_when_price_is_unchan
     talk, _, _, engine = await make_conversation(RecordingPlanner(script=[]))
     try:
         purchase = await talk.purchases.start(OWNER)
-        cart = await talk.purchases.update_cart_lines(OWNER, purchase.purchase_id, [
-            CartLineSelection(sku_id="ANC-02", quantity=1), CartLineSelection(sku_id="MAT-03", quantity=1),
-        ], purchase.version)
+        cart = await talk.purchases.update_cart_lines(
+            OWNER,
+            purchase.purchase_id,
+            [
+                CartLineSelection(sku_id="ANC-02", quantity=1),
+                CartLineSelection(sku_id="MAT-03", quantity=1),
+            ],
+            purchase.version,
+        )
         shown = await talk.purchases.search(OWNER, purchase.purchase_id, "键盘", page_size=3)
         new_item = next(b for b in shown.blocks if isinstance(b, CatalogBlock)).items[0]
         assert new_item.attributes
         async with talk.coordinator.sessions() as db:
-            row = Message(session_id=SESSION_ID, role=MessageRole.ASSISTANT, content="候选",
-                          message_metadata={"commerce_ui": shown.model_dump(mode="json")})
+            row = Message(
+                session_id=SESSION_ID,
+                role=MessageRole.ASSISTANT,
+                content="候选",
+                message_metadata={"commerce_ui": shown.model_dump(mode="json")},
+            )
             db.add(row)
             await db.commit()
             message_id = row.id
-        action = {"message_id": message_id, "purchase_id": purchase.purchase_id, "version": cart.version,
-                  "old_sku_id": "ANC-02", "new_sku_id": new_item.sku_id, "quantity": 1}
+        action = {
+            "message_id": message_id,
+            "purchase_id": purchase.purchase_id,
+            "version": cart.version,
+            "old_sku_id": "ANC-02",
+            "new_sku_id": new_item.sku_id,
+            "quantity": 1,
+        }
         preview = await preview_replacement(talk, OWNER, SESSION_ID, cart, action)
         async with talk.coordinator.sessions() as db:
-            row = Message(session_id=SESSION_ID, role=MessageRole.ASSISTANT, content="预览",
-                          message_metadata={"commerce_ui": preview.model_dump(mode="json")})
+            row = Message(
+                session_id=SESSION_ID,
+                role=MessageRole.ASSISTANT,
+                content="预览",
+                message_metadata={"commerce_ui": preview.model_dump(mode="json")},
+            )
             db.add(row)
             await db.commit()
             preview_id = row.id
@@ -94,9 +138,17 @@ async def test_apply_replacement_rejects_changed_specs_even_when_price_is_unchan
 
         monkeypatch.setattr(talk.purchases.port, "get_product", changed_product)
         with pytest.raises(ConflictError, match="规格已变化"):
-            await apply_replacement(talk, OWNER, SESSION_ID, cart, {
-                "message_id": preview_id, "purchase_id": purchase.purchase_id, "version": cart.version,
-            })
+            await apply_replacement(
+                talk,
+                OWNER,
+                SESSION_ID,
+                cart,
+                {
+                    "message_id": preview_id,
+                    "purchase_id": purchase.purchase_id,
+                    "version": cart.version,
+                },
+            )
         unchanged = await talk.purchases.status(OWNER, purchase.purchase_id)
         assert unchanged.version == cart.version
         lines = next(b.cart.lines for b in unchanged.blocks if isinstance(b, CartBlock))
@@ -112,30 +164,56 @@ async def test_conversation_preview_then_apply_replacement_requires_two_actions(
     talk.persister = ChatMessagePersister(talk.coordinator.sessions)
     try:
         purchase = await talk.purchases.start(OWNER)
-        cart = await talk.purchases.update_cart_lines(OWNER, purchase.purchase_id, [
-            CartLineSelection(sku_id="ANC-02", quantity=1), CartLineSelection(sku_id="MAT-03", quantity=1),
-        ], purchase.version)
+        cart = await talk.purchases.update_cart_lines(
+            OWNER,
+            purchase.purchase_id,
+            [
+                CartLineSelection(sku_id="ANC-02", quantity=1),
+                CartLineSelection(sku_id="MAT-03", quantity=1),
+            ],
+            purchase.version,
+        )
         shown = await talk.purchases.search(OWNER, purchase.purchase_id, "键盘", page_size=3)
         new_sku = next(b for b in shown.blocks if isinstance(b, CatalogBlock)).items[0].sku_id
         async with talk.coordinator.sessions() as db:
-            row = Message(session_id=SESSION_ID, role=MessageRole.ASSISTANT, content="候选",
-                          message_metadata={"commerce_ui": shown.model_dump(mode="json")})
+            row = Message(
+                session_id=SESSION_ID,
+                role=MessageRole.ASSISTANT,
+                content="候选",
+                message_metadata={"commerce_ui": shown.model_dump(mode="json")},
+            )
             db.add(row)
             await db.commit()
             message_id = row.id
-        preview_action = {"action": "preview_replacement", "message_id": message_id,
-                          "purchase_id": purchase.purchase_id, "version": cart.version,
-                          "old_sku_id": "ANC-02", "new_sku_id": new_sku, "quantity": 1}
-        preview = await talk.respond(OWNER, SESSION_ID, SESSION_KEY, "预览替换", shopping_action=preview_action)
+        preview_action = {
+            "action": "preview_replacement",
+            "message_id": message_id,
+            "purchase_id": purchase.purchase_id,
+            "version": cart.version,
+            "old_sku_id": "ANC-02",
+            "new_sku_id": new_sku,
+            "quantity": 1,
+        }
+        preview = await talk.respond(
+            OWNER, SESSION_ID, SESSION_KEY, "预览替换", shopping_action=preview_action
+        )
         assert preview.ui and preview.ui.replacement_preview and preview.receipt
         assert (await talk.purchases.status(OWNER, purchase.purchase_id)).version == cart.version
-        apply_action = {"action": "apply_replacement", "message_id": preview.receipt.message_id,
-                        "purchase_id": purchase.purchase_id, "version": cart.version}
-        result = await talk.respond(OWNER, SESSION_ID, SESSION_KEY, "确认替换", shopping_action=apply_action)
+        apply_action = {
+            "action": "apply_replacement",
+            "message_id": preview.receipt.message_id,
+            "purchase_id": purchase.purchase_id,
+            "version": cart.version,
+        }
+        result = await talk.respond(
+            OWNER, SESSION_ID, SESSION_KEY, "确认替换", shopping_action=apply_action
+        )
         assert result.ui
         lines = next(b.cart.lines for b in result.ui.blocks if isinstance(b, CartBlock))
         assert {line.sku_id for line in lines} == {new_sku, "MAT-03"}
-        replay = await talk.respond(OWNER, SESSION_ID, SESSION_KEY, "确认替换", shopping_action=apply_action)
+        replay = await talk.respond(
+            OWNER, SESSION_ID, SESSION_KEY, "确认替换", shopping_action=apply_action
+        )
         assert "变化" in replay.content
     finally:
         await engine.dispose()
@@ -152,48 +230,107 @@ async def test_replace_unadded_bundle_preserves_other_lines_and_budget_without_c
         purchase = await talk.purchases.start(OWNER)
         first = await talk.purchases.search(OWNER, purchase.purchase_id, "耳机", page_size=3)
         second = await talk.purchases.search(OWNER, purchase.purchase_id, "键盘", page_size=3)
-        candidates = (next(b for b in first.blocks if isinstance(b, CatalogBlock)).items[:2] +
-                      next(b for b in second.blocks if isinstance(b, CatalogBlock)).items[:1])
+        candidates = (
+            next(b for b in first.blocks if isinstance(b, CatalogBlock)).items[:2]
+            + next(b for b in second.blocks if isinstance(b, CatalogBlock)).items[:1]
+        )
         old, new, key = candidates
-        context = {"fields": {}}
-        options = build_bundle_options(candidates, [{"label": "组合", "lines": [
-            {"sku_id": old.sku_id, "quantity": 1}, {"sku_id": key.sku_id, "quantity": 1}
-        ], "missing": ["鼠标"]}], budget_minor=120000, include_cart_preview=True, budget_scope="added")
-        shown = purchase.model_copy(update={"blocks": [CatalogBlock(items=candidates)], "bundles": options, "bundles_context": context})
+        context: dict[str, dict[str, str]] = {"fields": {}}
+        options = build_bundle_options(
+            candidates,
+            [
+                {
+                    "label": "组合",
+                    "lines": [
+                        {"sku_id": old.sku_id, "quantity": 1},
+                        {"sku_id": key.sku_id, "quantity": 1},
+                    ],
+                    "missing": ["鼠标"],
+                }
+            ],
+            budget_minor=120000,
+            include_cart_preview=True,
+            budget_scope="added",
+        )
+        shown = purchase.model_copy(
+            update={
+                "blocks": [CatalogBlock(items=candidates)],
+                "bundles": options,
+                "bundles_context": context,
+            }
+        )
         async with talk.coordinator.sessions() as db:
-            row = Message(session_id=SESSION_ID, role=MessageRole.ASSISTANT, content="组合",
-                          message_metadata={"commerce_ui": shown.model_dump(mode="json")})
+            row = Message(
+                session_id=SESSION_ID,
+                role=MessageRole.ASSISTANT,
+                content="组合",
+                message_metadata={"commerce_ui": shown.model_dump(mode="json")},
+            )
             db.add(row)
             await db.commit()
             message_id = row.id
-        action = {"message_id": message_id, "purchase_id": purchase.purchase_id, "version": purchase.version,
-                  "old_sku_id": old.sku_id, "new_sku_id": new.sku_id, "quantity": 1, "bundle_index": 0}
+        action = {
+            "message_id": message_id,
+            "purchase_id": purchase.purchase_id,
+            "version": purchase.version,
+            "old_sku_id": old.sku_id,
+            "new_sku_id": new.sku_id,
+            "quantity": 1,
+            "bundle_index": 0,
+        }
         # Replacing the monitor/headphone with the already selected keyboard
         # is permitted, but must not keep the old title or stale missing list.
         different_category = await preview_bundle_replacement(
-            talk, OWNER, SESSION_ID, purchase, {**action, "new_sku_id": key.sku_id}, english=True,
+            talk,
+            OWNER,
+            SESSION_ID,
+            purchase,
+            {**action, "new_sku_id": key.sku_id},
+            english=True,
         )
         changed_bundle = different_category.bundles[0]
         assert changed_bundle.label == "Adjusted combination"
         assert changed_bundle.missing == []
         assert [(line.sku_id, line.quantity) for line in changed_bundle.lines] == [(key.sku_id, 2)]
         assert changed_bundle.total_minor == key.unit_price_minor * 2
-        assert (await talk.purchases.status(OWNER, purchase.purchase_id)).version == purchase.version
-        result = await preview_bundle_replacement(talk, OWNER, SESSION_ID, purchase, action, english=english)
+        assert (
+            await talk.purchases.status(OWNER, purchase.purchase_id)
+        ).version == purchase.version
+        result = await preview_bundle_replacement(
+            talk, OWNER, SESSION_ID, purchase, action, english=english
+        )
         option = result.bundles[0]
         assert option.label == ("Adjusted combination" if english else "调整后的方案")
         assert option.missing == []
         assert {line.sku_id for line in option.lines} == {new.sku_id, key.sku_id}
         assert option.previous_total_minor == old.unit_price_minor + key.unit_price_minor
         assert option.replacement_delta_minor == new.unit_price_minor - old.unit_price_minor
-        assert option.cart_preview and option.cart_preview.remaining_minor == 120000 - option.total_minor
-        assert (await talk.purchases.status(OWNER, purchase.purchase_id)).version == purchase.version
-        reply = await talk.respond(OWNER, SESSION_ID, SESSION_KEY, "Replace an item" if english else "方案换一件",
-                                   shopping_action={"action": "preview_bundle_replacement", **action})
-        assert reply.ui and reply.ui.bundles[0].replacement_delta_minor == new.unit_price_minor - old.unit_price_minor
+        assert (
+            option.cart_preview
+            and option.cart_preview.remaining_minor == 120000 - option.total_minor
+        )
+        assert (
+            await talk.purchases.status(OWNER, purchase.purchase_id)
+        ).version == purchase.version
+        reply = await talk.respond(
+            OWNER,
+            SESSION_ID,
+            SESSION_KEY,
+            "Replace an item" if english else "方案换一件",
+            shopping_action={"action": "preview_bundle_replacement", **action},
+        )
+        assert (
+            reply.ui
+            and reply.ui.bundles[0].replacement_delta_minor
+            == new.unit_price_minor - old.unit_price_minor
+        )
         assert reply.ui.bundles[0].label == ("Adjusted combination" if english else "调整后的方案")
-        assert ("missing items have not been reassessed" if english else "缺项尚未重新判断") in reply.content
-        assert (await talk.purchases.status(OWNER, purchase.purchase_id)).version == purchase.version
+        assert (
+            "missing items have not been reassessed" if english else "缺项尚未重新判断"
+        ) in reply.content
+        assert (
+            await talk.purchases.status(OWNER, purchase.purchase_id)
+        ).version == purchase.version
         with pytest.raises(ConflictError):
             await preview_bundle_replacement(talk, OWNER, SESSION_ID, purchase, action)
     finally:
@@ -207,28 +344,56 @@ async def test_cart_replacement_shows_remaining_only_with_verified_scope_and_bud
     talk, _, _, engine = await make_conversation(RecordingPlanner(script=[]))
     try:
         purchase = await talk.purchases.start(OWNER)
-        cart = await talk.purchases.update_cart_lines(OWNER, purchase.purchase_id, [
-            CartLineSelection(sku_id="ANC-02", quantity=1),
-        ], purchase.version)
+        cart = await talk.purchases.update_cart_lines(
+            OWNER,
+            purchase.purchase_id,
+            [
+                CartLineSelection(sku_id="ANC-02", quantity=1),
+            ],
+            purchase.version,
+        )
         shown = await talk.purchases.search(OWNER, purchase.purchase_id, "键盘", page_size=3)
         candidate = next(b for b in shown.blocks if isinstance(b, CatalogBlock)).items[0]
-        context = {"fields": {"budget_scope": {"value": "cart", "source": "explicit", "evidence": "总预算"}}}
-        bundles = build_bundle_options([candidate], [{"label": "x", "lines": [
-            {"sku_id": candidate.sku_id, "quantity": 1}
-        ]}], 120000)
+        context = {
+            "fields": {
+                "budget_scope": {"value": "cart", "source": "explicit", "evidence": "总预算"}
+            }
+        }
+        bundles = build_bundle_options(
+            [candidate],
+            [{"label": "x", "lines": [{"sku_id": candidate.sku_id, "quantity": 1}]}],
+            120000,
+        )
         shown = shown.model_copy(update={"bundles": bundles, "bundles_context": context})
         async with talk.coordinator.sessions() as db:
             session = await db.get(ChatSession, SESSION_ID)
-            session.session_metadata = {**(session.session_metadata or {}), "shopping_context": context}
-            row = Message(session_id=SESSION_ID, role=MessageRole.ASSISTANT, content="候选",
-                          message_metadata={"commerce_ui": shown.model_dump(mode="json")})
+            session.session_metadata = {
+                **(session.session_metadata or {}),
+                "shopping_context": context,
+            }
+            row = Message(
+                session_id=SESSION_ID,
+                role=MessageRole.ASSISTANT,
+                content="候选",
+                message_metadata={"commerce_ui": shown.model_dump(mode="json")},
+            )
             db.add(row)
             await db.commit()
             message_id = row.id
-        result = await preview_replacement(talk, OWNER, SESSION_ID, cart, {
-            "message_id": message_id, "purchase_id": purchase.purchase_id, "version": cart.version,
-            "old_sku_id": "ANC-02", "new_sku_id": candidate.sku_id, "quantity": 1,
-        })
+        result = await preview_replacement(
+            talk,
+            OWNER,
+            SESSION_ID,
+            cart,
+            {
+                "message_id": message_id,
+                "purchase_id": purchase.purchase_id,
+                "version": cart.version,
+                "old_sku_id": "ANC-02",
+                "new_sku_id": candidate.sku_id,
+                "quantity": 1,
+            },
+        )
         preview = result.replacement_preview
         assert preview and preview.budget_minor == 120000
         assert preview.preview.scope == "cart"

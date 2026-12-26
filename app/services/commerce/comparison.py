@@ -11,9 +11,23 @@ from app.services.dialogue.tools import ToolDefinition, ToolRegistry
 def is_catalog_field(name: str) -> bool:
     """Fields displayed separately from product attributes are already known."""
     return name.strip().casefold() in {
-        "价格", "售价", "单价", "price", "unit price", "unit_price", "unit_price_minor",
-        "库存", "stock", "inventory", "availability", "available_quantity",
-        "限购", "限购数量", "purchase limit", "limit", "max_order_quantity",
+        "价格",
+        "售价",
+        "单价",
+        "price",
+        "unit price",
+        "unit_price",
+        "unit_price_minor",
+        "库存",
+        "stock",
+        "inventory",
+        "availability",
+        "available_quantity",
+        "限购",
+        "限购数量",
+        "purchase limit",
+        "limit",
+        "max_order_quantity",
     }
 
 
@@ -71,7 +85,11 @@ def register_comparison_tool(
                     "unit_price_minor": item.unit_price_minor,
                     "currency": item.currency,
                     "attributes": attributes,
-                    "unknown": [key for key in attribute_keys if key not in item.attributes and not is_catalog_field(key)],
+                    "unknown": [
+                        key
+                        for key in attribute_keys
+                        if key not in item.attributes and not is_catalog_field(key)
+                    ],
                 }
             )
         comparison = {"items": items}

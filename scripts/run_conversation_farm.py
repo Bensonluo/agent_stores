@@ -1,4 +1,4 @@
-"""Run the conversation farm (stage A: scripted multi-turn replay).
+"""Run the conversation farm. The default is scripted multi-turn replay.
 
 Keyless, offline, deterministic — replays scripted multi-turn journeys
 through the real compiled dialogue graph and grades each one by its END
@@ -14,6 +14,9 @@ Usage:
     python scripts/run_conversation_farm.py [--limit 20] \\
         [--category multi_intent] [--scenario refund-full-journey] \\
         [--cases PATH] [--threshold 0.9] [--json PATH]
+
+The separate visitor mode exercises the isolated Docker guest stream using
+the configured model. It writes local evidence, never a production endpoint.
 """
 
 import argparse
@@ -27,6 +30,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from app.services.evaluation.conversation_farm import (  # noqa: E402
+    DEFAULT_SCENARIO_FILE,
     format_farm_report,
     load_scenarios,
     run_farm,
@@ -47,11 +51,12 @@ async def main() -> int:
     parser = argparse.ArgumentParser(description="Run the conversation farm")
     parser.add_argument(
         "--mode",
-        choices=("scripted", "live"),
+        choices=("scripted", "live", "visitor"),
         default="scripted",
         help=(
             "scripted (default): fixed user lines, keyless, zero LLM calls; "
-            "live: LLM user simulator against a live agent — costs tokens"
+            "live: LLM simulator against an in-process agent; "
+            "visitor: fixed customer messages and UI actions against local Docker (billable)"
         ),
     )
     parser.add_argument(
@@ -70,6 +75,48 @@ async def main() -> int:
         help="minimum pass rate to pass; omit for report-only",
     )
     parser.add_argument("--json", type=str, default=None, help="dump the report as JSON")
+    visitor = parser.add_argument_group("visitor only")
+    visitor.add_argument(
+        "--from-run",
+        type=Path,
+        help="use an archived visitor script with --scenario and optionally --regrade",
+    )
+    visitor.add_argument(
+        "--prior-status",
+        action="append",
+        choices=("failed", "review", "error", "passed"),
+        help="select by the archived verdict in --from-run (repeat to include more statuses)",
+    )
+    visitor.add_argument(
+        "--workers",
+        type=int,
+        choices=(2,),
+        default=None,
+        help="visitor runs use two paced workers; turns within each journey stay sequential",
+    )
+    visitor.add_argument(
+        "--stop-after-errors",
+        type=int,
+        default=0,
+        metavar="N",
+        help="pause new journeys after N consecutive service errors",
+    )
+    visitor.add_argument(
+        "--checkpoint", type=Path, help="append each finished journey to a new JSONL file"
+    )
+    visitor.add_argument("--html", type=Path, help="write an offline interactive report")
+    visitor.add_argument(
+        "--retry-errors-from",
+        type=Path,
+        help="select service errors from a previous JSONL run, using fresh visitors",
+    )
+    modes = visitor.add_mutually_exclusive_group()
+    modes.add_argument(
+        "--resume", action="store_true", help="only run unrecorded cases in --checkpoint"
+    )
+    modes.add_argument(
+        "--regrade", action="store_true", help="grade --checkpoint without any API calls"
+    )
     # Live-mode cost ceilings. Defaults are deliberately small: live mode
     # is a sampling instrument, not a regression gate.
     parser.add_argument(
@@ -94,6 +141,23 @@ async def main() -> int:
 
     logging.basicConfig(level=logging.WARNING)
 
+    if args.mode == "visitor":
+        from scripts.visitor_farm.run import main as visitor_main
+
+        return await visitor_main(args)
+    if (
+        args.workers is not None
+        or args.prior_status
+        or args.from_run
+        or args.stop_after_errors
+        or args.checkpoint
+        or args.html
+        or args.resume
+        or args.regrade
+        or args.retry_errors_from
+    ):
+        parser.error("Visitor options need --mode visitor")
+
     try:
         scenarios = select_scenarios(
             load_scenarios(args.cases),
@@ -109,6 +173,11 @@ async def main() -> int:
         return 2
 
     try:
+        from scripts.visitor_farm.archive import RunArchive
+
+        ids = {scenario.id for scenario in scenarios}
+        corpus = json.loads(Path(args.cases or DEFAULT_SCENARIO_FILE).read_text(encoding="utf-8"))
+        batch = RunArchive(args.mode, [item for item in corpus if item["id"] in ids])
         if args.mode == "live":
             from app.services.evaluation.conversation_farm_live import (
                 LiveUserSimulator,
@@ -134,6 +203,13 @@ async def main() -> int:
         else:
             report = await run_farm(scenarios)
             renderer = format_farm_report
+        for result in report["results"]:
+            batch.result(result)
+            for step, turn in enumerate(result.get("transcript", []), 1):
+                batch.event(
+                    {"id": result["id"], "step": step, "event": "transcript", "response": turn}
+                )
+        batch.finish(report)
         if args.json:
             Path(args.json).write_text(
                 json.dumps(report, indent=2, ensure_ascii=False, allow_nan=False),

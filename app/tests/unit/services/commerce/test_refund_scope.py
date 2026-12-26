@@ -24,13 +24,20 @@ from app.tests.unit.services.commerce.test_staged_confirmation import (
 
 
 class ScopeRouter:
-    def __init__(self, route, scope):
+    def __init__(self, route: str, scope: str) -> None:
         self.route, self.scope = route, scope
 
     async def generate(self, messages, **kwargs):
-        return LLMResponse(content=json.dumps({
-            "route": self.route, "confidence": 0.9, "refund_scope": self.scope,
-        }), model="test")
+        return LLMResponse(
+            content=json.dumps(
+                {
+                    "route": self.route,
+                    "confidence": 0.9,
+                    "refund_scope": self.scope,
+                }
+            ),
+            model="test",
+        )
 
 
 async def test_unspecified_scope_for_multiple_items_requires_clarification(shop):
@@ -43,7 +50,9 @@ async def test_unspecified_scope_for_multiple_items_requires_clarification(shop)
     view = await service.commit_checkout(OWNER, view.purchase_id, view.version)
     await service.mock_pay(OWNER, view.purchase_id, view.version)
     key = await _session_key(maker, 1)
-    reply = await _conversation(service, maker, CountingPlanner()).respond(OWNER, 1, key, "我要退款")
+    reply = await _conversation(service, maker, CountingPlanner()).respond(
+        OWNER, 1, key, "我要退款"
+    )
     assert "退整单" in reply.content
     assert await _pending(maker) is None
     assert not await _refund_operations(maker)
@@ -54,9 +63,13 @@ async def test_model_selected_partial_refund_never_stages_full_order(shop, messa
     service, maker = shop
     paid = await _paid(service)
     key = await _session_key(maker, 1)
-    planner = ToolLayerGatePlanner("refund_order", {
-        "purchase_id": paid.purchase_id, "refund_scope": "partial",
-    })
+    planner = ToolLayerGatePlanner(
+        "refund_order",
+        {
+            "purchase_id": paid.purchase_id,
+            "refund_scope": "partial",
+        },
+    )
     reply = await _conversation(service, maker, planner).respond(OWNER, 1, key, message)
     assert "整单" in reply.content or "full-order" in reply.content
     assert await _pending(maker) is None

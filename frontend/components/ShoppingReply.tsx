@@ -13,12 +13,12 @@ export function ShoppingReply({ text, hasItems, isEn }: { text: string; hasItems
   if (end === start + 1) return <RichText text={text} />;
   const before = lines.slice(0, start).join('\n');
   const after = lines.slice(end).join('\n');
-  return <>
+  return <div data-shopping-reply className="min-w-0 w-full space-y-2 [overflow-wrap:anywhere]">
     {before && <RichText text={before} />}
     <details className="mt-2 text-xs text-muted-foreground">
       <summary className="cursor-pointer">{isEn ? 'Product details in reply' : '展开商品明细'}</summary>
       <RichText text={lines.slice(start, end).join('\n')} />
     </details>
     {after && <RichText text={after} />}
-  </>;
+  </div>;
 }

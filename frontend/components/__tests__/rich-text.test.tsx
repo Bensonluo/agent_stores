@@ -135,3 +135,17 @@ describe('RichText', () => {
     expect(container.textContent).toContain('售后政策：请先核实。');
   });
 });
+
+// Visitor journey regression: entries must stack even when the message body is flex.
+test('policy text, collapsed catalog and table share one width-constrained answer', () => {
+  const text = 'Before\n商品：\n1. Item [SKU-A] ¥25\n|Model|Price|\n|---|---|\n|A|¥25|\nAfter';
+  container = document.createElement('div');
+  root = createRoot(container);
+  act(() => root!.render(<ShoppingReply text={text} hasItems isEn />));
+  const answer = container.querySelector<HTMLElement>('[data-shopping-reply]')!;
+  expect(container.children).toHaveLength(1);
+  expect(answer.classList.contains('min-w-0')).toBe(true);
+  expect(answer.querySelector('details')).not.toBeNull();
+  expect(answer.querySelector('table')?.parentElement?.classList.contains('overflow-x-auto')).toBe(true);
+  expect(answer.textContent).toContain('After');
+});

@@ -256,5 +256,5 @@ class TestMinimaxSpeedTier:
             response = await light.generate([LLMMessage(role="user", content="ping")])
 
         assert response.content == "glm-5.3"
-        assert minimax.generate_calls == 3
+        assert minimax.generate_calls == 1  # A live backup gets the next attempt after a 429.
         assert glm.generate_calls == 1

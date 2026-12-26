@@ -24,6 +24,7 @@ from typing import Any
 
 import pytest
 
+from app.models.schemas.commerce import CommerceView, PaymentBlock
 from app.services.commerce.port import ProviderOperationReceipt, ProviderUnknown
 from app.services.commerce.service import PurchaseService
 from app.tests.unit.services.commerce.test_purchase_workflow import (
@@ -37,7 +38,7 @@ from app.tests.unit.services.commerce.test_purchase_workflow import (
 NOT_FOUND: ProviderOperationReceipt = {"kind": "unknown", "status": "not_found", "data": {}}
 
 
-async def _paid(service: PurchaseService) -> Any:
+async def _paid(service: PurchaseService) -> CommerceView:
     view = await quoted(service)
     ordered = await service.commit_checkout(1, view.purchase_id, expected_version=view.version)
     return await service.mock_pay(1, view.purchase_id, expected_version=ordered.version)
@@ -58,11 +59,11 @@ class TestNotFoundReleases:
         async def timed_out(*args: Any, **kwargs: Any) -> Any:
             raise ProviderUnknown("模拟业务结果未确认")
 
-        port.refund_order = timed_out  # type: ignore[method-assign]
+        port.refund_order = timed_out
         stuck = await service.refund(1, paid.purchase_id, paid.version)
         assert stuck.stage == "unknown"
 
-        port.lookup_operation = lambda *a, **k: _coro(NOT_FOUND)  # type: ignore[assignment]
+        port.lookup_operation = lambda *a, **k: _coro(NOT_FOUND)
         released = await service.status(1, paid.purchase_id)
 
         assert released.stage == "paid"
@@ -79,13 +80,13 @@ class TestNotFoundReleases:
         async def timed_out(*args: Any, **kwargs: Any) -> Any:
             raise ProviderUnknown("模拟业务结果未确认")
 
-        port.refund_order = timed_out  # type: ignore[method-assign]
+        port.refund_order = timed_out
         stuck = await service.refund(1, paid.purchase_id, paid.version)
-        port.lookup_operation = lambda *a, **k: _coro(NOT_FOUND)  # type: ignore[assignment]
+        port.lookup_operation = lambda *a, **k: _coro(NOT_FOUND)
         released = await service.status(1, stuck.purchase_id)
         assert released.stage == "paid"
 
-        port.refund_order, port.lookup_operation = real_refund, real_lookup  # type: ignore[method-assign]
+        port.refund_order, port.lookup_operation = real_refund, real_lookup
         refunded = await service.refund(1, released.purchase_id, released.version)
         assert refunded.stage == "refunded"
         assert paid_order(refunded) == paid_order(paid)  # the same, one order
@@ -102,11 +103,11 @@ class TestNotFoundReleases:
         async def timed_out(*args: Any, **kwargs: Any) -> Any:
             raise ProviderUnknown("模拟业务结果未确认")
 
-        port.create_order = timed_out  # type: ignore[method-assign]
+        port.create_order = timed_out
         stuck = await service.commit_checkout(1, view.purchase_id, expected_version=view.version)
         assert stuck.stage == "unknown"
 
-        port.lookup_operation = lambda *a, **k: _coro(NOT_FOUND)  # type: ignore[assignment]
+        port.lookup_operation = lambda *a, **k: _coro(NOT_FOUND)
         released = await service.status(1, view.purchase_id)
         assert released.stage == "failed"
         assert await counts(m) == {"order": 0, "payment": 0}
@@ -118,10 +119,10 @@ class TestNotFoundReleases:
         async def timed_out(*args: Any, **kwargs: Any) -> Any:
             raise ProviderUnknown("模拟业务结果未确认")
 
-        port.refund_order = timed_out  # type: ignore[method-assign]
+        port.refund_order = timed_out
         stuck = await service.refund(1, paid.purchase_id, paid.version)
 
-        port.lookup_operation = lambda *a, **k: _coro(  # type: ignore[assignment]
+        port.lookup_operation = lambda *a, **k: _coro(
             {"kind": "refund", "status": "failed", "data": {}}
         )
         released = await service.status(1, stuck.purchase_id)
@@ -141,19 +142,19 @@ class TestNonVerdictsKeepPending:
         async def timed_out(*args: Any, **kwargs: Any) -> Any:
             raise ProviderUnknown("模拟业务结果未确认")
 
-        port.refund_order = timed_out  # type: ignore[method-assign]
+        port.refund_order = timed_out
         stuck = await service.refund(1, paid.purchase_id, paid.version)
 
         if answer == "none":
-            port.lookup_operation = lambda *a, **k: _coro(None)  # type: ignore[assignment]
+            port.lookup_operation = lambda *a, **k: _coro(None)
         elif answer == "raises":
 
             async def broken(*a: Any, **k: Any) -> Any:
                 raise ProviderUnknown("lookup failed")
 
-            port.lookup_operation = broken  # type: ignore[method-assign]
+            port.lookup_operation = broken
         else:
-            port.lookup_operation = lambda *a, **k: _coro(  # type: ignore[assignment]
+            port.lookup_operation = lambda *a, **k: _coro(
                 {"kind": "refund", "status": "unknown", "data": {}}
             )
 
@@ -175,15 +176,15 @@ class TestNonVerdictsKeepPending:
             calls += 1
             raise ProviderUnknown("No authoritative receipt yet")
 
-        port.create_order = unknown  # type: ignore[method-assign]
+        port.create_order = unknown
         view = await service.commit_checkout(1, view.purchase_id, expected_version=confirmed)
         for _ in range(3):
             assert (await service.status(1, view.purchase_id)).stage == "unknown"
         assert calls == 1 and await counts(m) == {"order": 0, "payment": 0}
 
 
-def paid_order(view: Any) -> str:
-    return next(b for b in view.blocks if b.type == "payment").order_id
+def paid_order(view: CommerceView) -> str:
+    return next(b for b in view.blocks if isinstance(b, PaymentBlock)).order_id
 
 
 def _coro(value: Any) -> Any:

@@ -13,7 +13,7 @@ from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, 
 from contextlib import aclosing, contextmanager
 from datetime import timedelta
 from time import perf_counter
-from typing import Annotated, Any, Literal, cast
+from typing import Annotated, Any, Literal, TypedDict, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from fastapi.responses import StreamingResponse
@@ -150,7 +150,9 @@ class GuestCompareAction(BaseModel):
     purchase_id: SessionKey
     version: int = Field(ge=0, strict=True)
     message_id: int = Field(gt=0, strict=True)
-    sku_ids: list[Annotated[str, Field(min_length=1, max_length=64)]] = Field(min_length=2, max_length=3)
+    sku_ids: list[Annotated[str, Field(min_length=1, max_length=64)]] = Field(
+        min_length=2, max_length=3
+    )
 
     @model_validator(mode="after")
     def unique_skus(self) -> "GuestCompareAction":
@@ -221,17 +223,87 @@ class GuestChatRequest(BaseModel):
     include_citations: bool = False
     include_completion: bool = False
     approval_action: GuestApprovalAction | None = None
-    shopping_action: GuestShoppingAction | GuestCompareAction | GuestReplacementPreviewAction | GuestReplacementApplyAction | GuestBundleReplacementAction | GuestBundleAddAction | None = None
+    shopping_action: (
+        GuestShoppingAction
+        | GuestCompareAction
+        | GuestReplacementPreviewAction
+        | GuestReplacementApplyAction
+        | GuestBundleReplacementAction
+        | GuestBundleAddAction
+        | None
+    ) = None
     order_action: OrderAssistanceAction | None = None
 
     @model_validator(mode="after")
     def one_structured_action(self) -> "GuestChatRequest":
-        if sum(item is not None for item in (self.approval_action, self.shopping_action, self.order_action)) > 1:
+        if (
+            sum(
+                item is not None
+                for item in (self.approval_action, self.shopping_action, self.order_action)
+            )
+            > 1
+        ):
             raise ValueError("Only one action may be submitted")
         return self
 
     def chat_request(self) -> chat_api.ChatRequest:
-        return chat_api.ChatRequest(**self.model_dump(exclude={"approval_action", "shopping_action", "order_action"}))
+        return chat_api.ChatRequest(
+            **self.model_dump(exclude={"approval_action", "shopping_action", "order_action"})
+        )
+
+
+class _CommerceOptions(TypedDict, total=False):
+    refund_scope: str
+    price_watch_only: bool
+    capability_overview_only: bool
+    order_list_only: bool
+    policy_topic: str
+    policy_topics: tuple[str, ...]
+    guidance: str
+    approval_action: dict[str, Any]
+    shopping_action: dict[str, Any]
+    order_action: OrderAssistanceAction
+    policy_question: str | None
+    policy_requirement: str | None
+    policy_answer: Callable[[str], Awaitable[tuple[str, list[dict[str, Any]]]]]
+    policy_relation: str
+
+
+def _commerce_options(
+    body: GuestChatRequest,
+    decision: CommerceRouteDecision,
+    answer_policy: Callable[[str], Awaitable[tuple[str, list[dict[str, Any]]]]],
+) -> _CommerceOptions:
+    """Forward identical action and policy inputs on HTTP and SSE."""
+    options: _CommerceOptions = {}
+    if decision.refund_scope:
+        options["refund_scope"] = decision.refund_scope
+    if decision.price_watch_only:
+        options["price_watch_only"] = True
+    if decision.capability_overview_only:
+        options["capability_overview_only"] = True
+    if decision.order_list_only:
+        options["order_list_only"] = True
+    if decision.guidance:
+        options["guidance"] = decision.guidance
+    if decision.policy_topic:
+        options["policy_topic"] = decision.policy_topic
+    if decision.policy_topics:
+        options["policy_topics"] = decision.policy_topics
+    if body.approval_action:
+        options["approval_action"] = body.approval_action.model_dump()
+    if body.shopping_action:
+        options["shopping_action"] = body.shopping_action.model_dump()
+    if body.order_action:
+        options["order_action"] = body.order_action
+        options["policy_answer"] = answer_policy
+    if decision.route == "mixed":
+        options["policy_question"] = decision.policy_question
+        if decision.policy_requirement:
+            options["policy_requirement"] = decision.policy_requirement
+        options["policy_relation"] = decision.policy_relation
+        options["policy_answer"] = answer_policy
+    return options
 
 
 def get_guest_chat_service(
@@ -544,13 +616,17 @@ async def chat(
         principal, session_service, body.session_id, body.expected_session_key
     )
     with commerce_errors():
-        routing_decision = CommerceRouteDecision(route="shopping", confidence=1.0, reason="explicit card action") if body.approval_action or body.shopping_action or body.order_action else await commerce.route(
-            principal.user.id,
-            body.message,
-            session_id=body.session_id,
-            support_task_pending=support_task_pending(
-                chat_service, coordinator, body.session_id, body.message
-            ),
+        routing_decision = (
+            CommerceRouteDecision(route="shopping", confidence=1.0, reason="explicit card action")
+            if body.approval_action or body.shopping_action or body.order_action
+            else await commerce.route(
+                principal.user.id,
+                body.message,
+                session_id=body.session_id,
+                support_task_pending=support_task_pending(
+                    chat_service, coordinator, body.session_id, body.message
+                ),
+            )
         )
         if routing_decision.route in {"shopping", "mixed"}:
             await chat_api._enforce_chat_rate_limit(request)
@@ -560,28 +636,12 @@ async def chat(
                     question, body.session_id, principal.user.id
                 )
 
-            mixed_options: dict[str, Any] = (
-                {
-                    "policy_question": routing_decision.policy_question,
-                    "policy_answer": answer_policy,
-                    "policy_relation": routing_decision.policy_relation,
-                }
-                if routing_decision.route == "mixed"
-                else {}
-            )
             reply = await commerce.respond(
                 principal.user.id,
                 body.session_id,
                 body.expected_session_key,
                 body.message,
-                **({"refund_scope": routing_decision.refund_scope} if routing_decision.refund_scope else {}),
-                **({"price_watch_only": True} if routing_decision.price_watch_only else {}),
-                **({"capability_overview_only": True} if routing_decision.capability_overview_only else {}),
-                **({"order_list_only": True} if routing_decision.order_list_only else {}),
-                **({"approval_action": body.approval_action.model_dump()} if body.approval_action else {}),
-                **({"shopping_action": body.shopping_action.model_dump()} if body.shopping_action else {}),
-                **({"order_action": body.order_action, "policy_answer": answer_policy} if body.order_action else {}),
-                **mixed_options,
+                **_commerce_options(body, routing_decision, answer_policy),
             )
             return chat_api.ChatResponse(
                 content=reply.content,
@@ -593,6 +653,7 @@ async def chat(
                 message_id=reply.receipt.message_id if reply.receipt else None,
                 status=reply.receipt.status if reply.receipt else None,
                 citations=reply.citations,
+                recent_orders=chat_api.order_links(getattr(reply, "recent_orders", None)),
             )
     request.state.guest_support = True
     return await chat_api.chat(
@@ -631,17 +692,31 @@ async def chat_stream(
         )
 
         router_started = perf_counter()
-        router_source = "approval_action" if body.approval_action else "shopping_action" if body.shopping_action else "order_action" if body.order_action else "provider"
+        router_source = (
+            "approval_action"
+            if body.approval_action
+            else "shopping_action"
+            if body.shopping_action
+            else "order_action"
+            if body.order_action
+            else "provider"
+        )
         yield chat_api._sse_trace_frame(
             TraceEvent(stage="cs.intent", status="start", detail={"router": router_source})
         )
         try:
             with commerce_errors():
-                decision = CommerceRouteDecision(route="shopping", confidence=1.0, reason="explicit card action") if body.approval_action or body.shopping_action or body.order_action else await commerce.route(
-                    principal.user.id,
-                    body.message,
-                    session_id=body.session_id,
-                    support_task_pending=pending_reader,
+                decision = (
+                    CommerceRouteDecision(
+                        route="shopping", confidence=1.0, reason="explicit card action"
+                    )
+                    if body.approval_action or body.shopping_action or body.order_action
+                    else await commerce.route(
+                        principal.user.id,
+                        body.message,
+                        session_id=body.session_id,
+                        support_task_pending=pending_reader,
+                    )
                 )
         except HTTPException as exc:
             yield chat_api._sse_trace_frame(
@@ -684,6 +759,8 @@ async def chat_stream(
             return
 
         route = decision.route
+        if decision.fallback:
+            router_source = "rule_fallback"
         yield chat_api._sse_trace_frame(
             TraceEvent(
                 stage="cs.intent",
@@ -779,26 +856,13 @@ async def chat_stream(
                         question, body.session_id, principal.user.id
                     )
 
-                mixed_options: dict[str, Any] = (
-                    {"policy_question": decision.policy_question, "policy_answer": answer_policy,
-                     "policy_relation": decision.policy_relation}
-                    if route == "mixed"
-                    else {}
-                )
                 return await commerce.respond(
                     principal.user.id,
                     body.session_id,
                     body.expected_session_key,
                     body.message,
                     on_trace=record,
-                    **({"refund_scope": decision.refund_scope} if decision.refund_scope else {}),
-                    **({"price_watch_only": True} if decision.price_watch_only else {}),
-                    **({"capability_overview_only": True} if decision.capability_overview_only else {}),
-                    **({"order_list_only": True} if decision.order_list_only else {}),
-                    **({"approval_action": body.approval_action.model_dump()} if body.approval_action else {}),
-                    **({"shopping_action": body.shopping_action.model_dump()} if body.shopping_action else {}),
-                    **({"order_action": body.order_action, "policy_answer": answer_policy} if body.order_action else {}),
-                    **mixed_options,
+                    **_commerce_options(body, decision, answer_policy),
                 )
             finally:
                 events.put_nowait(None)
@@ -832,6 +896,11 @@ async def chat_stream(
                         # Same CommerceView channel the non-stream reply
                         # returns; the card's structured approval rides here.
                         "ui": reply.ui.model_dump(mode="json") if reply.ui else None,
+                        **(
+                            {"recent_orders": chat_api.order_links(reply.recent_orders)}
+                            if getattr(reply, "recent_orders", None)
+                            else {}
+                        ),
                     }
                 )
                 yield f"event: completion\ndata: {payload}\n\n"
@@ -869,7 +938,11 @@ async def chat_stream(
                     detail={"error_type": type(exc).__name__},
                 )
             )
-            yield "data: [CONVERSATION_BUSY]\n\n" if isinstance(exc, ConversationBusyError) else "data: [STREAM_ERROR]\n\n"
+            yield (
+                "data: [CONVERSATION_BUSY]\n\n"
+                if isinstance(exc, ConversationBusyError)
+                else "data: [STREAM_ERROR]\n\n"
+            )
         finally:
             if task is not None and not task.done():
                 task.cancel()
@@ -955,12 +1028,15 @@ async def feedback(
     )
 
 
-async def _guest_purchase_view(commerce: CommerceConversation, owner: int, session_id: int,
-                               view: CommerceView | None) -> CommerceView | None:
+async def _guest_purchase_view(
+    commerce: CommerceConversation, owner: int, session_id: int, view: CommerceView | None
+) -> CommerceView | None:
     """Expose a live payment card for an owned order, or the active cart's approval."""
     if view is None or view.stage not in {"cart", "quoted", "awaiting_payment"}:
         return view
-    if view.stage != "awaiting_payment" and not await commerce.purchases.is_active_purchase(owner, view.purchase_id):
+    if view.stage != "awaiting_payment" and not await commerce.purchases.is_active_purchase(
+        owner, view.purchase_id
+    ):
         return blocked_approval_view(view, "inactive_purchase")
     if view.stage in {"cart", "quoted"}:
         try:
@@ -1012,8 +1088,8 @@ async def purchase_status(
             await commerce.validate(
                 principal.user.id, session_id, expected_session_key, write=False
             )
-            view = await commerce.purchases.status(principal.user.id, purchase_id)
-            view = await _guest_purchase_view(commerce, principal.user.id, session_id, view)
+            purchase = await commerce.purchases.status(principal.user.id, purchase_id)
+            view = await _guest_purchase_view(commerce, principal.user.id, session_id, purchase)
             assert view is not None
     return {
         "session_id": session_id,

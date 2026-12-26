@@ -58,7 +58,8 @@ async def test_public_order_id_selects_exact_owned_paid_purchase(shop):
     first, second = await _paid(service), await _paid(service)
     order_id = _payment(second).order_id
     selected = await resolve_refund_target(service, OWNER, order_id)
-    assert selected.status == "selected" and selected.view.purchase_id == second.purchase_id
+    assert selected.status == "selected" and selected.view is not None
+    assert selected.view.purchase_id == second.purchase_id
     assert (await resolve_refund_target(service, OWNER + 1, order_id)).status == "unavailable"
     assert (await service.status(OWNER, first.purchase_id)).stage == "paid"
 
@@ -193,7 +194,8 @@ async def test_sole_order_refund_survives_starting_another_cart(shop):
     conversation = _conversation(service, maker, CountingPlanner())
     staged = await conversation.respond(OWNER, 1, key, "我要退款")
     assert _payment(paid).order_id in staged.content
-    assert (await _pending(maker))["purchase_id"] == paid.purchase_id
+    pending = await _pending(maker)
+    assert pending is not None and pending["purchase_id"] == paid.purchase_id
 
     other = await service.start(OWNER)
     cart = await service.update_cart_lines(
@@ -214,8 +216,8 @@ async def test_order_selection_context_reaches_router_without_forcing_policy_que
     await conversation.respond(OWNER, 1, key, "我要退款")
 
     class ContextRouter:
-        def __init__(self):
-            self.payloads = []
+        def __init__(self) -> None:
+            self.payloads: list[dict[str, object]] = []
 
         async def generate(self, messages, **kwargs):
             payload = json.loads(messages[-1].content)

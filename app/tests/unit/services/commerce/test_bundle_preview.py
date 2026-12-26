@@ -89,9 +89,19 @@ def test_bundle_rejects_unshown_or_duplicate_products() -> None:
 def test_two_colors_of_same_model_are_valid_bundle_lines() -> None:
     black = item("BLACK", 21200).model_copy(update={"name": "Nova", "attributes": {"颜色": "黑色"}})
     white = item("WHITE", 21200).model_copy(update={"name": "Nova", "attributes": {"颜色": "白色"}})
-    bundle = build_bundle_options([black, white], [{"label": "黑白", "lines": [
-        {"sku_id": "BLACK", "quantity": 1}, {"sku_id": "WHITE", "quantity": 1},
-    ]}], budget_minor=50000)[0]
+    bundle = build_bundle_options(
+        [black, white],
+        [
+            {
+                "label": "黑白",
+                "lines": [
+                    {"sku_id": "BLACK", "quantity": 1},
+                    {"sku_id": "WHITE", "quantity": 1},
+                ],
+            }
+        ],
+        budget_minor=50000,
+    )[0]
     assert bundle.total_minor == 42400
     assert bundle.within_budget is True
     assert [line.attributes["颜色"] for line in bundle.lines] == ["黑色", "白色"]
@@ -178,6 +188,7 @@ async def test_comparison_tool_attaches_verified_facts_to_current_view() -> None
         "commerce:compare_products", {"sku_ids": ["A", "B"], "attribute_keys": ["连接"]}
     )
     assert result.success
+    assert views[-1].comparison is not None
     assert views[-1].comparison.items[0].attributes[0].value == "蓝牙"
     assert views[-1].comparison.items[1].unknown == ["连接"]
 
@@ -268,6 +279,7 @@ async def test_bundle_selection_continues_to_payment_across_persisted_turns() ->
         assert preview.ui.comparison is not None
         assert [item.sku_id for item in preview.ui.comparison.items] == ["ANC-02", "KEY-01"]
         assert preview.ui.stage == "shopping"
+        assert preview.receipt is not None
         cart = await conversation.respond(
             OWNER,
             SESSION_ID,
@@ -333,6 +345,7 @@ async def test_panel_add_combination_merges_cart_and_replay_is_rejected() -> Non
         )
         preview = await conversation.respond(OWNER, SESSION_ID, SESSION_KEY, "配一套耳机和键盘")
         assert preview.ui and preview.ui.bundles
+        assert preview.receipt is not None
         message = f"请将方案 1 加入购物车（方案凭据 {preview.receipt.message_id}，版本 {preview.ui.version}）"
         result = await conversation.respond(OWNER, SESSION_ID, SESSION_KEY, message)
         assert result.ui and result.ui.stage == "cart"
@@ -385,22 +398,32 @@ async def test_bundle_cannot_be_added_if_price_changed_without_purchase_version_
         make_conversation,
     )
 
-    planner = RecordingPlanner(script=[
-        ("search_products", {"query": "耳机"}),
-        ("build_bundles", {"options": [{"label": "组合", "lines": [{"sku_id": "ANC-02", "quantity": 1}]}]}),
-        None,
-    ])
+    planner = RecordingPlanner(
+        script=[
+            ("search_products", {"query": "耳机"}),
+            (
+                "build_bundles",
+                {"options": [{"label": "组合", "lines": [{"sku_id": "ANC-02", "quantity": 1}]}]},
+            ),
+            None,
+        ]
+    )
     conversation, _, _, engine = await make_conversation(planner, price_watches_enabled=False)
     conversation.persister = ChatMessagePersister(conversation.coordinator.sessions)
     try:
         preview = await conversation.respond(OWNER, SESSION_ID, SESSION_KEY, "推荐耳机")
         assert preview.ui and preview.ui.bundles and preview.receipt
+        from app.services.commerce.mock_port import MockCommercePort
+
+        assert isinstance(conversation.purchases.port, MockCommercePort)
         async with conversation.purchases.port.sessions() as db, db.begin():
             row = await db.get(MockCommerceObject, "stock:ANC-02")
             assert row is not None
             row.payload = {**row.payload, "unit_price_minor": row.payload["unit_price_minor"] + 100}
         reply = await conversation.respond(
-            OWNER, SESSION_ID, SESSION_KEY,
+            OWNER,
+            SESSION_ID,
+            SESSION_KEY,
             f"请将方案 1 加入购物车（方案凭据 {preview.receipt.message_id}，版本 {preview.ui.version}）",
         )
         assert "已变化" in reply.content
@@ -411,7 +434,9 @@ async def test_bundle_cannot_be_added_if_price_changed_without_purchase_version_
 
 
 @pytest.mark.parametrize("legacy_snapshot", [False, True])
-async def test_bundle_specification_changes_and_legacy_snapshots(monkeypatch, legacy_snapshot) -> None:
+async def test_bundle_specification_changes_and_legacy_snapshots(
+    monkeypatch, legacy_snapshot
+) -> None:
     from copy import deepcopy
 
     from app.core.exceptions import ConflictError
@@ -426,11 +451,16 @@ async def test_bundle_specification_changes_and_legacy_snapshots(monkeypatch, le
         make_conversation,
     )
 
-    planner = RecordingPlanner(script=[
-        ("search_products", {"query": "耳机"}),
-        ("build_bundles", {"options": [{"label": "组合", "lines": [{"sku_id": "ANC-02", "quantity": 1}]}]}),
-        None,
-    ])
+    planner = RecordingPlanner(
+        script=[
+            ("search_products", {"query": "耳机"}),
+            (
+                "build_bundles",
+                {"options": [{"label": "组合", "lines": [{"sku_id": "ANC-02", "quantity": 1}]}]},
+            ),
+            None,
+        ]
+    )
     conversation, _, _, engine = await make_conversation(planner, price_watches_enabled=False)
     conversation.persister = ChatMessagePersister(conversation.coordinator.sessions)
     try:
@@ -456,14 +486,20 @@ async def test_bundle_specification_changes_and_legacy_snapshots(monkeypatch, le
         monkeypatch.setattr(conversation.purchases.port, "get_product", changed)
         if legacy_snapshot:
             result = await add_displayed_bundle(
-                conversation, OWNER, SESSION_ID, current,
+                conversation,
+                OWNER,
+                SESSION_ID,
+                current,
                 (0, preview.receipt.message_id, preview.ui.version),
             )
             assert result.stage == "cart"
         else:
             with pytest.raises(ConflictError, match="规格已变化"):
                 await add_displayed_bundle(
-                    conversation, OWNER, SESSION_ID, current,
+                    conversation,
+                    OWNER,
+                    SESSION_ID,
+                    current,
                     (0, preview.receipt.message_id, preview.ui.version),
                 )
             latest = await conversation.purchases.active(OWNER)
@@ -482,11 +518,16 @@ async def test_support_answer_without_a_shopping_snapshot_does_not_invalidate_bu
         make_conversation,
     )
 
-    planner = RecordingPlanner(script=[
-        ("search_products", {"query": "耳机"}),
-        ("build_bundles", {"options": [{"label": "组合", "lines": [{"sku_id": "ANC-02", "quantity": 1}]}]}),
-        None,
-    ])
+    planner = RecordingPlanner(
+        script=[
+            ("search_products", {"query": "耳机"}),
+            (
+                "build_bundles",
+                {"options": [{"label": "组合", "lines": [{"sku_id": "ANC-02", "quantity": 1}]}]},
+            ),
+            None,
+        ]
+    )
     conversation, _, _, engine = await make_conversation(planner, price_watches_enabled=False)
     conversation.persister = ChatMessagePersister(conversation.coordinator.sessions)
     try:
@@ -496,7 +537,9 @@ async def test_support_answer_without_a_shopping_snapshot_does_not_invalidate_bu
             SESSION_ID, OWNER, "退货运费谁承担", "请查看退货政策。", intent="support", metadata={}
         )
         reply = await conversation.respond(
-            OWNER, SESSION_ID, SESSION_KEY,
+            OWNER,
+            SESSION_ID,
+            SESSION_KEY,
             f"请将方案 1 加入购物车（方案凭据 {preview.receipt.message_id}，版本 {preview.ui.version}）",
         )
         assert reply.ui and reply.ui.stage == "cart"
@@ -540,6 +583,7 @@ async def test_panel_add_rejects_changed_needs_without_modifying_cart() -> None:
                 }
             }
             await db.commit()
+        assert preview.receipt is not None
         result = await conversation.respond(
             OWNER,
             SESSION_ID,
