@@ -101,3 +101,45 @@ async def test_router_failure_does_not_leave_confirmable_old_scope(shop):
     assert "退款" in changed.json()["content"]
     await _chat(client, browser, "确认退款")
     assert await _operations(shop, "refund") == 0
+
+
+@pytest.mark.parametrize("stream", [False, True])
+async def test_amount_fraction_question_has_policy_and_preserves_pending_refund(
+    shop, monkeypatch, stream
+):
+    client = shop.browsers.first
+    browser = await _boot(client)
+    paid = await _staged_order(shop, client, browser)
+
+    async def unavailable(*_args, **_kwargs):
+        raise RuntimeError("provider unavailable")
+
+    monkeypatch.setattr(shop.provider, "generate", unavailable)
+    response = await _chat(client, browser, "这笔订单的付款金额能退回一半吗？", stream=stream)
+    payload, content = _turn_payload(response, stream=stream)
+    assert "不能只退一件或部分金额" in content
+    assert payload.get("ui") is None and await _operations(shop, "refund") == 0
+    from app.tests.evaluation.test_guest_commerce_flow import _history, _status
+
+    assert (await _history(client, browser))["messages"][-1]["citations"]
+    assert _ui((await _status(client, browser, paid["purchase_id"])).json())["stage"] == "paid"
+    confirmed = await _chat(client, browser, "确认退款", stream=stream)
+    assert _ui(_turn_payload(confirmed, stream=stream)[0])["stage"] == "refunded"
+    assert await _operations(shop, "refund") == 1
+
+
+@pytest.mark.parametrize("stream", [False, True])
+async def test_explicit_amount_fraction_change_fences_old_full_refund(shop, monkeypatch, stream):
+    client = shop.browsers.first
+    browser = await _boot(client)
+    await _staged_order(shop, client, browser)
+
+    async def unavailable(*_args, **_kwargs):
+        raise RuntimeError("provider unavailable")
+
+    monkeypatch.setattr(shop.provider, "generate", unavailable)
+    changed = await _chat(client, browser, "改为退回订单金额的50%", stream=stream)
+    payload, content = _turn_payload(changed, stream=stream)
+    assert "整单" in content and _ui(payload)["stage"] == "paid"
+    await _chat(client, browser, "确认退款", stream=stream)
+    assert await _operations(shop, "refund") == 0

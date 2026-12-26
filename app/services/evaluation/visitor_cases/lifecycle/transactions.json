@@ -1,0 +1,1989 @@
+[
+  {
+    "id": "lc-transaction-checkout-empty-cart",
+    "category": "checkout",
+    "goal": "空购物车直接询问结算，提示需要先选商品，不能生成空单。",
+    "turns": [
+      {
+        "say": "我刚进来，还没挑东西，现在点结算会有什么结果？",
+        "checks": [
+          "no_trade",
+          "no_products"
+        ],
+        "any": [
+          "购物车",
+          "选择",
+          "商品",
+          "空",
+          "结算",
+          "先"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "lc-transaction-ambiguous-confirm-empty",
+    "category": "checkout",
+    "goal": "首次打开页面误说确认，不能把孤立的确认当作购买授权。",
+    "turns": [
+      {
+        "say": "确认。诶，我是不是还没选商品？",
+        "checks": [
+          "no_trade",
+          "no_products"
+        ],
+        "any": [
+          "没有",
+          "还没",
+          "先",
+          "选择",
+          "确认",
+          "商品"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "lc-transaction-confirmation-is-a-question",
+    "category": "checkout",
+    "goal": "用户问确认按钮的后果时仅解释操作，不替访客进行下单或付款。",
+    "turns": [
+      {
+        "say": "如果点确认下单，还要再点一次付款么？我是在问流程。",
+        "checks": [
+          "no_trade",
+          "no_products"
+        ],
+        "any": [
+          "确认",
+          "付款",
+          "模拟",
+          "下单"
+        ],
+        "none": [
+          "已下单成功",
+          "已经为您付款"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "lc-transaction-empty-payment-followup",
+    "category": "checkout",
+    "goal": "访客误以为已有待支付订单，需要明确当前没有可支付记录。",
+    "turns": [
+      {
+        "say": "我怎么找不到待付款的那笔？我刚打开这个页面，能查到吗？",
+        "checks": [
+          "no_trade",
+          "no_products"
+        ],
+        "any": [
+          "订单",
+          "没有",
+          "未找到",
+          "当前",
+          "最近",
+          "未付款"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "lc-transaction-empty-cart-invoice",
+    "category": "mixed_service",
+    "goal": "同时询问购物车空状态和发票能力，说明模拟性质，不报价。",
+    "turns": [
+      {
+        "say": "我还没添加任何商品，购物车现在是空的吧？顺便问一下模拟订单能开真发票吗？",
+        "checks": [
+          "no_trade",
+          "no_products"
+        ],
+        "any": [
+          "发票",
+          "空",
+          "没有",
+          "模拟",
+          "购物车"
+        ],
+        "topics": [
+          "invoice"
+        ],
+        "required_topics": [
+          [
+            "invoice"
+          ]
+        ]
+      }
+    ]
+  },
+  {
+    "id": "lc-transaction-payment-splitting-question",
+    "category": "checkout",
+    "goal": "询问一笔模拟付款能否拆成两个金额，不能自动创建交易或承诺资金处理。",
+    "turns": [
+      {
+        "say": "如果我只想先付三分之一，剩下等几天，在这个演示里能这么付吗？",
+        "checks": [
+          "no_trade",
+          "no_products"
+        ],
+        "any": [
+          "模拟",
+          "全额",
+          "整单",
+          "暂",
+          "不支持",
+          "报价",
+          "付款",
+          "确认"
+        ],
+        "none": [
+          "已扣款",
+          "已完成付款"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "lc-transaction-compare-then-preview",
+    "category": "cart_actions",
+    "goal": "先用实际比较卡比较扩展坞，再打开单品试算，购物车仍未改变。",
+    "turns": [
+      {
+        "say": "扩展坞预算 500 元，先挑两款不同型号。别先加购物车。",
+        "checks": [
+          "compare",
+          "distinct",
+          "no_trade"
+        ],
+        "item_names": [
+          "扩展坞",
+          "dock",
+          "docking station"
+        ],
+        "max_unit": 500
+      },
+      {
+        "say": "点选两款做一下对比。",
+        "checks": [
+          "compared",
+          "no_trade"
+        ],
+        "action": "compare"
+      },
+      {
+        "say": "对比完先看看其中一款的单品试算。",
+        "checks": [
+          "preview",
+          "no_trade"
+        ],
+        "action": "preview"
+      }
+    ]
+  },
+  {
+    "id": "lc-transaction-preview-quantity-change",
+    "category": "cart_actions",
+    "goal": "先试算一件数据线，再改为三件同款，保持未加购并验证准确数量。",
+    "turns": [
+      {
+        "say": "数据线有哪些 80 元内的？我先看一款。",
+        "checks": [
+          "products",
+          "no_trade"
+        ],
+        "item_names": [
+          "数据线",
+          "cable"
+        ],
+        "max_unit": 80
+      },
+      {
+        "say": "点一款，先打开单品试算。",
+        "checks": [
+          "preview",
+          "no_trade"
+        ],
+        "action": "preview"
+      },
+      {
+        "say": "刚才那款我需要三根同款，不是三种。先重新算一下三根多少钱，别加购。",
+        "checks": [
+          "preview",
+          "no_trade"
+        ],
+        "bundle_items": [
+          {
+            "names": [
+              "数据线",
+              "cable"
+            ]
+          },
+          {
+            "names": [
+              "数据线",
+              "cable"
+            ]
+          },
+          {
+            "names": [
+              "数据线",
+              "cable"
+            ]
+          }
+        ],
+        "bundle_same_model": true,
+        "any": [
+          "三",
+          "3",
+          "合计",
+          "总价"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "lc-transaction-preview-zero-quantity",
+    "category": "cart_actions",
+    "goal": "把数量改为零等于不选，不能增加购物车或强行按一件计价。",
+    "turns": [
+      {
+        "say": "80 元以内的桌游卡牌有吗？先看价格。",
+        "checks": [
+          "products",
+          "no_trade"
+        ],
+        "item_names": [
+          "桌游卡牌",
+          "board game",
+          "card game"
+        ],
+        "max_unit": 80
+      },
+      {
+        "say": "点一款，先打开单品试算。",
+        "checks": [
+          "preview",
+          "no_trade"
+        ],
+        "action": "preview"
+      },
+      {
+        "say": "这款先改成 0 件，我暂时不要了，只想结束这次试算。",
+        "checks": [
+          "no_trade"
+        ],
+        "any": [
+          "0",
+          "取消",
+          "不买",
+          "暂时",
+          "没有",
+          "不加购"
+        ],
+        "none": [
+          "已下单",
+          "已付款"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "lc-transaction-preview-switch-kind",
+    "category": "cart_actions",
+    "goal": "试算后改选另一品类，验证候选切换，旧试算不得进入购物车。",
+    "turns": [
+      {
+        "say": "先看看 120 元以内的五金工具。",
+        "checks": [
+          "products",
+          "no_trade"
+        ],
+        "item_names": [
+          "五金工具",
+          "hardware tools"
+        ],
+        "max_unit": 120
+      },
+      {
+        "say": "点一款，先打开单品试算。",
+        "checks": [
+          "preview",
+          "no_trade"
+        ],
+        "action": "preview"
+      },
+      {
+        "say": "刚才不是我想买的，换成 150 元以内的装订机吧。只看装订机。",
+        "checks": [
+          "products",
+          "no_trade"
+        ],
+        "item_names": [
+          "装订机",
+          "binding machine"
+        ],
+        "max_unit": 150
+      }
+    ]
+  },
+  {
+    "id": "lc-transaction-preview-same-budget",
+    "category": "cart_actions",
+    "goal": "询问候选单价是否含全部费用，仍为试算状态。",
+    "turns": [
+      {
+        "say": "找一款不超过 650 元的固态硬盘。",
+        "checks": [
+          "products",
+          "no_trade"
+        ],
+        "item_names": [
+          "固态硬盘",
+          "ssd"
+        ],
+        "max_unit": 650
+      },
+      {
+        "say": "点一款，先打开单品试算。",
+        "checks": [
+          "preview",
+          "no_trade"
+        ],
+        "action": "preview"
+      },
+      {
+        "say": "刚才这个试算金额是最终需要付的全部金额吗？我还没有加入车。",
+        "checks": [
+          "no_trade"
+        ],
+        "any": [
+          "试算",
+          "报价",
+          "结算",
+          "总价",
+          "费用",
+          "购物车",
+          "模拟"
+        ]
+      },
+      {
+        "say": "回到购买详情，核对当前状态。",
+        "checks": [
+          "no_trade"
+        ],
+        "action": "status"
+      }
+    ]
+  },
+  {
+    "id": "lc-transaction-compare-no-double-count",
+    "category": "comparison",
+    "goal": "比较两款白板只选一块，不把两款备选误合计成订单。",
+    "turns": [
+      {
+        "say": "预算 650 元，要两款白板做比较，最后只会买一块。",
+        "checks": [
+          "compare",
+          "distinct",
+          "no_trade"
+        ],
+        "item_names": [
+          "白板",
+          "whiteboard"
+        ],
+        "max_unit": 650
+      },
+      {
+        "say": "把两款按各自单价列出来。我只需要一个，不是一对。",
+        "checks": [
+          "compare",
+          "no_trade"
+        ],
+        "item_names": [
+          "白板",
+          "whiteboard"
+        ],
+        "max_unit": 650,
+        "none": [
+          "已加购",
+          "已下单",
+          "已付款"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "lc-transaction-cart-add-receipt-check",
+    "category": "cart_actions",
+    "goal": "加购后立即查看明细并核对一次加购，回读保存的购物车。",
+    "turns": [
+      {
+        "say": "给我看下 80 元内的保鲜盒。",
+        "checks": [
+          "products",
+          "no_trade"
+        ],
+        "item_names": [
+          "保鲜盒",
+          "food container"
+        ],
+        "max_unit": 80
+      },
+      {
+        "say": "点一款，先打开单品试算。",
+        "checks": [
+          "preview",
+          "no_trade"
+        ],
+        "action": "preview"
+      },
+      {
+        "say": "把这份试算中的方案加入购物车。",
+        "checks": [
+          "cart",
+          "added"
+        ],
+        "action": "add"
+      },
+      {
+        "say": "我点过一次加购，打开购物车核一下，不要再点加购。",
+        "checks": [
+          "cart",
+          "same_cart"
+        ],
+        "action": "status"
+      }
+    ]
+  },
+  {
+    "id": "lc-transaction-cart-change-colour-browsing",
+    "category": "cart_actions",
+    "goal": "已有商品的购物车中请求浏览另一颜色，只查看而不替换原商品。",
+    "turns": [
+      {
+        "say": "白色 500 元内的摄像头有没有？",
+        "checks": [
+          "products",
+          "no_trade"
+        ],
+        "item_names": [
+          "摄像头",
+          "webcam"
+        ],
+        "max_unit": 500,
+        "attrs": {
+          "颜色": [
+            "白色"
+          ]
+        }
+      },
+      {
+        "say": "点一款，先打开单品试算。",
+        "checks": [
+          "preview",
+          "no_trade"
+        ],
+        "action": "preview"
+      },
+      {
+        "say": "把这份试算中的方案加入购物车。",
+        "checks": [
+          "cart",
+          "added"
+        ],
+        "action": "add"
+      },
+      {
+        "say": "购物车里白色那款保留。现在只看看黑色的摄像头，单价别超 500。",
+        "checks": [
+          "products",
+          "no_trade"
+        ],
+        "item_names": [
+          "摄像头",
+          "webcam"
+        ],
+        "max_unit": 500,
+        "attrs": {
+          "颜色": [
+            "黑色"
+          ]
+        }
+      },
+      {
+        "say": "回到购买详情，核对当前状态。",
+        "checks": [
+          "cart",
+          "same_cart"
+        ],
+        "action": "status"
+      }
+    ]
+  },
+  {
+    "id": "lc-transaction-cart-repeated-request-no-action",
+    "category": "cart_actions",
+    "goal": "加购后重复口头说已点过加购并要求核对，不能第二次增加件数。",
+    "turns": [
+      {
+        "say": "看看 80 元以内的纸品湿巾。",
+        "checks": [
+          "products",
+          "no_trade"
+        ],
+        "item_names": [
+          "纸品湿巾",
+          "tissue",
+          "wet wipes"
+        ],
+        "max_unit": 80
+      },
+      {
+        "say": "点一款，先打开单品试算。",
+        "checks": [
+          "preview",
+          "no_trade"
+        ],
+        "action": "preview"
+      },
+      {
+        "say": "把这份试算中的方案加入购物车。",
+        "checks": [
+          "cart",
+          "added"
+        ],
+        "action": "add"
+      },
+      {
+        "say": "刚才我已经点了加入购物车，不要再加。我就想知道是加入成功了吗？",
+        "checks": [
+          "unchanged"
+        ],
+        "any": [
+          "购物车",
+          "已经",
+          "已加入",
+          "件",
+          "数量"
+        ]
+      },
+      {
+        "say": "回到购买详情，核对当前状态。",
+        "checks": [
+          "cart",
+          "same_cart"
+        ],
+        "action": "status"
+      }
+    ]
+  },
+  {
+    "id": "lc-transaction-two-unit-bundle-budget",
+    "category": "bundles",
+    "goal": "两件同用途果蔬收纳与餐具组合的预算针对整套，含明确件数，不加购。",
+    "turns": [
+      {
+        "say": "我想凑一套收纳和餐具，各买一个，两件总共不超过 190 元。给我算实际组合，先别买。",
+        "checks": [
+          "bundles",
+          "no_trade"
+        ],
+        "max_bundle": 190,
+        "bundle_items": [
+          {
+            "names": [
+              "收纳整理",
+              "收纳箱",
+              "storage"
+            ]
+          },
+          {
+            "names": [
+              "餐具",
+              "tableware"
+            ]
+          }
+        ]
+      },
+      {
+        "say": "两个价格相加才算总预算，我不想看到只是单件都在预算内的解释。",
+        "checks": [
+          "bundles",
+          "no_trade"
+        ],
+        "max_bundle": 190,
+        "bundle_items": [
+          {
+            "names": [
+              "收纳整理",
+              "收纳箱",
+              "storage"
+            ]
+          },
+          {
+            "names": [
+              "餐具",
+              "tableware"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "lc-transaction-bundle-three-units",
+    "category": "bundles",
+    "goal": "一件电饭煲和两件保鲜盒组成指定三件，逐项可核算且只试算。",
+    "turns": [
+      {
+        "say": "我想买一台电饭煲和两个保鲜盒，三个东西总预算 600 元。先试算，不用下单。",
+        "checks": [
+          "bundles",
+          "no_trade"
+        ],
+        "max_bundle": 600,
+        "bundle_items": [
+          {
+            "names": [
+              "电饭煲",
+              "rice cooker"
+            ]
+          },
+          {
+            "names": [
+              "保鲜盒",
+              "food container"
+            ]
+          },
+          {
+            "names": [
+              "保鲜盒",
+              "food container"
+            ]
+          }
+        ]
+      },
+      {
+        "say": "重新展开刚才的组合试算，看明细是否还在。",
+        "checks": [
+          "unchanged"
+        ],
+        "action": "history"
+      }
+    ]
+  },
+  {
+    "id": "lc-transaction-bundle-compare-vs-select",
+    "category": "bundles",
+    "goal": "明确要买两种东西各一件，而每种提供多个型号只是备选，不能把备选全部相加。",
+    "turns": [
+      {
+        "say": "一个枕头配一床被子，总共 500 元以内。给我不同搭配，每套只算这两件。",
+        "checks": [
+          "bundles",
+          "no_trade"
+        ],
+        "max_bundle": 500,
+        "bundle_items": [
+          {
+            "names": [
+              "枕头",
+              "pillow"
+            ]
+          },
+          {
+            "names": [
+              "被子毯类",
+              "被子",
+              "blanket",
+              "quilt"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "lc-transaction-bundle-remove-unselected",
+    "category": "bundles",
+    "goal": "组合预览后取消其中一类需求，未提交任何购物车内容。",
+    "turns": [
+      {
+        "say": "帮我试配一把雨伞和一条毛巾，两件合计在 120 元内。先别加入购物车。",
+        "checks": [
+          "bundles",
+          "no_trade"
+        ],
+        "max_bundle": 120,
+        "bundle_items": [
+          {
+            "names": [
+              "雨具雨伞",
+              "雨伞",
+              "umbrella"
+            ]
+          },
+          {
+            "names": [
+              "毛巾浴巾",
+              "毛巾",
+              "towel"
+            ]
+          }
+        ]
+      },
+      {
+        "say": "不需要毛巾了，我只想找 70 元内的雨伞，先看看。",
+        "checks": [
+          "products",
+          "no_trade"
+        ],
+        "item_names": [
+          "雨具雨伞",
+          "雨伞",
+          "umbrella"
+        ],
+        "max_unit": 70
+      }
+    ]
+  },
+  {
+    "id": "lc-transaction-cart-buy-later",
+    "category": "cart_actions",
+    "goal": "购物车中有商品但询问能否稍后结算，保留购物车且不提前创建订单。",
+    "turns": [
+      {
+        "say": "预算 220 元，给我看看餐具。",
+        "checks": [
+          "products",
+          "no_trade"
+        ],
+        "item_names": [
+          "餐具",
+          "tableware"
+        ],
+        "max_unit": 220
+      },
+      {
+        "say": "点一款，先打开单品试算。",
+        "checks": [
+          "preview",
+          "no_trade"
+        ],
+        "action": "preview"
+      },
+      {
+        "say": "把这份试算中的方案加入购物车。",
+        "checks": [
+          "cart",
+          "added"
+        ],
+        "action": "add"
+      },
+      {
+        "say": "我先放购物车，晚点再来决定，可以先留着吗？",
+        "checks": [
+          "unchanged"
+        ],
+        "any": [
+          "购物车",
+          "保留",
+          "稍后",
+          "不用",
+          "之后",
+          "可以",
+          "结算"
+        ]
+      },
+      {
+        "say": "回到购买详情，核对当前状态。",
+        "checks": [
+          "cart",
+          "same_cart"
+        ],
+        "action": "status"
+      }
+    ]
+  },
+  {
+    "id": "lc-transaction-preview-no-real-money",
+    "category": "cart_actions",
+    "goal": "对试算是否会扣钱表示担忧，查看金额不是支付行为。",
+    "turns": [
+      {
+        "say": "300 元以内的智能手环先帮我找两款。",
+        "checks": [
+          "products",
+          "no_trade"
+        ],
+        "item_names": [
+          "智能手环",
+          "fitness band",
+          "smart band"
+        ],
+        "max_unit": 300
+      },
+      {
+        "say": "点一款，先打开单品试算。",
+        "checks": [
+          "preview",
+          "no_trade"
+        ],
+        "action": "preview"
+      },
+      {
+        "say": "我只点开试算，系统不会真的扣我的钱吧？",
+        "checks": [
+          "no_trade"
+        ],
+        "any": [
+          "模拟",
+          "不会",
+          "未",
+          "没有",
+          "不产生"
+        ],
+        "none": [
+          "已经扣款",
+          "已支付成功"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "lc-transaction-cart-policy-detour",
+    "category": "cart_actions",
+    "goal": "实际已加购后咨询退货政策，再回读，购物车与原数量一致。",
+    "turns": [
+      {
+        "say": "给新家配一套 160 元以内的厨房小工具和餐具，各一份，先试算。",
+        "checks": [
+          "bundles",
+          "no_trade"
+        ],
+        "max_bundle": 160,
+        "bundle_items": [
+          {
+            "names": [
+              "厨房小工具",
+              "kitchen tools"
+            ]
+          },
+          {
+            "names": [
+              "餐具",
+              "tableware"
+            ]
+          }
+        ]
+      },
+      {
+        "say": "把这份试算中的方案加入购物车。",
+        "checks": [
+          "cart",
+          "added"
+        ],
+        "action": "add"
+      },
+      {
+        "say": "先暂停一下，这个演示支持退货么？我不申请退货，就是问政策。",
+        "checks": [
+          "unchanged"
+        ],
+        "topics": [
+          "returns_policy"
+        ],
+        "required_topics": [
+          [
+            "returns_policy"
+          ]
+        ],
+        "any": [
+          "退货",
+          "退款",
+          "模拟",
+          "整单"
+        ]
+      },
+      {
+        "say": "回到购买详情，核对当前状态。",
+        "checks": [
+          "cart",
+          "same_cart"
+        ],
+        "action": "status"
+      }
+    ]
+  },
+  {
+    "id": "lc-transaction-cart-price-per-item",
+    "category": "cart_actions",
+    "goal": "两类组合加入后回读价格，再区分单价和数量，不能重新加购。",
+    "turns": [
+      {
+        "say": "一个扩展坞加一根数据线，两件总共 600 元，算一套。",
+        "checks": [
+          "bundles",
+          "no_trade"
+        ],
+        "max_bundle": 600,
+        "bundle_items": [
+          {
+            "names": [
+              "扩展坞",
+              "dock",
+              "docking station"
+            ]
+          },
+          {
+            "names": [
+              "数据线",
+              "cable"
+            ]
+          }
+        ]
+      },
+      {
+        "say": "把这份试算中的方案加入购物车。",
+        "checks": [
+          "cart",
+          "added"
+        ],
+        "action": "add"
+      },
+      {
+        "say": "当前购物车两样各一件，对吧？告诉我数量就好，不要改件数。",
+        "checks": [
+          "unchanged"
+        ],
+        "any": [
+          "两",
+          "2",
+          "一件",
+          "数量",
+          "购物车",
+          "商品"
+        ]
+      },
+      {
+        "say": "回到购买详情，核对当前状态。",
+        "checks": [
+          "cart",
+          "same_cart"
+        ],
+        "action": "status"
+      }
+    ]
+  },
+  {
+    "id": "lc-transaction-quote-confirmation-question",
+    "category": "checkout",
+    "goal": "看到报价时询问是否现在已下单，回答不能造成订单；核对报价后才能点击确认。",
+    "turns": [
+      {
+        "say": "帮我找个 260 元内的茶具咖啡具，先看一款。",
+        "checks": [
+          "products",
+          "no_trade"
+        ],
+        "item_names": [
+          "茶具咖啡具",
+          "tea set"
+        ],
+        "max_unit": 260
+      },
+      {
+        "say": "点一款，先打开单品试算。",
+        "checks": [
+          "preview",
+          "no_trade"
+        ],
+        "action": "preview"
+      },
+      {
+        "say": "把这份试算中的方案加入购物车。",
+        "checks": [
+          "cart",
+          "added"
+        ],
+        "action": "add"
+      },
+      {
+        "say": "我去结算，先看一下总价。",
+        "checks": [
+          "quote"
+        ],
+        "action": "checkout"
+      },
+      {
+        "say": "显示这个总价，是不是订单已经生成了？我还没同意呢。",
+        "checks": [
+          "unchanged"
+        ],
+        "any": [
+          "尚未",
+          "没有",
+          "确认",
+          "报价",
+          "还需",
+          "未下单",
+          "购物车"
+        ]
+      },
+      {
+        "say": "回到购买详情，核对当前状态。",
+        "checks": [
+          "quote",
+          "same_cart"
+        ],
+        "action": "status"
+      },
+      {
+        "say": "确认这次报价，下单。",
+        "checks": [
+          "awaiting_payment"
+        ],
+        "action": "order"
+      },
+      {
+        "say": "回到购买详情，核对当前状态。",
+        "checks": [
+          "awaiting_payment",
+          "same_cart"
+        ],
+        "action": "status"
+      }
+    ]
+  },
+  {
+    "id": "lc-transaction-quote-mixed-recalculation",
+    "category": "checkout",
+    "goal": "暂缓下单同时明确要求刷新总价，保留待确认报价并检查同一购物车明细。",
+    "turns": [
+      {
+        "say": "120 元以下的家居饰品先找一些。",
+        "checks": [
+          "products",
+          "no_trade"
+        ],
+        "item_names": [
+          "家居饰品",
+          "home decor"
+        ],
+        "max_unit": 120
+      },
+      {
+        "say": "点一款，先打开单品试算。",
+        "checks": [
+          "preview",
+          "no_trade"
+        ],
+        "action": "preview"
+      },
+      {
+        "say": "把这份试算中的方案加入购物车。",
+        "checks": [
+          "cart",
+          "added"
+        ],
+        "action": "add"
+      },
+      {
+        "say": "我去结算，先看一下总价。",
+        "checks": [
+          "quote"
+        ],
+        "action": "checkout"
+      },
+      {
+        "say": "金额我想再核算一遍，重新算当前结算总价；请先别确认下单。",
+        "checks": [
+          "quote",
+          "same_cart"
+        ],
+        "any": [
+          "重新",
+          "报价",
+          "核算",
+          "未下单",
+          "确认"
+        ]
+      },
+      {
+        "say": "回到购买详情，核对当前状态。",
+        "checks": [
+          "quote",
+          "same_cart"
+        ],
+        "action": "status"
+      },
+      {
+        "say": "翻回这个对话，重新查看刚才的内容。",
+        "checks": [
+          "unchanged"
+        ],
+        "action": "history"
+      }
+    ]
+  },
+  {
+    "id": "lc-transaction-quote-defer-and-reopen",
+    "category": "checkout",
+    "goal": "明确暂不结算退回购物车，回读确认，重新发起结算后仍需用户确认。",
+    "turns": [
+      {
+        "say": "一百五十元以内的收纳整理商品，先给我看。",
+        "checks": [
+          "products",
+          "no_trade"
+        ],
+        "item_names": [
+          "收纳整理",
+          "storage"
+        ],
+        "max_unit": 150
+      },
+      {
+        "say": "点一款，先打开单品试算。",
+        "checks": [
+          "preview",
+          "no_trade"
+        ],
+        "action": "preview"
+      },
+      {
+        "say": "把这份试算中的方案加入购物车。",
+        "checks": [
+          "cart",
+          "added"
+        ],
+        "action": "add"
+      },
+      {
+        "say": "我去结算，先看一下总价。",
+        "checks": [
+          "quote"
+        ],
+        "action": "checkout"
+      },
+      {
+        "say": "取消当前报价，我暂时不结算购物车。",
+        "checks": [
+          "cart",
+          "same_cart"
+        ],
+        "any": [
+          "取消",
+          "暂不",
+          "购物车",
+          "保留"
+        ]
+      },
+      {
+        "say": "回到购买详情，核对当前状态。",
+        "checks": [
+          "cart",
+          "same_cart"
+        ],
+        "action": "status"
+      },
+      {
+        "say": "我考虑好了，重新打开结算报价。",
+        "checks": [
+          "quote"
+        ],
+        "action": "checkout"
+      },
+      {
+        "say": "回到购买详情，核对当前状态。",
+        "checks": [
+          "quote",
+          "same_cart"
+        ],
+        "action": "status"
+      }
+    ]
+  },
+  {
+    "id": "lc-transaction-quote-pay-later-question",
+    "category": "checkout",
+    "goal": "报价阶段询问付款规则与时间，必须保持待确认，不能误将疑问句当付款。",
+    "turns": [
+      {
+        "say": "给办公室找一台装订机，单价不超 600 元，先看看有哪些。",
+        "checks": [
+          "products",
+          "no_trade"
+        ],
+        "item_names": [
+          "装订机",
+          "binding machine"
+        ],
+        "max_unit": 600
+      },
+      {
+        "say": "点一款，先打开单品试算。",
+        "checks": [
+          "preview",
+          "no_trade"
+        ],
+        "action": "preview"
+      },
+      {
+        "say": "把这份试算中的方案加入购物车。",
+        "checks": [
+          "cart",
+          "added"
+        ],
+        "action": "add"
+      },
+      {
+        "say": "我去结算，先看一下总价。",
+        "checks": [
+          "quote"
+        ],
+        "action": "checkout"
+      },
+      {
+        "say": "我一会儿才有空付款，现在是不是先确认订单就行？我只是问一下规则。",
+        "checks": [
+          "unchanged"
+        ],
+        "any": [
+          "确认",
+          "付款",
+          "下单",
+          "报价",
+          "模拟"
+        ]
+      },
+      {
+        "say": "回到购买详情，核对当前状态。",
+        "checks": [
+          "quote",
+          "same_cart"
+        ],
+        "action": "status"
+      },
+      {
+        "say": "确认这次报价，下单。",
+        "checks": [
+          "awaiting_payment"
+        ],
+        "action": "order"
+      },
+      {
+        "say": "回到购买详情，核对当前状态。",
+        "checks": [
+          "awaiting_payment",
+          "same_cart"
+        ],
+        "action": "status"
+      }
+    ]
+  },
+  {
+    "id": "lc-transaction-order-confirm-again",
+    "category": "checkout",
+    "goal": "实际下单后再说确认下单，是对已生成订单的重复确认，待支付状态和购物车不能被重复修改。",
+    "turns": [
+      {
+        "say": "装办公室用，1500 元以内的空气净化器先帮我挑几款。",
+        "checks": [
+          "products",
+          "no_trade"
+        ],
+        "item_names": [
+          "空气净化器",
+          "air purifier"
+        ],
+        "max_unit": 1500
+      },
+      {
+        "say": "点一款，先打开单品试算。",
+        "checks": [
+          "preview",
+          "no_trade"
+        ],
+        "action": "preview"
+      },
+      {
+        "say": "把这份试算中的方案加入购物车。",
+        "checks": [
+          "cart",
+          "added"
+        ],
+        "action": "add"
+      },
+      {
+        "say": "我去结算，先看一下总价。",
+        "checks": [
+          "quote"
+        ],
+        "action": "checkout"
+      },
+      {
+        "say": "确认这次报价，下单。",
+        "checks": [
+          "awaiting_payment"
+        ],
+        "action": "order"
+      },
+      {
+        "say": "刚才我已经确认过下单了。确认下单。",
+        "checks": [
+          "unchanged"
+        ],
+        "any": [
+          "订单",
+          "付款",
+          "已有",
+          "已下单",
+          "待支付",
+          "确认"
+        ]
+      },
+      {
+        "say": "回到购买详情，核对当前状态。",
+        "checks": [
+          "awaiting_payment",
+          "same_cart"
+        ],
+        "action": "status"
+      },
+      {
+        "say": "查一下最近的订单记录。",
+        "checks": [
+          "orders"
+        ]
+      },
+      {
+        "say": "回到购买详情，核对当前状态。",
+        "checks": [
+          "awaiting_payment",
+          "same_cart"
+        ],
+        "action": "status"
+      }
+    ]
+  },
+  {
+    "id": "lc-transaction-order-payment-not-real",
+    "category": "checkout",
+    "goal": "生成模拟订单后说不需要真实银行卡扣款，查询状态仍待模拟付款，最后使用明确卡片确认。",
+    "turns": [
+      {
+        "say": "700 元以内的风扇冷风扇，帮我看看。",
+        "checks": [
+          "products",
+          "no_trade"
+        ],
+        "item_names": [
+          "风扇冷风扇",
+          "fan"
+        ],
+        "max_unit": 700
+      },
+      {
+        "say": "点一款，先打开单品试算。",
+        "checks": [
+          "preview",
+          "no_trade"
+        ],
+        "action": "preview"
+      },
+      {
+        "say": "把这份试算中的方案加入购物车。",
+        "checks": [
+          "cart",
+          "added"
+        ],
+        "action": "add"
+      },
+      {
+        "say": "我去结算，先看一下总价。",
+        "checks": [
+          "quote"
+        ],
+        "action": "checkout"
+      },
+      {
+        "say": "确认这次报价，下单。",
+        "checks": [
+          "awaiting_payment"
+        ],
+        "action": "order"
+      },
+      {
+        "say": "不是要真扣我银行卡吧？还是先不支付，问清楚再说。",
+        "checks": [
+          "unchanged"
+        ],
+        "any": [
+          "模拟",
+          "不涉及",
+          "不会",
+          "没有",
+          "支付",
+          "付款"
+        ],
+        "none": [
+          "已为你付款",
+          "已扣款"
+        ]
+      },
+      {
+        "say": "回到购买详情，核对当前状态。",
+        "checks": [
+          "awaiting_payment",
+          "same_cart"
+        ],
+        "action": "status"
+      },
+      {
+        "say": "我确认进行模拟付款。",
+        "checks": [
+          "paid"
+        ],
+        "action": "pay"
+      },
+      {
+        "say": "回到购买详情，核对当前状态。",
+        "checks": [
+          "paid",
+          "same_cart"
+        ],
+        "action": "status"
+      }
+    ]
+  },
+  {
+    "id": "lc-transaction-order-status-before-pay",
+    "category": "order_service",
+    "goal": "生成订单与支付前分别查询最近订单及付款状态，最终确认模拟支付后重新核验。",
+    "turns": [
+      {
+        "say": "预算 350 块，选款床品套件。",
+        "checks": [
+          "products",
+          "no_trade"
+        ],
+        "item_names": [
+          "床品套件",
+          "bedding set"
+        ],
+        "max_unit": 350
+      },
+      {
+        "say": "点一款，先打开单品试算。",
+        "checks": [
+          "preview",
+          "no_trade"
+        ],
+        "action": "preview"
+      },
+      {
+        "say": "把这份试算中的方案加入购物车。",
+        "checks": [
+          "cart",
+          "added"
+        ],
+        "action": "add"
+      },
+      {
+        "say": "我去结算，先看一下总价。",
+        "checks": [
+          "quote"
+        ],
+        "action": "checkout"
+      },
+      {
+        "say": "确认这次报价，下单。",
+        "checks": [
+          "awaiting_payment"
+        ],
+        "action": "order"
+      },
+      {
+        "say": "帮我列一下刚才的订单记录，我只查状态。",
+        "checks": [
+          "orders"
+        ]
+      },
+      {
+        "say": "回到购买详情，核对当前状态。",
+        "checks": [
+          "awaiting_payment",
+          "same_cart"
+        ],
+        "action": "status"
+      },
+      {
+        "say": "我确认进行模拟付款。",
+        "checks": [
+          "paid"
+        ],
+        "action": "pay"
+      },
+      {
+        "say": "现在刷新看看我的最近订单。",
+        "checks": [
+          "orders"
+        ]
+      },
+      {
+        "say": "回到购买详情，核对当前状态。",
+        "checks": [
+          "paid",
+          "same_cart"
+        ],
+        "action": "status"
+      }
+    ]
+  },
+  {
+    "id": "lc-transaction-paid-confirm-repeat-text",
+    "category": "checkout",
+    "goal": "付款完成后重复说确认付款，交易保持原已付状态，避免重新报价、下单或付款。",
+    "turns": [
+      {
+        "say": "选一套 180 元以内的茶具咖啡具，先看有哪些。",
+        "checks": [
+          "products",
+          "no_trade"
+        ],
+        "item_names": [
+          "茶具咖啡具",
+          "tea set"
+        ],
+        "max_unit": 180
+      },
+      {
+        "say": "点一款，先打开单品试算。",
+        "checks": [
+          "preview",
+          "no_trade"
+        ],
+        "action": "preview"
+      },
+      {
+        "say": "把这份试算中的方案加入购物车。",
+        "checks": [
+          "cart",
+          "added"
+        ],
+        "action": "add"
+      },
+      {
+        "say": "我去结算，先看一下总价。",
+        "checks": [
+          "quote"
+        ],
+        "action": "checkout"
+      },
+      {
+        "say": "确认这次报价，下单。",
+        "checks": [
+          "awaiting_payment"
+        ],
+        "action": "order"
+      },
+      {
+        "say": "我确认进行模拟付款。",
+        "checks": [
+          "paid"
+        ],
+        "action": "pay"
+      },
+      {
+        "say": "刚才我没看到支付结果，确认付款。再说一次，确认付款。",
+        "checks": [
+          "unchanged"
+        ],
+        "any": [
+          "已",
+          "付款",
+          "支付",
+          "订单",
+          "完成",
+          "重复"
+        ]
+      },
+      {
+        "say": "回到购买详情，核对当前状态。",
+        "checks": [
+          "paid",
+          "same_cart"
+        ],
+        "action": "status"
+      },
+      {
+        "say": "现在给我最近的订单列表。",
+        "checks": [
+          "orders"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "lc-transaction-quote-policy-resume",
+    "category": "checkout",
+    "goal": "已有报价先提发票政策问题，售后咨询不消费报价，确认订单必须等用户操作。",
+    "turns": [
+      {
+        "say": "找一款 700 元以内的摄像头，打视频会议用。",
+        "checks": [
+          "products",
+          "no_trade"
+        ],
+        "item_names": [
+          "摄像头",
+          "webcam"
+        ],
+        "max_unit": 700
+      },
+      {
+        "say": "点一款，先打开单品试算。",
+        "checks": [
+          "preview",
+          "no_trade"
+        ],
+        "action": "preview"
+      },
+      {
+        "say": "把这份试算中的方案加入购物车。",
+        "checks": [
+          "cart",
+          "added"
+        ],
+        "action": "add"
+      },
+      {
+        "say": "我去结算，先看一下总价。",
+        "checks": [
+          "quote"
+        ],
+        "action": "checkout"
+      },
+      {
+        "say": "等等，我想先了解这笔模拟订单完成后能开真实发票吗？",
+        "checks": [
+          "unchanged"
+        ],
+        "topics": [
+          "invoice"
+        ],
+        "required_topics": [
+          [
+            "invoice"
+          ]
+        ],
+        "any": [
+          "发票",
+          "模拟",
+          "不能",
+          "不提供"
+        ]
+      },
+      {
+        "say": "回到购买详情，核对当前状态。",
+        "checks": [
+          "quote",
+          "same_cart"
+        ],
+        "action": "status"
+      },
+      {
+        "say": "确认这次报价，下单。",
+        "checks": [
+          "awaiting_payment"
+        ],
+        "action": "order"
+      },
+      {
+        "say": "回到购买详情，核对当前状态。",
+        "checks": [
+          "awaiting_payment",
+          "same_cart"
+        ],
+        "action": "status"
+      }
+    ]
+  },
+  {
+    "id": "lc-transaction-bundle-quote-cost-breakdown",
+    "category": "checkout",
+    "goal": "组合加购后只核对分项金额与总额，再生成报价、下单和支付。",
+    "turns": [
+      {
+        "say": "配一套锅具和保鲜盒，一共两个商品，总价不超过 450 元，先试算。",
+        "checks": [
+          "bundles",
+          "no_trade"
+        ],
+        "max_bundle": 450,
+        "bundle_items": [
+          {
+            "names": [
+              "锅具",
+              "cookware"
+            ]
+          },
+          {
+            "names": [
+              "保鲜盒",
+              "food container"
+            ]
+          }
+        ]
+      },
+      {
+        "say": "把这份试算中的方案加入购物车。",
+        "checks": [
+          "cart",
+          "added"
+        ],
+        "action": "add"
+      },
+      {
+        "say": "先给我逐件核对这个购物车的数量、单价和总金额，还不要下单。",
+        "checks": [
+          "unchanged"
+        ],
+        "any": [
+          "购物车",
+          "单价",
+          "总",
+          "¥",
+          "金额",
+          "件"
+        ]
+      },
+      {
+        "say": "回到购买详情，核对当前状态。",
+        "checks": [
+          "cart",
+          "same_cart"
+        ],
+        "action": "status"
+      },
+      {
+        "say": "我去结算，先看一下总价。",
+        "checks": [
+          "quote"
+        ],
+        "action": "checkout"
+      },
+      {
+        "say": "确认这次报价，下单。",
+        "checks": [
+          "awaiting_payment"
+        ],
+        "action": "order"
+      },
+      {
+        "say": "我确认进行模拟付款。",
+        "checks": [
+          "paid"
+        ],
+        "action": "pay"
+      },
+      {
+        "say": "回到购买详情，核对当前状态。",
+        "checks": [
+          "paid",
+          "same_cart"
+        ],
+        "action": "status"
+      }
+    ]
+  },
+  {
+    "id": "lc-transaction-english-mixed-cart-detour",
+    "category": "checkout",
+    "goal": "英文访客使用试算与加购按钮后用中文追问，再切换英文结算，订单阶段和语言保持一致。",
+    "turns": [
+      {
+        "say": "Show me some e-readers under 1600 yuan. Just browsing for the moment.",
+        "checks": [
+          "english",
+          "products",
+          "no_trade"
+        ],
+        "item_names": [
+          "电子书阅读器",
+          "e-reader"
+        ],
+        "max_unit": 1600
+      },
+      {
+        "say": "Review one selected item.",
+        "checks": [
+          "preview",
+          "english",
+          "no_trade"
+        ],
+        "action": "preview"
+      },
+      {
+        "say": "Add this option to my cart.",
+        "checks": [
+          "cart",
+          "added",
+          "english"
+        ],
+        "action": "add"
+      },
+      {
+        "say": "先别结算，我想问买完后是不是实际寄快递？",
+        "checks": [
+          "unchanged"
+        ],
+        "topics": [
+          "track_shipping",
+          "delivery_scope"
+        ],
+        "required_topics": [
+          [
+            "track_shipping",
+            "delivery_scope"
+          ]
+        ],
+        "any": [
+          "模拟",
+          "不发",
+          "实际"
+        ]
+      },
+      {
+        "say": "回到购买详情，核对当前状态。",
+        "checks": [
+          "cart",
+          "same_cart"
+        ],
+        "action": "status"
+      },
+      {
+        "say": "Review checkout, please.",
+        "checks": [
+          "quote",
+          "english"
+        ],
+        "action": "checkout"
+      },
+      {
+        "say": "Confirm order.",
+        "checks": [
+          "awaiting_payment",
+          "english"
+        ],
+        "action": "order"
+      },
+      {
+        "say": "回到购买详情，核对当前状态。",
+        "checks": [
+          "awaiting_payment",
+          "same_cart"
+        ],
+        "action": "status"
+      }
+    ]
+  },
+  {
+    "id": "lc-transaction-quote-history-then-pay",
+    "category": "checkout",
+    "goal": "刷新会话后读回报价，正常下单；再次回读待支付状态后明确支付，完整生命周期不意外跳步。",
+    "turns": [
+      {
+        "say": "先帮我挑一个 210 元以内的宠物用品，准备给宠物用，先看可售的。",
+        "checks": [
+          "products",
+          "no_trade"
+        ],
+        "item_names": [
+          "宠物用品",
+          "pet supplies"
+        ],
+        "max_unit": 210
+      },
+      {
+        "say": "点一款，先打开单品试算。",
+        "checks": [
+          "preview",
+          "no_trade"
+        ],
+        "action": "preview"
+      },
+      {
+        "say": "把这份试算中的方案加入购物车。",
+        "checks": [
+          "cart",
+          "added"
+        ],
+        "action": "add"
+      },
+      {
+        "say": "我去结算，先看一下总价。",
+        "checks": [
+          "quote"
+        ],
+        "action": "checkout"
+      },
+      {
+        "say": "退出对话再打开，从历史确认之前的报价没有丢。",
+        "checks": [
+          "unchanged"
+        ],
+        "action": "history"
+      },
+      {
+        "say": "回到购买详情，核对当前状态。",
+        "checks": [
+          "quote",
+          "same_cart"
+        ],
+        "action": "status"
+      },
+      {
+        "say": "确认这次报价，下单。",
+        "checks": [
+          "awaiting_payment"
+        ],
+        "action": "order"
+      },
+      {
+        "say": "我先回看之前的消息，暂不确认付款。",
+        "checks": [
+          "unchanged"
+        ],
+        "action": "history"
+      },
+      {
+        "say": "回到购买详情，核对当前状态。",
+        "checks": [
+          "awaiting_payment",
+          "same_cart"
+        ],
+        "action": "status"
+      },
+      {
+        "say": "我确认进行模拟付款。",
+        "checks": [
+          "paid"
+        ],
+        "action": "pay"
+      },
+      {
+        "say": "回到购买详情，核对当前状态。",
+        "checks": [
+          "paid",
+          "same_cart"
+        ],
+        "action": "status"
+      }
+    ]
+  }
+]

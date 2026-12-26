@@ -1752,25 +1752,55 @@ class NodeFactory:
         a dependency. The output guardrail still runs on hits, and
         ``sources`` records ``faq:<id>`` provenance.
         """
-        if self._faq_service is None:
-            return {"route_after_faq": "miss"}
+        options = (config.get("configurable") or {}) if config else {}
+        guest = bool(options.get("guest_support"))
+        references: list[dict[str, Any]] = []
+        incomplete = False
+        if guest and options.get("policy_subquestion"):
+            from app.services.commerce.visitor_routing import read_only_service
+            from app.services.faq.visitor_policy import published_topics
 
-        try:
-            entry = await self._faq_service.match(state.get("message", ""))
-        except Exception:  # noqa: BLE001 - availability over fast path
-            logger.exception("FAQ fast path failed; continuing with RAG")
-            return {"route_after_faq": "miss"}
+            # Apply the same complete-question recognition used by standalone
+            # service requests to the isolated policy part of a mixed turn.
+            read = read_only_service(state.get("message", ""))
+            if read and read.topics and not (read.order_list or read.physical_access):
+                published = published_topics(read.topics, english=_turn_lang(state) == LANG_EN)
+                if published:
+                    references = list(published.values())
+                    incomplete = len(published) != len(read.topics)
 
-        if entry is None:
-            return {"route_after_faq": "miss"}
+        if references:
+            response = "\n\n".join(ref["excerpt"] for ref in references)
+            if incomplete:
+                response += (
+                    "\n\nThe remaining policy question has no available published answer."
+                    if _turn_lang(state) == LANG_EN
+                    else "\n\n其余政策问题暂未找到可用的已发布答案。"
+                )
+            faq_ids = [ref["faq_id"] for ref in references]
+        else:
+            if self._faq_service is None:
+                return {"route_after_faq": "miss"}
 
-        from app.services.faq.guest_answers import GUEST_FAQ_ANSWERS
+            try:
+                entry = await self._faq_service.match(state.get("message", ""))
+            except Exception:  # noqa: BLE001 - availability over fast path
+                logger.exception("FAQ fast path failed; continuing with RAG")
+                return {"route_after_faq": "miss"}
 
-        guest = bool(config and (config.get("configurable") or {}).get("guest_support"))
-        response = GUEST_FAQ_ANSWERS.get(entry.faq_id, entry.answer) if guest else entry.answer
-        faq_id = (
-            f"guest_{entry.faq_id}" if guest and entry.faq_id in GUEST_FAQ_ANSWERS else entry.faq_id
-        )
+            if entry is None:
+                return {"route_after_faq": "miss"}
+
+            from app.services.faq.guest_answers import GUEST_FAQ_ANSWERS
+
+            response = GUEST_FAQ_ANSWERS.get(entry.faq_id, entry.answer) if guest else entry.answer
+            faq_id = (
+                f"guest_{entry.faq_id}"
+                if guest and entry.faq_id in GUEST_FAQ_ANSWERS
+                else entry.faq_id
+            )
+            faq_ids = [faq_id]
+            references = faq_citations(faq_id, getattr(entry, "question", ""), response)
         cited_answer = response
         if self._guardrail_service is not None:
             check = self._guardrail_service.check_output(response)
@@ -1779,18 +1809,15 @@ class NodeFactory:
             elif check.sanitized_content and check.sanitized_content != response:
                 response = check.sanitized_content
 
-        emit_trace("cs.faq", hit=True, faq_id=faq_id)
+        for faq_id in faq_ids:
+            emit_trace("cs.faq", hit=True, faq_id=faq_id)
         record_funnel_layer(LAYER_FAQ)
         _emit_response(response, config)
         return {
             "route_after_faq": "hit",
             "response": response,
-            "sources": [f"faq:{faq_id}"],
-            "citations": self._safe_citations(
-                faq_citations(faq_id, getattr(entry, "question", ""), cited_answer)
-                if response == cited_answer
-                else []
-            ),
+            "sources": [f"faq:{faq_id}" for faq_id in faq_ids],
+            "citations": self._safe_citations(references if response == cited_answer else []),
         }
 
     @traced_stage("cs.retrieval")
@@ -2269,13 +2296,12 @@ class NodeFactory:
             lang = detect_language(message)
             if state.get("retrieval_degraded"):
                 return {"response": RETRIEVAL_DEGRADED[lang]}
-            if (
-                intent in {"unknown", *RAG_INTENTS}
-                and config
-                and (config.get("configurable") or {}).get("guest_support")
+            options = (config.get("configurable") or {}) if config else {}
+            if options.get("guest_support") and (
+                intent in {"unknown", *RAG_INTENTS} or options.get("policy_subquestion")
             ):
-                # Apply the same topic check on a healthy empty index and a
-                # sparse one. A read-only policy subquestion has no intent.
+                # Check active reviewed topics even if retrieval is empty.
+                # An isolated read-only subquestion has no classified intent.
                 return await self._generate_with_rag(intent, message, [], state, config)
             return {"response": NO_EVIDENCE[lang]}
 
@@ -3237,7 +3263,8 @@ class NodeFactory:
         """
         guest_references: dict[str, dict[str, Any]] = {}
         scoped_demo = False
-        if config and (config.get("configurable") or {}).get("guest_support"):
+        options = (config.get("configurable") or {}) if config else {}
+        if options.get("guest_support"):
             from app.services.faq.guest_answers import GUEST_POLICY_TOPICS
             from app.services.faq.visitor_policy import guest_sources, published_topics
 
@@ -3252,10 +3279,11 @@ class NodeFactory:
                 choices.update(published_topics(GUEST_POLICY_TOPICS, english=lang == LANG_EN))
             lane, guest_references = await self._guest_selection(message, state, choices)
             if not retrieved_docs:
-                if intent in {"unknown", *RAG_INTENTS} and lane in {
-                    "chitchat",
-                    "general_knowledge",
-                }:
+                if (
+                    not options.get("policy_subquestion")
+                    and intent in {"unknown", *RAG_INTENTS}
+                    and lane in {"chitchat", "general_knowledge"}
+                ):
                     # Full dialogue turns can return to the normal direct tier.
                     # A read-only policy subquestion has no intent and must not.
                     # Buffer to keep the outer generation node the sole SSE writer.

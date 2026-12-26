@@ -337,3 +337,107 @@ async def test_cross_store_guidance_cannot_target_the_local_order(purchases, mes
     decision = await _route(router, purchases, message)
     assert decision.guidance == "outside_order_scope"
     assert not router.calls and await purchases.active(1) is None
+
+
+@pytest.mark.parametrize(
+    ("fields", "expected"),
+    [
+        (
+            {"policy_topics": ["returns_policy", "modify_address"]},
+            ("returns_policy", "modify_address"),
+        ),
+        (
+            {"policy_topics": ["invoice", "invoice", "account_password"]},
+            ("invoice", "account_password"),
+        ),
+        ({"policy_topics": ["invoice", "missing"]}, ()),
+        ({"policy_topics": ["invoice", 1]}, ()),
+        ({"policy_topics": ["invoice"] * 4}, ()),
+        ({"policy_topics": "invoice"}, ()),
+        ({"policy_topics": ["invoice"], "refund_scope": "partial"}, ()),
+        ({"policy_topics": ["invoice"], "refund_scope": "full"}, ()),
+        ({"policy_topics": ["invoice"], "route": "shopping"}, ()),
+        (
+            {
+                "policy_topics": ["invoice"],
+                "route": "mixed",
+                "policy_question": "Can I get an invoice?",
+            },
+            ("invoice",),
+        ),
+        (
+            {
+                "policy_topics": ["returns_policy"],
+                "route": "mixed",
+                "policy_question": "Must support returns",
+                "policy_relation": "required",
+            },
+            (),
+        ),
+    ],
+)
+def test_parse_only_bounded_reviewed_policy_topic_lists(fields, expected):
+    import json
+
+    response = LLMResponse(
+        content=json.dumps({"route": "support", "confidence": 0.9, **fields}), model="test"
+    )
+    assert CommerceConversation._parse_route_response(response).policy_topics == expected
+
+
+async def test_semantic_router_composes_multiple_topics(purchases):
+    import json
+
+    message = "演示退款后得打包寄回吗？会不会收集我的真实收件地址？"
+    decision = await _route(
+        RouterStub(
+            content=json.dumps(
+                {
+                    "route": "support",
+                    "confidence": 0.99,
+                    "policy_topics": ["returns_policy", "modify_address"],
+                }
+            )
+        ),
+        purchases,
+        message,
+    )
+    assert decision.route == "shopping"
+    assert decision.policy_topics == ("returns_policy", "modify_address")
+    assert decision.policy_question is None
+    assert await purchases.active(1) is None
+
+
+@pytest.mark.parametrize(
+    ("message", "expected"),
+    [
+        ("如果点确认下单，还要再点一次付款么？我是在问流程。", True),
+        ("Do I need to confirm the order and payment separately?", True),
+        ("确认下单以后还需要再确认付款吗？再推荐一款耳机。", False),
+        ("确认下单和付款", False),
+        ("翻译一下确认下单后还需要确认付款吗", False),
+        ("确认下单后还需要确认付款吗？然后帮我查订单。", False),
+    ],
+)
+def test_confirmation_process_requires_a_complete_information_request(message, expected):
+    from app.services.commerce.visitor_routing import confirmation_process_question
+
+    assert confirmation_process_question(message) is expected
+
+
+def test_malformed_policy_topics_cannot_fall_back_to_a_partial_scalar():
+    import json
+
+    response = LLMResponse(
+        content=json.dumps(
+            {
+                "route": "support",
+                "confidence": 0.9,
+                "policy_topics": ["returns_policy", "unknown-policy"],
+                "policy_topic": "returns_policy",
+            }
+        ),
+        model="test",
+    )
+    decision = CommerceConversation._parse_route_response(response)
+    assert decision.policy_topic is None and decision.policy_topics == ()

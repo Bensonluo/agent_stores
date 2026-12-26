@@ -200,7 +200,9 @@ class ChatService:
         state.update(guard)
         if state.get("blocked"):
             return str(state.get("response") or ""), []
-        faq = await factory.faq_lookup_node(state, {"configurable": {"guest_support": True}})
+        faq = await factory.faq_lookup_node(
+            state, {"configurable": {"guest_support": True, "policy_subquestion": True}}
+        )
         if faq.get("route_after_faq") == "hit":
             return str(faq.get("response") or ""), normalize_citations(faq.get("citations"))
         state.update(await factory.rag_lookup_node(state))
@@ -208,7 +210,7 @@ class ChatService:
         if not state.get("retrieval_ran"):
             raise GraphUnavailableError("policy retrieval is unavailable")
         result = await factory.generate_response_node(
-            state, {"configurable": {"guest_support": True}}
+            state, {"configurable": {"guest_support": True, "policy_subquestion": True}}
         )
         response = str(result.get("response") or "")
         citations = normalize_citations(result.get("citations"))

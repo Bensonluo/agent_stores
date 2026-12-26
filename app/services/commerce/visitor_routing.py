@@ -339,6 +339,104 @@ def read_only_service(message: str) -> ReadOnlyService | None:
     return ReadOnlyService(order_list, tuple(topics), physical_access)
 
 
+def confirmation_process_question(message: str) -> bool:
+    """Recognize a complete generic question about separate confirmations.
+
+    A transaction stage name or imperative on its own is insufficient. Leave
+    compound requests and specific order changes to the semantic router.
+    """
+    if (
+        not (_ASK.search(message) or "么" in message)
+        or _LANGUAGE_TASK.search(message)
+        or _QUOTE_OR_OTHER_CONTEXT.search(message)
+        or mentions_other_merchant(message)
+        or browsing_with_budget(message)
+        or re.search(
+            r"帮我|替我|为我|给我|推荐|比较|挑选|查询|查一下|人工|客服|投诉|"
+            r"\b(?:for me|on my behalf|recommend|compare|find|look up|support ticket|customer service)\b",
+            message,
+            re.I,
+        )
+    ):
+        return False
+    clauses = [
+        part.strip()
+        for part in re.split(r"[。！？!?；;，,]+", message)
+        if part.strip()
+        and not re.fullmatch(
+            r"(?:我)?(?:只(?:是)?|仅(?:是)?|是)?(?:在)?问(?:问)?(?:一下)?(?:这个|下单|付款|完整)?流程"
+            r"|(?:just|only) asking about (?:the )?(?:process|steps)",
+            part.strip(),
+            flags=re.I,
+        )
+    ]
+    if len(clauses) == 2 and re.match(r"如果|要是|当|\b(?:if|when|after)\b", clauses[0], re.I):
+        # A conditional first step and the following question form one
+        # process inquiry even when separated by a comma.
+        question = " ".join(clauses)
+    elif len(clauses) == 1:
+        question = clauses[0]
+    else:
+        return False
+    return bool(
+        re.search(r"下单|订单|\b(?:order|checkout)\b", question, re.I)
+        and re.search(r"支付|付款|\b(?:pay|payment)\b", question, re.I)
+        and re.search(r"确认|\bconfirm(?:ations?)?\b", question, re.I)
+        and re.search(
+            r"(?:还|再)(?:要|需|得|用)|是否(?:要|需|得)|要不要|需不需要|"
+            r"分别(?:确认|操作)|分开(?:确认|操作)|确认(?:几次|两次|多少次)|"
+            r"\b(?:do i need|must i|should i|how many confirmations|separate confirmations?|confirm separately)\b",
+            question,
+            re.I,
+        )
+    )
+
+
+# A subset can be an item, a quantity or an amount. Match the amount next to
+# refund language so progress percentages, discounts and payment rates do not
+# become refund selections. Percentages must be strictly below the full amount.
+_REFUND_ITEM_PORTION = re.compile(
+    r"只(?:想|能|要|可以|需要)?退|退(?:其中|一件|单件)|部分退款|按(?:件|数量)退|单件退款|"
+    r"\b(?:partial (?:refund|return)|(?:refund|return) (?:only|one item|some items|one of the items))\b",
+    re.I,
+)
+_REFUND_AMOUNT_PORTION = re.compile(
+    r"(?:退(?:款|回|还)?(?:原|本|这笔|这单)?(?:订单|付款|支付|实付|商品)?(?:金额|总额|总价|货款)?(?:的)?\s*"
+    r"(?:一半|半额|部分金额|部份金额|部分款项|[一二两三四五六七八九1-9]成|"
+    r"百分之(?:[一二两三四五六七八九十]{1,3}|[1-9]\d?)(?![一二两三四五六七八九十百\d])))|"
+    r"(?:半额|部分金额|部分款项)退款|"
+    r"\b(?:partial amount refund|refund\s+(?:me\s+)?(?:half|part of (?:the|my) (?:amount|payment|total))|"
+    r"half refund)\b",
+    re.I,
+)
+_REFUND_AMOUNT_PERCENTAGE = re.compile(
+    r"(?:(?:退(?:款|回|还)?(?:原|本|这笔|这单)?(?:订单|付款|支付|实付|商品)?(?:金额|总额|总价|货款)?(?:的)?|"
+    r"\brefund(?:\s+me)?(?:\s+back)?)\s*(\d{1,3}(?:\.\d{1,2})?)\s*[%％]|"
+    r"(?<![\d.])(\d{1,3}(?:\.\d{1,2})?)\s*[%％]\s*(?:的)?(?:订单金额|付款金额|总额)?"
+    r"(?:可以|能否|能|可否)?\s*(?:退款|退回|refund\b(?!\s+(?:rate|progress))))",
+    re.I,
+)
+
+
+def _amount_refund_subset(message: str) -> bool:
+    return bool(_REFUND_AMOUNT_PORTION.search(message)) or any(
+        0 < float(match.group(1) or match.group(2)) < 100
+        for match in _REFUND_AMOUNT_PERCENTAGE.finditer(message)
+    )
+
+
+def partial_refund_scope(message: str) -> bool:
+    """Detect explicit refund subsets without inferring the order's actual price."""
+    return bool(
+        _REFUND_ITEM_PORTION.search(message)
+        or _amount_refund_subset(message)
+        or (
+            _RETURN.search(message)
+            and re.search(r"\b(?:keep the rest|one of the items)\b", message, re.I)
+        )
+    )
+
+
 def partial_refund_information(message: str) -> bool:
     """A bounded question about refunding a subset, without authorization."""
     if (
@@ -356,15 +454,16 @@ def partial_refund_information(message: str) -> bool:
     ):
         return False
     return bool(
-        re.search(r"订单|这单|这笔|退货|退款|\b(?:order|refund|return)\b", message, re.I)
-        and re.search(
-            r"只(?:想|能|要|可以|需要)?退|退(?:其中|一件|单件)|部分退款|按(?:件|数量)退|单件退款|"
-            r"\b(?:partial (?:refund|return)|(?:refund|return) (?:only|one item|some items)|keep the rest|one of the items)\b",
-            message,
-            re.I,
+        (
+            _amount_refund_subset(message)
+            or (
+                re.search(r"订单|这单|这笔|退货|退款|\b(?:order|refund|return)\b", message, re.I)
+                and partial_refund_scope(message)
+            )
         )
         and not re.search(
-            r"确认(?:整单)?退款|直接帮我退|立即退款|\b(?:confirm (?:the )?refund|issue the refund now)\b",
+            r"确认(?:整单)?退款|直接帮我退|立即退款|改(?:为|成|主意|一下)|"
+            r"\b(?:confirm (?:the )?refund|issue the refund now|change (?:it|the refund) to|instead)\b",
             message,
             re.I,
         )

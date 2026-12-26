@@ -8,9 +8,12 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 CORPUS = Path(__file__).resolve().parents[2] / "app/services/evaluation/visitor_cases"
+MAX_CORPUS_CASES = 500
+MAX_BATCH_CASES = 200
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=600)]
 Check = Literal[
     "products",
+    "conditional_products",
     "no_products",
     "no_trade",
     "citations",
@@ -42,6 +45,19 @@ class ProductNeed(BaseModel):
     model_config = ConfigDict(extra="forbid")
     names: list[Text] = Field(min_length=1, max_length=8)
     attrs: dict[Text, list[Text]] = Field(default_factory=dict)
+    # A category name may establish a kind in newer provider schemas, but
+    # an explicit conflicting attribute must never be ignored.
+    attrs_if_present: dict[Text, list[Text]] = Field(default_factory=dict)
+
+
+class ProductNeedAlternatives(BaseModel):
+    """Equivalent provider schemas for one required unit in a combination."""
+
+    model_config = ConfigDict(extra="forbid")
+    alternatives: list[ProductNeed] = Field(min_length=1, max_length=8)
+
+
+ProductSelection = ProductNeed | ProductNeedAlternatives
 
 
 class Turn(BaseModel):
@@ -50,6 +66,9 @@ class Turn(BaseModel):
     checks: list[Check] = Field(min_length=1)
     action: Action | None = None
     any: list[Text] = Field(default_factory=list)
+    # For a request that explicitly accepts no matches, require a clear
+    # availability explanation only when the real catalog returns none.
+    empty_any: list[Text] = Field(default_factory=list)
     none: list[Text] = Field(default_factory=list)
     # None skips this check. An empty list means no policy-only answer is relevant.
     topics: list[Text] | None = None
@@ -65,9 +84,12 @@ class Turn(BaseModel):
     max_bundle: int | None = Field(default=None, ge=0)
     attrs: dict[Text, list[Text]] = Field(default_factory=dict)
     item_names: list[Text] = Field(default_factory=list, max_length=8)
+    # Equivalent catalog schemas can encode a product kind in its name or in
+    # an attribute. Every candidate must satisfy one complete alternative.
+    item_alternatives: list[ProductNeed] = Field(default_factory=list, max_length=8)
     # Each entry represents one requested unit. Plans may vary SKUs, but
     # must provide exactly the requested count and kind of items.
-    bundle_items: list[ProductNeed] = Field(default_factory=list, max_length=10)
+    bundle_items: list[ProductSelection] = Field(default_factory=list, max_length=10)
     bundle_same_model: bool = False
     verified_empty: bool = False
     # Reference a previous turn and its one-based card numbers without model/SKU literals.
@@ -90,14 +112,18 @@ def signature(case: Journey) -> str:
 
 def load_journeys(path: str | Path | None = None) -> list[Journey]:
     source = Path(path) if path else CORPUS
-    files = sorted(source.glob("*.json")) if source.is_dir() else [source]
+    files = sorted(source.rglob("*.json")) if source.is_dir() else [source]
     journeys = [
         Journey.model_validate(row)
         for file in files
         for row in json.loads(file.read_text(encoding="utf-8"))
     ]
-    if not journeys or len(journeys) > 200 or len({s.id for s in journeys}) != len(journeys):
-        raise ValueError("Expected 1 to 200 distinct visitor journeys")
+    if (
+        not journeys
+        or len(journeys) > MAX_CORPUS_CASES
+        or len({s.id for s in journeys}) != len(journeys)
+    ):
+        raise ValueError(f"Expected 1 to {MAX_CORPUS_CASES} distinct visitor journeys")
     for journey in journeys:
         for index, turn in enumerate(journey.turns, 1):
             if turn.positions and (

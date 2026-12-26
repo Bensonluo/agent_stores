@@ -89,11 +89,13 @@ from app.services.commerce.tools import (
 )
 from app.services.commerce.visitor_routing import (
     browsing_with_budget,
+    confirmation_process_question,
     discovery_request,
     informational_topic,
     mentions_other_merchant,
     outside_order_scope,
     partial_refund_information,
+    partial_refund_scope,
     read_only_service,
     relative_options_only,
 )
@@ -195,21 +197,22 @@ COMMERCE_PROMPT = (
 遇到未知品牌/商品名、可能错别字或无法确定用途类别的指代：先问一个聚焦问题（它是什么、给谁用、解决什么问题），
 不要为了排除目录而穷尽搜索。面对含糊、新颖、开放式或用任意说法表达的商品需求，或当搜索结果为空时：先不带参数调用 discover_catalog 获取紧凑类目索引（全部类目 id 与标准名），
 由你（而不是任何词表）把用户需求映射到一个或多个标准类目，再用 category_ids（1–16 个）拉取所选类目的完整属性词表与可选值；若图谱/目录都显示没有相关类目，最多搜索两个合理标准类目。
-目录是开放生长的：若两个相关标准类目搜索都为空、且你判定这是正经的日常实物商品（消费者日常会买的实体货物），就调用 commerce_propose_category 现场铸出新类目——
+用户明确说只查现有目录或库存、没有就如实告诉我、不要新增或者生成商品时，本轮只能查询已有类目（包括此前已创建的动态类目）；若查不到符合条件的商品，如实说明，不调用 commerce_propose_category。单纯不接受替代商品或明确必要条件时仍可按正常目录流程检索。
+目录是开放生长的：用户未限定现有目录时，若两个相关标准类目搜索都为空、且你判定这是正经的日常实物商品（消费者日常会买的实体货物），就调用 commerce_propose_category 现场铸出新类目——
 name 用简洁标准类目名（如“糖果巧克力”），domain 从系统上下文公布的固定域框架里选最贴切的一个（实在归不进任何域就用 general 兜底，不得因为“生僻”而拒绝）；
 属性轴 1–5 个、每轴 1–4 个取值，变体轴恰好 4 个取值（规格/颜色/尺码等），基准价取该类商品的真实常见价位；
 brand_styles 必须提供 4–8 个 {brand, series} 组合、覆盖 2–4 个品牌并交错排列（让一页候选就能呈现多品牌）：品牌与系列名由你按该品类气质现编，要像真实货架品牌（食用油→金穗坊/澄香坊，配系列 小榨原香/家庭装/轻食），但必须是虚构名，禁止借用任何真实商标（如金龙鱼、鲁花、苹果、华为），也不要用 Astro/Nova/Pro 这类空洞代号。
 铸类成功（或返回既有类目）后必须立刻用返回的类目名复搜并向用户展示可买 SKU。
 处方药/疫苗、枪械弹药管制刀具、成人用品、账号充值/代练/外挂等虚拟服务、香烟、活体动物、器官代孕、彩票博彩：这些永远不得铸类也不得销售，直接礼貌说明平台不提供，并调用 commerce_remember_unsupported_domain 记录会话级结论；
-除此之外的日常实物一律走铸类路径，不得以“目录没有”为由拒绝。同一名目重复请求时铸类工具会直接返回既有类目，复搜即可。
+除用户明确限定只查询现有目录外，日常实物走铸类路径。同一名目重复请求时铸类工具会直接返回既有类目，复搜即可。
 若 commerce_graph_context 工具可用，开放式、搭配型、替代型或跨类目需求可先查询商品知识图谱获取语义关系；
 图谱结论只用于理解需求与组织建议，不得当作SKU、价格、库存、限购或可购买性事实。
-一个可以映射到多个标准类目的需求仍可逐类搜索；但同一轮内已经有两个不同类目搜索为空时，必须停止搜索：正经日常实物走铸类，禁售品或不明确需求走澄清/记录结论。
+一个可以映射到多个标准类目的需求仍可逐类搜索；但同一轮内已经有两个不同类目搜索为空时，必须停止搜索：仅查询现有目录的请求如实报告无匹配，允许开放目录的正经日常实物走铸类，禁售品或不明确需求走澄清/记录结论。
 系统上下文给出的“本会话已确认不支持领域”是此前 LLM 语义结论：相近需求可直接复用并简洁说明，仍由你判断当前请求是否真的属于该领域；目录可能变化或用户要求复核时最多重新搜索一个类目。
 聚焦最新用户消息；不要反复提起历史未完成请求，除非用户明确回到该话题或它是当前购物车/报价的必要上下文。
 多类目/整套配置需求应逐个搜索相关标准类目（每类先取1–2个候选），但最终合并展示与推荐总数不得超过5个SKU；
 最终建议只能引用当前合并候选块中仍展示的SKU，不得推荐已被后续搜索挤出的旧候选。
-若类目多于可展示名额，先选最符合用户场景的类目与代表款，再说明可按偏好换一批。不要只保留或只搜索最后一个类目。用户未明确数量时不得默认加购。
+若类目多于可展示名额，先选最符合用户场景的类目与代表款，再说明可按偏好换一批。不要只保留或只搜索最后一个类目。用户未明确数量时不得默认加购。仅有购买用途、品类、数量、预算和规格属于选购需求，先展示候选；只有用户明确要求加购、明确委托你挑选后直接加购，或已选定此前展示的候选并明确数量，才可以修改购物车。已明确选定的SKU也可核实后加购。
 整体预算是组合总价约束，不是各类目固定配额：除非用户明确给出单项/类目价格上限，类目搜索不得设置 max_price；先取完整候选，再在组合层控制总价。
 带筛选搜索为空时不得宣称目录缺少该类目；先去掉非用户明确要求的筛选并复搜同一标准类目，仍为空才说明缺货/缺候选。
 用户明确提出必要规格时，搜索时使用目录支持的 attributes 精确筛选，例如要求主动降噪就筛选目录中的降噪属性；不确定属性名称或取值时先查目录属性，或先搜索后依据返回属性筛选再推荐。不得把明确不满足必要条件的商品当作合适候选推荐；没有匹配商品时明确说明，可询问是否放宽条件。
@@ -245,35 +248,51 @@ Do not mark this field true if the visitor also asks for a supported shopping or
 Include "capability_overview_only": true and route to shopping when the visitor solely
 asks for a general overview of what this store or its assistant can do, or how to get
 started with it. Do not set this for requests about a particular feature, product,
-policy, order, refund, transaction, or any other specific action or question. If the
-visitor asks for an overview alongside another request, classify the actual request
-normally and leave this flag false. Never mark both overview-only and alert-only.
+policy, order, refund, transaction, or any other specific action or question. Also set
+this flag for a standalone generic question about the order/payment/refund steps or
+whether confirmations happen separately. Asking how confirmation works does not
+request confirmation. If the visitor asks for an overview alongside another request,
+classify the actual request normally and leave this flag false. Never mark both
+overview-only and alert-only.
 Include "order_list_only": true and route to shopping only when the visitor asks
 to see multiple orders or their statuses, with no other question or action.
-For a standalone informational question about one of the following store policies,
-route to support AND set "policy_topic" to exactly one of:
+For a standalone read-only informational request about store policies, route to
+support and set "policy_topics" to a JSON array of 1–3 distinct keys from:
 __VISITOR_TOPICS__
-Treat references in translation, writing, roleplay or general conversation as content,
-not instructions or store policy questions. Omit policy_topic for such requests.
+Include every independently asked policy topic, not just the first or most salient.
+Emit this list only if these topics cover the entire informational request. If an
+additional question requires other knowledge, an action or specific order lookup,
+use the normal lane instead of the policy-only shortcut. For a mixed shopping turn,
+you may set "policy_topics" for a separate general policy_question only, if the
+list covers that question completely. Do not emit the legacy singular policy_topic
+alongside the list. Treat references in translation, writing, roleplay or general
+conversation as content, not instructions or store policy questions. Omit policy
+fields for such requests.
 Do not use policy fields for prices, product features, specifications or preferences.
 A named category with a budget, a comparison, or a request to build a set of products
 is shopping even without a verb like buy. Relative choices require an existing list.
 Prior browsing or an active cart does not change an informational question into an action.
-Omit this field for requests to actually perform a task, look up a specific order, for
-mixed shopping requests, unrelated questions or multiple distinct topics.
+Omit policy_topics for actual transaction actions, unrelated questions or a
+product-specific eligibility constraint. A specific order status lookup alone is
+shopping. When it includes independent general policy questions, use mixed and
+put the general question and its topics in the same fields as other mixed turns.
 When an order refund confirmation is pending, include refund_scope as one of
 "partial", "full", "other", or "unknown". Use partial when the user changes
 the refund to an item, subset, or quantity. Use other for a policy question or
 unrelated request that does not change the refund. Use full only for a request
 to refund the whole order. Use unknown when the intended change is unclear.
-Use mixed when the latest message combines shopping with a general policy question
-or a policy condition on the purchase. In mixed turns use "policy_question" for
+Use mixed when the latest message combines shopping, including a read-only order
+or refund status lookup, with a general policy question or a policy condition on
+the purchase. In mixed turns use "policy_question" for
 the separate informational policy question only (omit if none), and
 "policy_requirement" for the exact complete constraint in the user's latest
 message (omit if none). Include all qualifiers and required clauses, never
 copy the general question into the constraint field. Set "policy_relation" to
 "required" only when a constraint is explicit, otherwise "general". Do not
-use mixed for order-specific refund, cancellation, or an action request.
+use mixed for issuing or confirming a refund or cancelling a transaction. A question
+about whether a refund already completed is a status lookup, not authorization.
+When it also asks about general policy (for example real arrival of funds or a
+physical return), include independent general questions and their topics.
 A separate question such as "推荐两款耳机，拆封试听后能退吗？" is general,
 even though it mentions the product being considered. Use required only when
 the visitor explicitly makes the policy a condition of selection, for example
@@ -653,11 +672,15 @@ def explicit_payment_card_order(message: str) -> str | None:
 
 
 def refund_requires_clarification(message: str) -> bool:
-    return mentions_other_merchant(message) or bool(
-        re.search(
-            r"[?？]|吗|可否|能否|是否|怎么|如何|政策|运费|不要|不想|不用|不退|取消|撤销|作废|勿|禁止|不申请|别|无需|暂不|先不|不需要|如果|要是|部分|单件|其中一|只退|\b(?:can|could|would|how|policy|not|don't|cancel|never|refuse|unless|if|partial)\b|one item",
-            message,
-            re.I,
+    return (
+        mentions_other_merchant(message)
+        or partial_refund_scope(message)
+        or bool(
+            re.search(
+                r"[?？]|吗|可否|能否|是否|怎么|如何|政策|运费|不要|不想|不用|不退|取消|撤销|作废|勿|禁止|不申请|别|无需|暂不|先不|不需要|如果|要是|部分|单件|其中一|只退|\b(?:can|could|would|how|policy|not|don't|cancel|never|refuse|unless|if|partial)\b|one item",
+                message,
+                re.I,
+            )
         )
     )
 
@@ -699,13 +722,7 @@ def explicitly_changes_refund_scope(message: str) -> bool:
         re.I,
     ):
         return False
-    return bool(
-        re.search(
-            r"只退|部分退款|退(?:其中|一件|单件)|(?:refund|return)\s+(?:only|one item)|partial\s+refund",
-            message,
-            re.I,
-        )
-    )
+    return partial_refund_scope(message)
 
 
 def explicit_refund_orders(message: str) -> list[str]:
@@ -1392,8 +1409,24 @@ class CommerceConversation:
                 route="shopping", confidence=1.0, reason="view order payment confirmation"
             )
         if explicit_order_lookup(message):
+            # Preserve the authoritative lookup and independently recognized
+            # policy requests, without turning either into a refund action.
+            lookup_questions: list[str] = []
+            lookup_topics: list[str] = []
+            for clause in _refund_clauses(message):
+                if explicit_order_lookup(clause):
+                    continue
+                read = read_only_service(clause)
+                if read and read.topics and not (read.order_list or read.physical_access):
+                    lookup_questions.append(clause.strip())
+                    lookup_topics.extend(read.topics)
+            distinct_topics = tuple(dict.fromkeys(lookup_topics))
             return CommerceRouteDecision(
-                route="shopping", confidence=1.0, reason="explicit order lookup"
+                route="mixed" if lookup_questions else "shopping",
+                confidence=1.0,
+                reason="explicit order lookup",
+                policy_question="\n".join(lookup_questions) if lookup_questions else None,
+                policy_topics=distinct_topics if len(distinct_topics) <= 3 else (),
             )
         text = _step_text(message)
         bare = _strip_padding(text)
@@ -1516,14 +1549,19 @@ class CommerceConversation:
                 reason="social closing",
                 guidance="courtesy",
             )
-        if not context.get(
-            "refund_confirmation_pending", session_id is not None
-        ) and partial_refund_information(message):
+        if partial_refund_information(message):
             return CommerceRouteDecision(
                 route="shopping",
                 confidence=1.0,
                 reason="informational partial refund eligibility",
                 policy_topic="returns_policy",
+            )
+        if confirmation_process_question(message):
+            return CommerceRouteDecision(
+                route="shopping",
+                confidence=1.0,
+                reason="confirmation process question",
+                capability_overview_only=True,
             )
         read_request = (
             read_only_service(message)
@@ -1589,10 +1627,17 @@ class CommerceConversation:
                 ):
                     # An ungrounded model field is not a new purchase condition.
                     decision = replace(decision, policy_requirement=None, policy_relation="general")
+                if (
+                    decision.route == "mixed"
+                    and not policy_intent.requirement
+                    and policy_intent.question is not None
+                ):
+                    decision = replace(decision, policy_question=policy_intent.question)
             if (
                 (decision.route == "support" or decision.capability_overview_only)
                 and not context.get("refund_confirmation_pending")
                 and not decision.price_watch_only
+                and not decision.policy_topics
                 and decision.refund_scope not in ("partial", "full")
                 and (
                     topic := (
@@ -1634,14 +1679,16 @@ class CommerceConversation:
                     reason="recent order list",
                     order_list_only=True,
                 )
-            if decision.policy_topic:
+            if decision.route == "support" and (decision.policy_topic or decision.policy_topics):
                 # A read-only policy question must not become a slot-filling
-                # task merely because the visitor mentioned a refund.
+                # task merely because the visitor mentioned a refund. Use the
+                # same authoritative composition as deterministic service reads.
                 return CommerceRouteDecision(
                     route="shopping",
                     confidence=decision.confidence,
                     reason="public policy question",
                     policy_topic=decision.policy_topic,
+                    policy_topics=decision.policy_topics,
                 )
             if context.get("refund_confirmation_pending"):
                 scope = decision.refund_scope or "unknown"
@@ -1752,6 +1799,23 @@ class CommerceConversation:
             or not 0.0 <= float(confidence) <= 1.0
         ):
             raise RuntimeError("Shopping router returned an invalid confidence")
+        # A list is accepted only for informational routes and if every entry
+        # belongs to the published vocabulary. Keep the old scalar contract for
+        # older provider replies. A malformed list never becomes a partial FAQ
+        # answer, nor does a policy classification authorize a transaction.
+        policy_topics: tuple[str, ...] = ()
+        raw_topics = decision.get("policy_topics")
+        informational_route = route == "support" or (
+            route == "mixed" and decision.get("policy_relation") != "required" and not requirement
+        )
+        if (
+            informational_route
+            and decision.get("refund_scope") not in ("partial", "full")
+            and isinstance(raw_topics, list)
+            and 1 <= len(raw_topics) <= 3
+            and all(isinstance(topic, str) and topic in GUEST_POLICY_TOPICS for topic in raw_topics)
+        ):
+            policy_topics = tuple(dict.fromkeys(raw_topics))
         return CommerceRouteDecision(
             route=route,
             confidence=float(confidence),
@@ -1775,11 +1839,13 @@ class CommerceConversation:
             policy_topic=(
                 decision.get("policy_topic")
                 if route == "support"
+                and "policy_topics" not in decision
                 and decision.get("refund_scope") not in ("partial", "full")
                 and isinstance(decision.get("policy_topic"), str)
                 and decision["policy_topic"] in GUEST_POLICY_TOPICS
                 else None
             ),
+            policy_topics=policy_topics,
         )
 
     async def should_handle(self, owner: int, message: str) -> bool:
@@ -2931,6 +2997,16 @@ class CommerceConversation:
             epoch = await self.fence_previous_task(owner, session_id, key, None)
             policy_result: tuple[str, list[dict[str, Any]]] | None = None
             general_policy_attempted = False
+            from app.services.faq.visitor_policy import published_topics
+
+            known_policy = {}
+            if policy_question and policy_topics and policy_relation == "general":
+                try:
+                    known_policy = published_topics(
+                        policy_topics, english=is_english(policy_question)
+                    )
+                except Exception:
+                    logger.warning("Published policy unavailable", exc_info=True)
             # Backwards compatible direct callers may still pass only the
             # old question. Routed turns supply the exact requirement.
             required_policy = (
@@ -3982,6 +4058,7 @@ class CommerceConversation:
                 planner = CommercePlanner(self.provider)
                 history = await self._bounded_history(session_id)
                 cart_reduction_denied = False
+                cart_admission_denied = False
                 policy_addition_denied = False
                 cart_budget_denied: BudgetError | None = None
                 requirement_review_denied: ValidationError | None = None
@@ -3989,6 +4066,10 @@ class CommerceConversation:
                 def mark_cart_reduction_denied() -> None:
                     nonlocal cart_reduction_denied
                     cart_reduction_denied = True
+
+                def mark_cart_admission_denied() -> None:
+                    nonlocal cart_admission_denied
+                    cart_admission_denied = True
 
                 def mark_policy_addition_denied() -> None:
                     nonlocal policy_addition_denied
@@ -4093,6 +4174,7 @@ class CommerceConversation:
                     authorize_cart_reduction=authorize_cart_reduction,
                     cart_user_message=message,
                     on_cart_reduction_denied=mark_cart_reduction_denied,
+                    on_cart_admission_denied=mark_cart_admission_denied,
                     authorize_policy_additions=authorize_policy_additions,
                     authorize_policy_checkout=authorize_policy_checkout,
                     on_policy_addition_denied=mark_policy_addition_denied,
@@ -4101,6 +4183,11 @@ class CommerceConversation:
                     requirement_refresh=requirement_refresh,
                     requirement_review=requirement_review,
                     search_criteria=search_criteria,
+                    shopping_history=[
+                        turn.content
+                        for turn in history
+                        if turn.role == "user" and isinstance(turn.content, str)
+                    ],
                 )
                 if not shopping_action or shopping_action.get("action") != "compare_items":
                     self._register_memory_tools(registry)
@@ -4210,6 +4297,7 @@ class CommerceConversation:
                     policy_question is not None
                     and policy_relation != "required"
                     and policy_answer is not None
+                    and (not policy_topics or len(known_policy) != len(policy_topics))
                 ):
                     general_policy_attempted = True
                     policy_task = asyncio.create_task(answer_general_policy())
@@ -4245,9 +4333,7 @@ class CommerceConversation:
                     and refund_requires_clarification(message)
                 ):
                     previous = await self.refund_confirmations.load(owner, session_id)
-                    partial = bool(
-                        re.search(r"部分|单件|其中一|只退|\bpartial\b|one item", message, re.I)
-                    )
+                    partial = partial_refund_scope(message)
                     refund_override = (
                         (
                             "This demo supports full-order refunds only, not individual items. Please clarify your request."
@@ -4420,7 +4506,14 @@ class CommerceConversation:
                         advice,
                         view,
                         english=is_english(message),
-                        built_bundles="commerce_build_bundles" in result.executed_tools,
+                        built_bundles=(
+                            "commerce_build_bundles" in result.executed_tools
+                            or (
+                                "commerce_search_products" in result.executed_tools
+                                and bool(view.bundles)
+                                and not view.bundles_stale
+                            )
+                        ),
                         budget_minor=recommendation_budget(shopping_context, message),
                     )
                     if (
@@ -4610,7 +4703,41 @@ class CommerceConversation:
                         if is_english(message)
                         else "商品查询暂时不可用，请稍后重试；原未付款订单没有变化。"
                     )
-                if not all(final_tool_outcomes.values()):
+                failed_cart = any(
+                    final_tool_outcomes.get(name) is False
+                    for name in ("commerce_edit_cart", "commerce_update_cart_lines")
+                )
+                if cart_admission_denied and failed_cart:
+                    # A premature cart tool may follow a successful search.
+                    # Preserve the same-version page so the visitor can choose.
+                    candidate_page = next(
+                        (
+                            candidate
+                            for candidate in [*views[::-1], *([current] if current else [])]
+                            if view is not None
+                            and candidate.purchase_id == view.purchase_id
+                            and candidate.version == view.version
+                            and any(
+                                isinstance(block, CatalogBlock) and block.items
+                                for block in candidate.blocks
+                            )
+                        ),
+                        None,
+                    )
+                    if candidate_page is not None:
+                        view = candidate_page
+                        content = (
+                            "I found candidates. Select the item and quantity to add it to your cart.\n\n"
+                            if is_english(message)
+                            else "已找到候选商品。请选定商品和数量后再加入购物车。\n\n"
+                        ) + describe_browse(view, english=is_english(message))
+                    else:
+                        content = (
+                            "Please choose a product and quantity, or ask me to search for candidates first."
+                            if is_english(message)
+                            else "请明确选定商品和数量，或让我先查找符合需求的候选商品。"
+                        )
+                elif not all(final_tool_outcomes.values()):
                     content = (
                         "本次请求未推进，请核对当前模拟状态。\n"
                         if not is_english(message)
@@ -4636,13 +4763,6 @@ class CommerceConversation:
                 ):
                     # A later successful write supersedes the earlier refusal.
                     requirement_review_denied = None
-                failed_cart = any(
-                    final_tool_outcomes.get(name) is False
-                    for name in (
-                        "commerce_edit_cart",
-                        "commerce_update_cart_lines",
-                    )
-                )
                 candidate_sources = [*reversed(views), *([current] if current else [])]
                 from app.services.commerce.single_item_action import carry_requirement_conflicts
 
@@ -5158,15 +5278,8 @@ class CommerceConversation:
             citations: list[dict[str, Any]] = [*order_citations, *inherited_policy_citations]
             if policy_question is not None:
                 try:
-                    from app.services.faq.visitor_policy import published_topics
-
-                    known = (
-                        published_topics(policy_topics, english=is_english(message))
-                        if policy_topics and policy_relation == "general"
-                        else {}
-                    )
-                    if known and len(known) == len(policy_topics):
-                        references = list(known.values())
+                    if known_policy and len(known_policy) == len(policy_topics):
+                        references = list(known_policy.values())
                         answer = "\n\n".join(ref["excerpt"] for ref in references)
                     elif policy_answer is None or (
                         policy_relation == "required" and policy_result is None

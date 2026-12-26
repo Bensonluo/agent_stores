@@ -10,7 +10,7 @@ from pydantic import ValidationError
 from app.services.dialogue.i18n import GENERATION_FAILED
 from app.services.faq.guest_answers import GUEST_FAQ_ANSWERS
 
-from .cases import Journey, load_journeys, signature
+from .cases import CORPUS, Journey, load_journeys, signature
 from .grading import grade, summarize
 from .report import html_report
 from .run import sample
@@ -37,7 +37,10 @@ def evidence(case: Journey, *turns: dict[str, Any]) -> dict[str, Any]:
 
 def test_inventory_retains_non_shopping_tasks_and_samples_categories() -> None:
     cases = load_journeys()
-    assert 150 <= len(cases) <= 200
+    lifecycle = load_journeys(CORPUS / "lifecycle")
+    assert len(lifecycle) == 100
+    assert len(cases) == 250
+    assert len({signature(c) for c in cases}) == len(cases)
     assert len({c.id for c in cases}) == len(cases)
     assert (
         len(
@@ -244,6 +247,14 @@ def test_missing_card_reports_the_root_failure_and_preserves_the_stop_reason() -
     assert grade(c, data)["failures"] == ["2:no_current_card"]
 
 
+def test_merged_report_replays_each_scenario_from_its_own_source() -> None:
+    case = make_case({})
+    report = summarize([case], [evidence(case, {})])
+    report["results"][0]["source_run"] = "first-visitor-run"
+    page = html_report(report)
+    assert "--from-run logs/conversation-farm/first-visitor-run --scenario test-case" in page
+
+
 def item(sku: str = "x", price: int = 10000) -> dict[str, Any]:
     return {"sku_id": sku, "unit_price_minor": price, "attributes": {"color": "Red"}, "name": sku}
 
@@ -406,6 +417,58 @@ def test_missing_facts_require_review_without_guessing_a_mismatch() -> None:
     assert grade(c, data)["review"] == ["1:unknown_attribute:material"]
 
 
+def test_equivalent_catalog_schemas_require_complete_alternative() -> None:
+    c = make_case(
+        {
+            "checks": ["products"],
+            "item_alternatives": [
+                {"names": ["Widget"], "attrs": {"technology": ["Laser"]}},
+                {"names": ["Laser Widget"], "attrs_if_present": {"technology": ["Laser"]}},
+            ],
+            "attrs": {"mode": ["Duplex"]},
+        }
+    )
+    older = {
+        **item("a"),
+        "name": "Acme Widget",
+        "attributes": {"technology": "Laser", "mode": "Duplex"},
+    }
+    newer = {**item("b"), "name": "Acme Laser Widget", "attributes": {"mode": "Duplex"}}
+    wrong = {**item("c"), "name": "Acme Inkjet Widget", "attributes": {"mode": "Duplex"}}
+    assert grade(c, evidence(c, {"items": [older, newer]}))["status"] == "passed"
+    assert grade(c, evidence(c, {"items": [older, wrong]}))["failures"] == ["1:wrong_product_kind"]
+    contradicted = {**newer, "attributes": {"technology": "Inkjet", "mode": "Duplex"}}
+    assert grade(c, evidence(c, {"items": [contradicted]}))["failures"] == ["1:wrong_product_kind"]
+
+
+def test_conditional_catalog_availability_checks_either_authoritative_outcome() -> None:
+    case = make_case(
+        {
+            "checks": ["conditional_products", "no_trade"],
+            "empty_any": ["no matches"],
+            "item_names": ["Widget"],
+            "attrs": {"capacity": ["128GB"]},
+            "max_unit": 200,
+        }
+    )
+    product = {**item("a"), "name": "Acme Widget", "attributes": {"capacity": "128GB"}}
+    assert grade(case, evidence(case, {"items": [product]}))["status"] == "passed"
+    wrong = {**product, "attributes": {"capacity": "32GB"}}
+    assert grade(case, evidence(case, {"items": [wrong]}))["failures"] == [
+        "1:attribute_mismatch:capacity"
+    ]
+    assert (
+        grade(case, evidence(case, {"answer": "No matches", "trace": {"cs.tool": "end"}}))["status"]
+        == "passed"
+    )
+    assert grade(case, evidence(case, {"answer": "No matches"}))["review"] == [
+        "1:check_catalog_lookup"
+    ]
+    assert grade(case, evidence(case, {"answer": "Hi", "trace": {"cs.tool": "end"}}))["review"] == [
+        "1:missing_empty_explanation"
+    ]
+
+
 def test_bundle_math_budget_and_existing_cart() -> None:
     c = make_case(
         {"checks": ["cart"]},
@@ -534,6 +597,36 @@ def test_plan_matches_requested_subtypes_quantities_and_same_model() -> None:
             "within": True,
         }
         assert grade(c, evidence(c, {"bundles": [plan]}))["status"] == result
+
+
+def test_bundle_alternatives_preserve_each_required_unit() -> None:
+    case = make_case(
+        {
+            "checks": ["bundles"],
+            "max_bundle": 400,
+            "bundle_items": [
+                {
+                    "alternatives": [
+                        {"names": ["Storage container"], "attrs": {"size": ["800ml"]}},
+                        {"names": ["Glass container"], "attrs": {"capacity": ["800ml"]}},
+                    ]
+                },
+                {"names": ["Cutlery"]},
+            ],
+        }
+    )
+    container = {**item("A"), "name": "Glass container", "attributes": {"capacity": "800ml"}}
+    cutlery = {**item("B"), "name": "Cutlery"}
+    plan = {
+        "lines": [["A", 1, 10000], ["B", 1, 10000]],
+        "missing": [],
+        "total": 20000,
+        "within": True,
+        "item_facts": [container, cutlery],
+    }
+    assert grade(case, evidence(case, {"bundles": [plan]}))["status"] == "passed"
+    plan["lines"] = [["A", 2, 10000]]
+    assert "1:wrong_bundle_items" in grade(case, evidence(case, {"bundles": [plan]}))["failures"]
 
 
 def test_unchanged_state_does_not_permit_cart_disappearance() -> None:

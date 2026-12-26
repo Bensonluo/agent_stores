@@ -52,6 +52,7 @@ _ACTIONS = {
 }
 _CHECKS = {
     "products": "有候选",
+    "conditional_products": "有匹配时展示，无匹配时明确说明",
     "no_products": "不出商品",
     "no_trade": "不推进交易",
     "citations": "附引用",
@@ -79,6 +80,7 @@ _FLAGS = {
     "unexpected_trade": "出现预期外的交易状态或购物车变化",
     "state_changed": "状态与上一步不同",
     "missing_candidates": "未找到可选商品",
+    "missing_empty_explanation": "缺少明确的无匹配说明",
     "unrequested_candidates": "意外返回商品或方案",
     "missing_options": "可比较商品不足",
     "wrong_comparison": "比较对象或顺序不符",
@@ -399,7 +401,8 @@ def html_report(report: Row) -> str:
     priority = ["failed", "error", "review", "passed"]
     cases = sorted(report["results"], key=lambda row: priority.index(row["status"]))
     content = "".join(
-        _case(r, report.get("followup", {}).get(r["id"]), report.get("run")) for r in cases
+        _case(r, report.get("followup", {}).get(r["id"]), r.get("source_run") or report.get("run"))
+        for r in cases
     )
     return f"""<!doctype html>
 <html lang="zh-CN">

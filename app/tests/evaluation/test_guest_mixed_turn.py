@@ -67,11 +67,15 @@ def test_shopping_only_message_removes_only_an_exact_separate_policy_clause(
 
 @pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.parametrize("available", [False, True])
+@pytest.mark.parametrize(
+    "router_question", ["拆封试听可以退货吗？", "Can I return them after opening and testing?"]
+)
 async def test_mixed_policy_clause_is_not_sent_to_shopping_planner(
     shop: ShopHttp,
     monkeypatch: pytest.MonkeyPatch,
     stream: bool,
     available: bool,
+    router_question: str,
 ) -> None:
     client = shop.browsers.first
     browser = await _boot(client)
@@ -81,11 +85,14 @@ async def test_mixed_policy_clause_is_not_sent_to_shopping_planner(
 
     async def route(*args: Any, **kwargs: Any) -> LLMResponse:
         return LLMResponse(
-            content=json.dumps({"route": "mixed", "confidence": 0.99, "policy_question": question}),
+            content=json.dumps(
+                {"route": "mixed", "confidence": 0.99, "policy_question": router_question}
+            ),
             model="test",
         )
 
     async def policy(*args: Any, **kwargs: Any) -> tuple[str, list[dict[str, Any]]]:
+        assert question in (*args, *kwargs.values())
         if not available:
             raise RuntimeError("source unavailable")
         return "退货须保持商品完好。", [

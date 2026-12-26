@@ -96,12 +96,12 @@ STANDARD_RETURNS = (
 # The routing prompt and the parser share one vocabulary. Serving an answer
 # still requires an enabled entry and the corresponding localized revision.
 GUEST_POLICY_TOPICS = {
-    "returns_policy": "eligibility, how/where to request a return or refund, full vs partial refunds",
+    "returns_policy": "eligibility, how/where to request a return or refund, full vs partial refunds, whether goods must physically be sent back",
     "shipping_insurance": "who pays return postage or insurance coverage",
     "refund_timeline": "arrival of funds after a refund",
     "delivery_scope": "outbound shipping cost and delivery availability; excludes physical store pickup and opening hours",
     "track_shipping": "shipment tracking or actual dispatch; excludes store pickup and in-person visits",
-    "modify_address": "delivery address changes",
+    "modify_address": "delivery address changes or whether the demo collects real shipping or return addresses",
     "invoice": "invoicing",
     "coupon_rules": "coupon redemption",
     "account_password": "guest access, registration, login or password requirements",

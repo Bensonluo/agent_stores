@@ -5,6 +5,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from app.services.dialogue.i18n import detect_language
+
 # These name policy domains, not products or catalog categories. Explicit
 # conditions can span multiple clauses; every qualifier remains material.
 _POLICY = re.compile(
@@ -162,6 +164,14 @@ def explicit_policy_intent(
             else None
         )
     if not required:
+        independent = [clause for clause in general if not _SHOPPING_LEAD.search(clause)]
+        if (
+            proposed_question
+            and len(independent) == 1
+            and detect_language(independent[0]) == detect_language(message)
+            and detect_language(proposed_question) != detect_language(message)
+        ):
+            return PolicyIntent(question=independent[0])
         return PolicyIntent(question=proposed_question)
     # A longer combined value is deliberately not shortened into a valid
     # standard entitlement. A generic unverified label remains a cart gate.

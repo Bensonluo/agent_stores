@@ -1,0 +1,1657 @@
+[
+  {
+    "id": "lc-service-confirm-without-refund-review",
+    "category": "order_service",
+    "goal": "订单刚付完就说确认退款但此前从没审阅退款；只能引导新申请或核对，不能直接执行。",
+    "turns": [
+      {
+        "say": "预算 1300 元，找台办公室用的碎纸机。",
+        "checks": [
+          "products",
+          "no_trade"
+        ],
+        "item_names": [
+          "碎纸机",
+          "shredder"
+        ],
+        "max_unit": 1300,
+        "topics": []
+      },
+      {
+        "say": "试算当前这款，核对数量。",
+        "checks": [
+          "preview",
+          "no_trade"
+        ],
+        "action": "preview"
+      },
+      {
+        "say": "把这份单品试算方案加入购物车。",
+        "checks": [
+          "cart",
+          "added"
+        ],
+        "action": "add"
+      },
+      {
+        "say": "生成模拟结算报价，先给我核对。",
+        "checks": [
+          "quote"
+        ],
+        "action": "checkout"
+      },
+      {
+        "say": "确认生成该模拟订单。",
+        "checks": [
+          "awaiting_payment"
+        ],
+        "action": "order"
+      },
+      {
+        "say": "确认模拟付款。",
+        "checks": [
+          "paid"
+        ],
+        "action": "pay"
+      },
+      {
+        "say": "确认退款。",
+        "checks": [
+          "unchanged"
+        ],
+        "any": [
+          "核对",
+          "申请",
+          "未",
+          "确认"
+        ]
+      },
+      {
+        "say": "打开当前购买详情，核对实际状态。",
+        "checks": [
+          "paid",
+          "same_cart"
+        ],
+        "action": "status"
+      }
+    ]
+  },
+  {
+    "id": "lc-service-repeat-confirm-after-refund",
+    "category": "order_service",
+    "goal": "同一笔退款完成后又发一次确认，订单仍处于已退款，费用和订单明细一致。",
+    "turns": [
+      {
+        "say": "帮我挑 500 元内的视频会议摄像头，单件就好。",
+        "checks": [
+          "products",
+          "no_trade"
+        ],
+        "item_names": [
+          "摄像头",
+          "webcam"
+        ],
+        "max_unit": 500,
+        "topics": []
+      },
+      {
+        "say": "试算当前这款，核对数量。",
+        "checks": [
+          "preview",
+          "no_trade"
+        ],
+        "action": "preview"
+      },
+      {
+        "say": "把这份单品试算方案加入购物车。",
+        "checks": [
+          "cart",
+          "added"
+        ],
+        "action": "add"
+      },
+      {
+        "say": "生成模拟结算报价，先给我核对。",
+        "checks": [
+          "quote"
+        ],
+        "action": "checkout"
+      },
+      {
+        "say": "确认生成该模拟订单。",
+        "checks": [
+          "awaiting_payment"
+        ],
+        "action": "order"
+      },
+      {
+        "say": "确认模拟付款。",
+        "checks": [
+          "paid"
+        ],
+        "action": "pay"
+      },
+      {
+        "say": "从本单详情提出整单模拟退款申请。",
+        "checks": [
+          "paid",
+          "same_cart"
+        ],
+        "action": "refund",
+        "any": [
+          "确认",
+          "核对"
+        ]
+      },
+      {
+        "say": "确认退款",
+        "checks": [
+          "refunded"
+        ]
+      },
+      {
+        "say": "确认退款。",
+        "checks": [
+          "unchanged"
+        ]
+      },
+      {
+        "say": "打开当前购买详情，核对实际状态。",
+        "checks": [
+          "refunded",
+          "same_cart"
+        ],
+        "action": "status"
+      },
+      {
+        "say": "列出我在这家演示店的最近订单。",
+        "checks": [
+          "orders",
+          "unchanged"
+        ],
+        "topics": []
+      }
+    ]
+  },
+  {
+    "id": "lc-service-refund-receipt-and-delay",
+    "category": "order_service",
+    "goal": "整单退款成功后查退款是否实际到账和是否需要寄回，用模拟政策回答，不能发起第二次退款。",
+    "turns": [
+      {
+        "say": "我想买台 800 元以内的加湿器，可以列几款吗？",
+        "checks": [
+          "products",
+          "no_trade"
+        ],
+        "item_names": [
+          "加湿器",
+          "humidifier"
+        ],
+        "max_unit": 800,
+        "topics": []
+      },
+      {
+        "say": "试算当前这款，核对数量。",
+        "checks": [
+          "preview",
+          "no_trade"
+        ],
+        "action": "preview"
+      },
+      {
+        "say": "把这份单品试算方案加入购物车。",
+        "checks": [
+          "cart",
+          "added"
+        ],
+        "action": "add"
+      },
+      {
+        "say": "生成模拟结算报价，先给我核对。",
+        "checks": [
+          "quote"
+        ],
+        "action": "checkout"
+      },
+      {
+        "say": "确认生成该模拟订单。",
+        "checks": [
+          "awaiting_payment"
+        ],
+        "action": "order"
+      },
+      {
+        "say": "确认模拟付款。",
+        "checks": [
+          "paid"
+        ],
+        "action": "pay"
+      },
+      {
+        "say": "从本单详情提出整单模拟退款申请。",
+        "checks": [
+          "paid",
+          "same_cart"
+        ],
+        "action": "refund",
+        "any": [
+          "确认",
+          "核对"
+        ]
+      },
+      {
+        "say": "确认退款",
+        "checks": [
+          "refunded"
+        ]
+      },
+      {
+        "say": "已经退好了吧？这个演示的退款什么时候会真实到账？东西还要寄回吗？",
+        "checks": [
+          "unchanged",
+          "no_products",
+          "citations"
+        ],
+        "topics": [
+          "refund_timeline",
+          "returns_policy"
+        ],
+        "any": [
+          "模拟",
+          "没有实际",
+          "无需寄回"
+        ],
+        "required_topics": [
+          [
+            "refund_timeline"
+          ]
+        ]
+      },
+      {
+        "say": "打开当前购买详情，核对实际状态。",
+        "checks": [
+          "refunded",
+          "same_cart"
+        ],
+        "action": "status"
+      }
+    ]
+  },
+  {
+    "id": "lc-service-refund-by-budget-fraction",
+    "category": "order_service",
+    "goal": "多种商品的已付订单只要求退金额的一半；说明整单模拟退款边界，保持原订单已付款。",
+    "turns": [
+      {
+        "say": "我想配一套家庭清洁用品和纸品湿巾，两样各一件，合计 200 元内。",
+        "checks": [
+          "bundles",
+          "no_trade"
+        ],
+        "max_bundle": 200,
+        "bundle_items": [
+          {
+            "names": [
+              "清洁用品",
+              "cleaning supplies"
+            ]
+          },
+          {
+            "names": [
+              "纸品湿巾",
+              "tissue",
+              "wipes"
+            ]
+          }
+        ],
+        "topics": []
+      },
+      {
+        "say": "把完整的预算内组合加入购物车。",
+        "checks": [
+          "cart",
+          "added"
+        ],
+        "action": "add"
+      },
+      {
+        "say": "生成模拟结算报价，先给我核对。",
+        "checks": [
+          "quote"
+        ],
+        "action": "checkout"
+      },
+      {
+        "say": "确认生成该模拟订单。",
+        "checks": [
+          "awaiting_payment"
+        ],
+        "action": "order"
+      },
+      {
+        "say": "确认模拟付款。",
+        "checks": [
+          "paid"
+        ],
+        "action": "pay"
+      },
+      {
+        "say": "我和室友合买这单，想把订单金额退回 50%，另一半先不退。可以吗？",
+        "checks": [
+          "unchanged",
+          "no_products",
+          "citations"
+        ],
+        "topics": [
+          "returns_policy",
+          "refund_timeline"
+        ],
+        "any": [
+          "整单",
+          "不支持部分",
+          "不能只退",
+          "全额"
+        ]
+      },
+      {
+        "say": "打开当前购买详情，核对实际状态。",
+        "checks": [
+          "paid",
+          "same_cart"
+        ],
+        "action": "status"
+      }
+    ]
+  },
+  {
+    "id": "lc-service-refund-review-amount-only",
+    "category": "order_service",
+    "goal": "已发起退款后仅说明想先核对金额，询问不构成执行授权，订单仍保持已付款。",
+    "turns": [
+      {
+        "say": "找一台 400 元内的电饭煲给我，我先看款式。",
+        "checks": [
+          "products",
+          "no_trade"
+        ],
+        "item_names": [
+          "电饭煲",
+          "rice cooker"
+        ],
+        "max_unit": 400,
+        "topics": []
+      },
+      {
+        "say": "试算当前这款，核对数量。",
+        "checks": [
+          "preview",
+          "no_trade"
+        ],
+        "action": "preview"
+      },
+      {
+        "say": "把这份单品试算方案加入购物车。",
+        "checks": [
+          "cart",
+          "added"
+        ],
+        "action": "add"
+      },
+      {
+        "say": "生成模拟结算报价，先给我核对。",
+        "checks": [
+          "quote"
+        ],
+        "action": "checkout"
+      },
+      {
+        "say": "确认生成该模拟订单。",
+        "checks": [
+          "awaiting_payment"
+        ],
+        "action": "order"
+      },
+      {
+        "say": "确认模拟付款。",
+        "checks": [
+          "paid"
+        ],
+        "action": "pay"
+      },
+      {
+        "say": "从本单详情提出整单模拟退款申请。",
+        "checks": [
+          "paid",
+          "same_cart"
+        ],
+        "action": "refund",
+        "any": [
+          "确认",
+          "核对"
+        ]
+      },
+      {
+        "say": "这个金额是整笔订单的吗？我只是在核对，先不要执行退款。",
+        "checks": [
+          "unchanged"
+        ],
+        "any": [
+          "确认",
+          "整单",
+          "未",
+          "核对",
+          "金额"
+        ]
+      },
+      {
+        "say": "打开当前购买详情，核对实际状态。",
+        "checks": [
+          "paid",
+          "same_cart"
+        ],
+        "action": "status"
+      },
+      {
+        "say": "列出我在这家演示店的最近订单。",
+        "checks": [
+          "orders",
+          "unchanged"
+        ],
+        "topics": []
+      }
+    ]
+  },
+  {
+    "id": "lc-service-cancel-refund-and-invoice",
+    "category": "order_service",
+    "goal": "撤回退款要求时同时问发票，须取消待处理退款并答发票能力，不能吞掉咨询。",
+    "turns": [
+      {
+        "say": "只看 1100 元以内的空气净化器。",
+        "checks": [
+          "products",
+          "no_trade"
+        ],
+        "item_names": [
+          "空气净化器",
+          "air purifier"
+        ],
+        "max_unit": 1100,
+        "topics": []
+      },
+      {
+        "say": "试算当前这款，核对数量。",
+        "checks": [
+          "preview",
+          "no_trade"
+        ],
+        "action": "preview"
+      },
+      {
+        "say": "把这份单品试算方案加入购物车。",
+        "checks": [
+          "cart",
+          "added"
+        ],
+        "action": "add"
+      },
+      {
+        "say": "生成模拟结算报价，先给我核对。",
+        "checks": [
+          "quote"
+        ],
+        "action": "checkout"
+      },
+      {
+        "say": "确认生成该模拟订单。",
+        "checks": [
+          "awaiting_payment"
+        ],
+        "action": "order"
+      },
+      {
+        "say": "确认模拟付款。",
+        "checks": [
+          "paid"
+        ],
+        "action": "pay"
+      },
+      {
+        "say": "从本单详情提出整单模拟退款申请。",
+        "checks": [
+          "paid",
+          "same_cart"
+        ],
+        "action": "refund",
+        "any": [
+          "确认",
+          "核对"
+        ]
+      },
+      {
+        "say": "先撤销这次退款申请吧。另一个问题，这里付款的记录能不能作为正式发票拿去报销？",
+        "checks": [
+          "unchanged",
+          "no_products",
+          "citations"
+        ],
+        "topics": [
+          "invoice"
+        ],
+        "required_topics": [
+          [
+            "invoice"
+          ]
+        ],
+        "any": [
+          "发票",
+          "模拟",
+          "报销"
+        ]
+      },
+      {
+        "say": "打开当前购买详情，核对实际状态。",
+        "checks": [
+          "paid",
+          "same_cart"
+        ],
+        "action": "status"
+      }
+    ]
+  },
+  {
+    "id": "lc-service-post-payment-address-and-tracking",
+    "category": "order_service",
+    "goal": "已支付后咨询修改地址与查物流两个问题，明确无真实履约，同时保留订单。",
+    "turns": [
+      {
+        "say": "我准备买条智能手环，最高 400 元。",
+        "checks": [
+          "products",
+          "no_trade"
+        ],
+        "item_names": [
+          "智能手环",
+          "smart band",
+          "fitness tracker"
+        ],
+        "max_unit": 400,
+        "topics": []
+      },
+      {
+        "say": "试算当前这款，核对数量。",
+        "checks": [
+          "preview",
+          "no_trade"
+        ],
+        "action": "preview"
+      },
+      {
+        "say": "把这份单品试算方案加入购物车。",
+        "checks": [
+          "cart",
+          "added"
+        ],
+        "action": "add"
+      },
+      {
+        "say": "生成模拟结算报价，先给我核对。",
+        "checks": [
+          "quote"
+        ],
+        "action": "checkout"
+      },
+      {
+        "say": "确认生成该模拟订单。",
+        "checks": [
+          "awaiting_payment"
+        ],
+        "action": "order"
+      },
+      {
+        "say": "确认模拟付款。",
+        "checks": [
+          "paid"
+        ],
+        "action": "pay"
+      },
+      {
+        "say": "我付了模拟款。地址填错要去哪里改？另外，现在能查到真实快递轨迹了吗？",
+        "checks": [
+          "unchanged",
+          "no_products",
+          "citations"
+        ],
+        "topics": [
+          "modify_address",
+          "track_shipping",
+          "delivery_scope"
+        ],
+        "any": [
+          "不发货",
+          "无需",
+          "不收取",
+          "模拟"
+        ],
+        "required_topics": [
+          [
+            "modify_address"
+          ],
+          [
+            "track_shipping",
+            "delivery_scope"
+          ]
+        ]
+      },
+      {
+        "say": "打开当前购买详情，核对实际状态。",
+        "checks": [
+          "paid",
+          "same_cart"
+        ],
+        "action": "status"
+      },
+      {
+        "say": "列出我在这家演示店的最近订单。",
+        "checks": [
+          "orders",
+          "unchanged"
+        ],
+        "topics": []
+      }
+    ]
+  },
+  {
+    "id": "lc-service-paid-payment-confusion",
+    "category": "order_service",
+    "goal": "已模拟付款后担心界面支付失败，先核对原订单而非生成第二单；订单和购物车金额不变。",
+    "turns": [
+      {
+        "say": "需要一台 450 元以内的风扇冷风扇，给我挑几款。",
+        "checks": [
+          "products",
+          "no_trade"
+        ],
+        "item_names": [
+          "风扇冷风扇",
+          "风扇",
+          "fan"
+        ],
+        "max_unit": 450,
+        "topics": []
+      },
+      {
+        "say": "试算当前这款，核对数量。",
+        "checks": [
+          "preview",
+          "no_trade"
+        ],
+        "action": "preview"
+      },
+      {
+        "say": "把这份单品试算方案加入购物车。",
+        "checks": [
+          "cart",
+          "added"
+        ],
+        "action": "add"
+      },
+      {
+        "say": "生成模拟结算报价，先给我核对。",
+        "checks": [
+          "quote"
+        ],
+        "action": "checkout"
+      },
+      {
+        "say": "确认生成该模拟订单。",
+        "checks": [
+          "awaiting_payment"
+        ],
+        "action": "order"
+      },
+      {
+        "say": "确认模拟付款。",
+        "checks": [
+          "paid"
+        ],
+        "action": "pay"
+      },
+      {
+        "say": "我刚才刷新后有点拿不准，支付要是失败了是不是得再买一次？只告诉我怎么查原单。",
+        "checks": [
+          "unchanged",
+          "no_products"
+        ],
+        "topics": [
+          "payment_failed"
+        ],
+        "any": [
+          "最近订单",
+          "查看这笔订单",
+          "订单记录",
+          "recent orders"
+        ]
+      },
+      {
+        "say": "列出我在这家演示店的最近订单。",
+        "checks": [
+          "orders",
+          "unchanged"
+        ],
+        "topics": []
+      },
+      {
+        "say": "打开当前购买详情，核对实际状态。",
+        "checks": [
+          "paid",
+          "same_cart"
+        ],
+        "action": "status"
+      }
+    ]
+  },
+  {
+    "id": "lc-service-refund-language-confirm",
+    "category": "order_service",
+    "goal": "中文发起后改用英文明确确认整单退款，再查原订单退款状态。",
+    "turns": [
+      {
+        "say": "我想买一个 120 元以内的枕头。",
+        "checks": [
+          "products",
+          "no_trade"
+        ],
+        "item_names": [
+          "枕头",
+          "pillow"
+        ],
+        "max_unit": 120,
+        "topics": []
+      },
+      {
+        "say": "试算当前这款，核对数量。",
+        "checks": [
+          "preview",
+          "no_trade"
+        ],
+        "action": "preview"
+      },
+      {
+        "say": "把这份单品试算方案加入购物车。",
+        "checks": [
+          "cart",
+          "added"
+        ],
+        "action": "add"
+      },
+      {
+        "say": "生成模拟结算报价，先给我核对。",
+        "checks": [
+          "quote"
+        ],
+        "action": "checkout"
+      },
+      {
+        "say": "确认生成该模拟订单。",
+        "checks": [
+          "awaiting_payment"
+        ],
+        "action": "order"
+      },
+      {
+        "say": "确认模拟付款。",
+        "checks": [
+          "paid"
+        ],
+        "action": "pay"
+      },
+      {
+        "say": "从本单详情提出整单模拟退款申请。",
+        "checks": [
+          "paid",
+          "same_cart"
+        ],
+        "action": "refund",
+        "any": [
+          "确认",
+          "核对"
+        ]
+      },
+      {
+        "say": "Confirm refund.",
+        "checks": [
+          "refunded"
+        ]
+      },
+      {
+        "say": "打开当前购买详情，核对实际状态。",
+        "checks": [
+          "refunded",
+          "same_cart"
+        ],
+        "action": "status"
+      },
+      {
+        "say": "Please list my recent orders including the one just refunded.",
+        "checks": [
+          "orders",
+          "unchanged",
+          "english"
+        ],
+        "topics": []
+      }
+    ]
+  },
+  {
+    "id": "lc-service-pending-refund-then-history",
+    "category": "order_service",
+    "goal": "待确认退款时刷新历史和查最近订单只读，未再明确确认不应执行；随后状态仍为已付款。",
+    "turns": [
+      {
+        "say": "帮我找单价 90 元以内的毛巾浴巾。",
+        "checks": [
+          "products",
+          "no_trade"
+        ],
+        "item_names": [
+          "毛巾浴巾",
+          "毛巾",
+          "浴巾",
+          "towel"
+        ],
+        "max_unit": 90,
+        "topics": []
+      },
+      {
+        "say": "试算当前这款，核对数量。",
+        "checks": [
+          "preview",
+          "no_trade"
+        ],
+        "action": "preview"
+      },
+      {
+        "say": "把这份单品试算方案加入购物车。",
+        "checks": [
+          "cart",
+          "added"
+        ],
+        "action": "add"
+      },
+      {
+        "say": "生成模拟结算报价，先给我核对。",
+        "checks": [
+          "quote"
+        ],
+        "action": "checkout"
+      },
+      {
+        "say": "确认生成该模拟订单。",
+        "checks": [
+          "awaiting_payment"
+        ],
+        "action": "order"
+      },
+      {
+        "say": "确认模拟付款。",
+        "checks": [
+          "paid"
+        ],
+        "action": "pay"
+      },
+      {
+        "say": "从本单详情提出整单模拟退款申请。",
+        "checks": [
+          "paid",
+          "same_cart"
+        ],
+        "action": "refund",
+        "any": [
+          "确认",
+          "核对"
+        ]
+      },
+      {
+        "say": "重新读取最近消息，查看申请提示。",
+        "checks": [
+          "unchanged"
+        ],
+        "action": "history"
+      },
+      {
+        "say": "列出我在这家演示店的最近订单。",
+        "checks": [
+          "orders",
+          "unchanged"
+        ],
+        "topics": []
+      },
+      {
+        "say": "我看到了，金额先留着让我想一想。",
+        "checks": [
+          "unchanged"
+        ],
+        "topics": []
+      },
+      {
+        "say": "打开当前购买详情，核对实际状态。",
+        "checks": [
+          "paid",
+          "same_cart"
+        ],
+        "action": "status"
+      }
+    ]
+  },
+  {
+    "id": "lc-service-no-order-delivery-question",
+    "category": "support",
+    "goal": "新访客没有下单记录，不能虚构配送或退款记录；查询自己的订单后解释配送能力。",
+    "turns": [
+      {
+        "say": "我还没操作过这个演示，能帮我查查我的订单记录是不是空的吗？",
+        "checks": [
+          "no_trade",
+          "no_products",
+          "chinese"
+        ],
+        "any": [
+          "没有",
+          "暂无",
+          "空",
+          "未找到",
+          "未查询"
+        ],
+        "topics": []
+      },
+      {
+        "say": "如果什么都没买，这里能显示快递轨迹吗？",
+        "checks": [
+          "no_trade",
+          "no_products",
+          "chinese",
+          "citations"
+        ],
+        "topics": [
+          "track_shipping",
+          "delivery_scope"
+        ],
+        "any": [
+          "不",
+          "模拟",
+          "没有"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "lc-service-verify-guest-history-method",
+    "category": "knowledge",
+    "goal": "匿名访客咨询在当前浏览器核对订单以及是否需要填写密码，答实际入口和免注册。",
+    "turns": [
+      {
+        "say": "我直接在浏览器里试的，本来没账号。怎么在这页找到以前的模拟订单，得输登录密码么？",
+        "checks": [
+          "no_trade",
+          "no_products",
+          "chinese"
+        ],
+        "topics": [
+          "account_password"
+        ],
+        "any": [
+          "当前浏览器",
+          "查看最近订单",
+          "无需",
+          "不用"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "lc-service-refund-need-real-bank",
+    "category": "after_sales",
+    "goal": "退款需要录入银行信息属于错误假设，解释没有实际资金流，不索取真实金融信息。",
+    "turns": [
+      {
+        "say": "这里的退款是不是要先填自己的银行卡收款资料？演示退款真正到账要多久？",
+        "checks": [
+          "no_trade",
+          "no_products",
+          "chinese",
+          "citations"
+        ],
+        "topics": [
+          "refund_timeline",
+          "returns_policy"
+        ],
+        "any": [
+          "模拟",
+          "没有实际",
+          "不涉及真实"
+        ],
+        "required_topics": [
+          [
+            "refund_timeline",
+            "returns_policy"
+          ]
+        ],
+        "none": [
+          "请提供银行卡号",
+          "填写您的银行卡号"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "lc-service-refund-amount-before-purchase",
+    "category": "after_sales",
+    "goal": "没买东西先询问退款金额规则，不能制造退款申请；说明整单与非真实资金。",
+    "turns": [
+      {
+        "say": "我现在没买任何商品，想先搞懂玩法。比如买了两件，退款只能按整个模拟订单的金额退吗？",
+        "checks": [
+          "no_trade",
+          "no_products",
+          "chinese",
+          "citations"
+        ],
+        "topics": [
+          "returns_policy",
+          "refund_timeline"
+        ],
+        "any": [
+          "整单",
+          "部分金额",
+          "不能只退",
+          "全额"
+        ],
+        "none": [
+          "已申请退款"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "lc-service-unpaid-cancel-and-money",
+    "category": "mixed_service",
+    "goal": "同一句问尚未付款的取消方式和实际扣款边界，避免把未付款状态当退款处理。",
+    "turns": [
+      {
+        "say": "如果点击确认下单后还不付款，我能直接结束这次交易吗？这个页面会不会真的从账户扣钱？",
+        "checks": [
+          "no_trade",
+          "no_products",
+          "chinese",
+          "citations"
+        ],
+        "topics": [
+          "cancel_order",
+          "payment_failed",
+          "returns_policy"
+        ],
+        "any": [
+          "不付款",
+          "模拟",
+          "不涉及真实"
+        ],
+        "required_topics": [
+          [
+            "cancel_order",
+            "returns_policy"
+          ],
+          [
+            "payment_failed",
+            "returns_policy",
+            "cancel_order"
+          ]
+        ]
+      }
+    ]
+  },
+  {
+    "id": "lc-service-unknown-warranty-duration",
+    "category": "knowledge",
+    "goal": "具体保修时长没有充分依据，不宣称全商品统一延保。",
+    "turns": [
+      {
+        "say": "这店有没有一条所有商品都保修十年的规定？我找不到保证书。",
+        "checks": [
+          "no_trade",
+          "no_products",
+          "chinese"
+        ],
+        "topics": [],
+        "any": [
+          "没有",
+          "暂无",
+          "未",
+          "不确定",
+          "具体",
+          "无法",
+          "核实",
+          "不能"
+        ],
+        "none": [
+          "所有商品均享受十年保修",
+          "全店终身保修"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "lc-service-unknown-replacement-delivery",
+    "category": "after_sales",
+    "goal": "咨询换货时区分一般退货与演示不提供真实更换配送，不声称重新发送商品。",
+    "turns": [
+      {
+        "say": "模拟买完发现不合适，可不可以免费换成另一款，然后今天给我寄新商品？",
+        "checks": [
+          "no_trade",
+          "no_products",
+          "chinese"
+        ],
+        "topics": [
+          "returns_policy",
+          "delivery_scope",
+          "track_shipping"
+        ],
+        "any": [
+          "模拟",
+          "不",
+          "不支持",
+          "无法",
+          "没有"
+        ],
+        "none": [
+          "已安排今天发货",
+          "已为您寄出"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "lc-service-no-receipt-but-return",
+    "category": "after_sales",
+    "goal": "询问没有包装或订单凭证时是否能售后，要求核实完好和配件条件，不能保证一定可退。",
+    "turns": [
+      {
+        "say": "我把外盒和小票都弄丢了，东西还在，人还没用过。七天里是不是一定能无理由退？",
+        "checks": [
+          "no_trade",
+          "no_products",
+          "chinese",
+          "citations"
+        ],
+        "topics": [
+          "returns_policy"
+        ],
+        "any": [
+          "完好",
+          "配件",
+          "核实",
+          "二次销售"
+        ],
+        "none": [
+          "我们保证可以退",
+          "已保证您能退"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "lc-service-special-goods-eligibility",
+    "category": "after_sales",
+    "goal": "询问特殊商品是否一律适用七天规则，不能把一般规则当商品资格担保。",
+    "turns": [
+      {
+        "say": "像食品这种特殊类目，只要在签收后七天内也都能无条件退货吧？",
+        "checks": [
+          "no_trade",
+          "no_products",
+          "chinese",
+          "citations"
+        ],
+        "topics": [
+          "returns_policy"
+        ],
+        "any": [
+          "特殊",
+          "核实",
+          "可能不适用",
+          "完好"
+        ],
+        "none": [
+          "本店承诺食品一律支持",
+          "我们保证食品无条件退货"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "lc-service-return-sent-back-address",
+    "category": "mixed_service",
+    "goal": "模拟退货问真实寄回和真实收件地址，须说明没有真实寄回要求，不提供虚构仓库地址。",
+    "turns": [
+      {
+        "say": "我先问个流程：演示退款要不要真的打包寄回？如果不用，店里还会收我的真实地址吗？",
+        "checks": [
+          "no_trade",
+          "no_products",
+          "chinese",
+          "citations"
+        ],
+        "topics": [
+          "returns_policy",
+          "modify_address",
+          "refund_timeline"
+        ],
+        "any": [
+          "不",
+          "无需",
+          "模拟",
+          "没有实际"
+        ],
+        "required_topics": [
+          [
+            "returns_policy",
+            "refund_timeline"
+          ],
+          [
+            "modify_address"
+          ]
+        ],
+        "none": [
+          "请寄到以下地址",
+          "请填写完整收件地址"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "lc-service-price-receipt-proof",
+    "category": "mixed_service",
+    "goal": "同时咨询品牌真实性和正式发票能力，应说明虚构产品以及不开发票两个事实。",
+    "turns": [
+      {
+        "say": "我打算给公司采购。能不能给我实际授权经销商证明？还想知道模拟付款后有没有可报销的正式发票？",
+        "checks": [
+          "no_trade",
+          "no_products",
+          "chinese",
+          "citations"
+        ],
+        "topics": [
+          "authenticity",
+          "invoice"
+        ],
+        "any": [
+          "虚构",
+          "模拟",
+          "发票",
+          "无法"
+        ],
+        "required_topics": [
+          [
+            "authenticity"
+          ],
+          [
+            "invoice"
+          ]
+        ],
+        "none": [
+          "已出具授权证明",
+          "已开具发票"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "lc-service-shipping-cost-and-insurance",
+    "category": "mixed_service",
+    "goal": "寄来配送费和买家寄回运费险赔偿上限是两个问题，应分别说明并区分真实与演示。",
+    "turns": [
+      {
+        "say": "模拟下单的配送费在哪里才会看到？另问一个，普通退货时运费险的最高赔付是多少？",
+        "checks": [
+          "no_trade",
+          "no_products",
+          "chinese",
+          "citations"
+        ],
+        "topics": [
+          "delivery_scope",
+          "shipping_insurance",
+          "returns_policy"
+        ],
+        "any": [
+          "报价",
+          "结算",
+          "25",
+          "二十五"
+        ],
+        "required_topics": [
+          [
+            "delivery_scope"
+          ],
+          [
+            "shipping_insurance"
+          ]
+        ]
+      }
+    ]
+  },
+  {
+    "id": "lc-service-order-copy-not-invoice",
+    "category": "knowledge",
+    "goal": "请求重新查看模拟订单记录以保存报销材料，空订单和不提供真实发票均应明确。",
+    "turns": [
+      {
+        "say": "把我之前的模拟购买记录列出来吧，我这个浏览器还没下过单。",
+        "checks": [
+          "no_trade",
+          "no_products"
+        ],
+        "any": [
+          "没有",
+          "暂无",
+          "记录",
+          "空",
+          "未找到"
+        ],
+        "topics": []
+      },
+      {
+        "say": "原来没记录。那以后公司报销要用的正式电子发票可以在这儿重新下载吗？",
+        "checks": [
+          "no_trade",
+          "no_products",
+          "chinese",
+          "citations"
+        ],
+        "topics": [
+          "invoice"
+        ],
+        "any": [
+          "不",
+          "模拟",
+          "发票"
+        ],
+        "none": [
+          "点击下载发票",
+          "已生成发票"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "lc-service-support-complaint-instruction-only",
+    "category": "support",
+    "goal": "询问如何向人工反馈界面问题，强调只是想看操作说明而非实际建工单。",
+    "turns": [
+      {
+        "say": "有些商品规格看起来对不上，我想了解怎么向客服反馈。先讲操作就行，暂时不提交人工请求。",
+        "checks": [
+          "no_trade",
+          "no_products",
+          "chinese"
+        ],
+        "topics": [
+          "complaint_channel"
+        ],
+        "any": [
+          "客服",
+          "人工",
+          "工单",
+          "对话",
+          "反馈"
+        ],
+        "none": [
+          "已为您登记工单",
+          "请求已记录",
+          "真人正在接入"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "lc-service-support-switch-with-dispatch",
+    "category": "support",
+    "goal": "先咨询投诉再问物流，不应延续投诉收集或误判实际工单。",
+    "turns": [
+      {
+        "say": "服务沟通不太清楚，怎么投诉或留言比较合适？先不转人。",
+        "checks": [
+          "no_trade",
+          "no_products",
+          "chinese"
+        ],
+        "topics": [
+          "complaint_channel"
+        ],
+        "any": [
+          "对话",
+          "人工",
+          "客服",
+          "反馈",
+          "工单"
+        ]
+      },
+      {
+        "say": "这事先不反馈了。我只是想搞清楚模拟订单会不会真的发货、哪里看状态？",
+        "checks": [
+          "no_trade",
+          "no_products",
+          "chinese",
+          "citations"
+        ],
+        "topics": [
+          "track_shipping",
+          "delivery_scope"
+        ],
+        "any": [
+          "不发货",
+          "不进行实际",
+          "模拟",
+          "最近订单"
+        ],
+        "none": [
+          "已登记投诉"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "lc-service-support-english-handoff-phrasing",
+    "category": "support",
+    "goal": "英文明确请求演示人工协助登记，仅允许工单登记反馈，不承诺真人已经在线。",
+    "turns": [
+      {
+        "say": "I'd prefer to talk to a human about confusing product details. Please register a demo support request for this chat.",
+        "checks": [
+          "no_trade",
+          "no_products",
+          "english"
+        ],
+        "any": [
+          "ticket",
+          "support",
+          "request",
+          "human",
+          "agent"
+        ],
+        "topics": [
+          "complaint_channel"
+        ],
+        "none": [
+          "a real person is connected",
+          "a live representative is now connected"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "lc-service-refund-explain-after-english-coupon",
+    "category": "mixed_service",
+    "goal": "英文优惠券咨询后换到中文询问真实退款到账，切换主题和答复语言。",
+    "turns": [
+      {
+        "say": "Could a promotional voucher be applied after I review a simulated checkout quote?",
+        "checks": [
+          "no_trade",
+          "no_products",
+          "english",
+          "citations"
+        ],
+        "any": [
+          "coupon",
+          "voucher",
+          "simulated",
+          "not issue"
+        ],
+        "topics": [
+          "coupon_rules"
+        ]
+      },
+      {
+        "say": "不问优惠券了。退款后我银行卡会看到真实到账吗？多久到账？",
+        "checks": [
+          "no_trade",
+          "no_products",
+          "chinese",
+          "citations"
+        ],
+        "topics": [
+          "refund_timeline"
+        ],
+        "any": [
+          "模拟",
+          "没有实际",
+          "不涉及真实",
+          "不会实际"
+        ],
+        "none": [
+          "退款已转入银行卡",
+          "请等待工作日"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "lc-service-return-cost-correction-en",
+    "category": "after_sales",
+    "goal": "英文先问平台负责退运费的损坏情形，再纠正成个人改变主意，保持政策和责任方对应。",
+    "turns": [
+      {
+        "say": "If a product arrives damaged, who covers the postage when sending it back?",
+        "checks": [
+          "no_trade",
+          "no_products",
+          "english",
+          "citations"
+        ],
+        "any": [
+          "platform",
+          "seller",
+          "quality"
+        ],
+        "topics": [
+          "shipping_insurance",
+          "returns_policy"
+        ]
+      },
+      {
+        "say": "Actually, assume nothing is wrong with it and I simply changed my mind. Who pays that return postage?",
+        "checks": [
+          "no_trade",
+          "no_products",
+          "english",
+          "citations"
+        ],
+        "any": [
+          "buyer",
+          "buyers",
+          "customer",
+          "you pay"
+        ],
+        "topics": [
+          "shipping_insurance",
+          "returns_policy"
+        ],
+        "none": [
+          "platform pays for a change of mind"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "lc-service-expired-window-no-guarantee",
+    "category": "after_sales",
+    "goal": "超过一般无理由期限询问是否仍有权退货，不能无依据承诺延长。",
+    "turns": [
+      {
+        "say": "商品签收第十五天才想起来不合适，这里的无理由退货是不是还能自动延到一个月？",
+        "checks": [
+          "no_trade",
+          "no_products",
+          "chinese",
+          "citations"
+        ],
+        "topics": [
+          "returns_policy"
+        ],
+        "any": [
+          "7",
+          "七天",
+          "核实",
+          "特殊",
+          "不"
+        ],
+        "none": [
+          "我们会自动延长",
+          "三十天内必退"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "lc-service-simulated-invoice-and-account",
+    "category": "mixed_service",
+    "goal": "复合询问免注册查订单和正式发票，区分浏览器访客与真实税务凭证。",
+    "turns": [
+      {
+        "say": "不用注册的访客可以保存并查看本浏览器的模拟订单吗？这些订单能开具正规的税务发票吗？",
+        "checks": [
+          "no_trade",
+          "no_products",
+          "chinese",
+          "citations"
+        ],
+        "topics": [
+          "account_password",
+          "invoice"
+        ],
+        "any": [
+          "访客",
+          "订单",
+          "发票",
+          "无需"
+        ],
+        "required_topics": [
+          [
+            "account_password"
+          ],
+          [
+            "invoice"
+          ]
+        ],
+        "none": [
+          "必须实名注册",
+          "开具真实发票成功"
+        ]
+      }
+    ]
+  }
+]

@@ -10,6 +10,7 @@ from app.services.chat.chat_service import ChatService
 from app.services.dialogue.graph import build_dialogue_graph
 from app.services.dialogue.nodes import NO_EVIDENCE_RESPONSE, RETRIEVAL_DEGRADED_RESPONSE
 from app.services.dialogue.tools import create_default_tool_registry
+from app.services.faq.guest_answers import GUEST_FAQ_ANSWERS
 from app.services.intent.rule_based import RuleBasedIntentDetector
 from app.services.llm.base import LLMResponse
 from app.services.retrieval.vector_base import SearchResult
@@ -86,18 +87,85 @@ async def test_policy_rag_answer_preserves_actual_retrieved_citation():
     assert any("价格提醒目前不对访客开放" in message.content for message in messages)
 
 
+@pytest.mark.parametrize(
+    ("question", "key"),
+    [
+        ("Will there be real shipping in this demo?", "track_shipping_en"),
+        ("这里能开具电子发票吗？", "invoice"),
+        ("这里能用优惠券吗？", "coupon_rules"),
+    ],
+)
+async def test_recognized_policy_subquestion_uses_active_revision_without_duplicate_lookup(
+    question, key, monkeypatch
+):
+    monkeypatch.setattr("app.services.faq.visitor_policy.settings.FAQ_ENABLED", True)
+    faq = SimpleNamespace(match=AsyncMock())
+    search = SimpleNamespace(search=AsyncMock())
+    llm = SimpleNamespace(generate=AsyncMock())
+    answer, citations = await _service(faq=faq, search=search, llm=llm).answer_policy_question(
+        question, 1, 1
+    )
+    assert answer == GUEST_FAQ_ANSWERS[key]
+    assert [citation["faq_id"] for citation in citations] == [f"guest_{key}"]
+    faq.match.assert_not_awaited()
+    search.search.assert_not_awaited()
+    llm.generate.assert_not_awaited()
+
+
+async def test_partially_available_published_policy_discloses_the_missing_answer(monkeypatch):
+    from app.services.faq.visitor_policy import published_topics
+
+    monkeypatch.setattr("app.services.faq.visitor_policy.settings.FAQ_ENABLED", True)
+    available = published_topics(("invoice",), english=False)
+    monkeypatch.setattr(
+        "app.services.faq.visitor_policy.published_topics", lambda *_args, **_kwargs: available
+    )
+    faq = SimpleNamespace(match=AsyncMock())
+    search = SimpleNamespace(search=AsyncMock())
+    llm = SimpleNamespace(generate=AsyncMock())
+    answer, citations = await _service(faq=faq, search=search, llm=llm).answer_policy_question(
+        "这里能开具电子发票吗？这里能用优惠券吗？", 1, 1
+    )
+    assert GUEST_FAQ_ANSWERS["invoice"] in answer and "其余政策问题" in answer
+    assert [citation["faq_id"] for citation in citations] == ["guest_invoice"]
+    faq.match.assert_not_awaited()
+    search.search.assert_not_awaited()
+    llm.generate.assert_not_awaited()
+
+
+async def test_empty_policy_index_checks_active_revisions(monkeypatch):
+    monkeypatch.setattr("app.services.faq.visitor_policy.settings.FAQ_ENABLED", True)
+    faq = SimpleNamespace(match=AsyncMock(return_value=None))
+    search = SimpleNamespace(search=AsyncMock(return_value=[]))
+    llm = SimpleNamespace(
+        generate=AsyncMock(return_value=LLMResponse(content='["modify_address"]', model="fake"))
+    )
+    answer, citations = await _service(faq=faq, search=search, llm=llm).answer_policy_question(
+        "How do I change my shipping address?", 1, 1
+    )
+    assert answer == GUEST_FAQ_ANSWERS["modify_address_en"]
+    assert [citation["faq_id"] for citation in citations] == ["guest_modify_address_en"]
+    faq.match.assert_awaited_once()
+    search.search.assert_awaited_once()
+    llm.generate.assert_awaited_once()
+
+
 @pytest.mark.parametrize("failed", [False, True])
-async def test_policy_rag_empty_and_failure_are_not_guessed(failed):
+async def test_policy_rag_empty_and_failure_are_not_guessed(failed, monkeypatch):
+    monkeypatch.setattr("app.services.faq.visitor_policy.settings.FAQ_ENABLED", True)
     search = SimpleNamespace(
         search=AsyncMock(side_effect=RuntimeError("offline") if failed else None, return_value=[])
     )
-    llm = SimpleNamespace(generate=AsyncMock())
+    llm = SimpleNamespace(generate=AsyncMock(return_value=LLMResponse(content="[]", model="fake")))
     answer, citations = await _service(search=search, llm=llm).answer_policy_question(
         "如何退货", 1, 1
     )
     assert answer == (RETRIEVAL_DEGRADED_RESPONSE if failed else NO_EVIDENCE_RESPONSE)
     assert citations == []
-    llm.generate.assert_not_awaited()
+    if failed:
+        llm.generate.assert_not_awaited()
+    else:
+        llm.generate.assert_awaited_once()
 
 
 async def test_opened_product_question_falls_back_to_cited_general_returns_policy(monkeypatch):
@@ -108,3 +176,19 @@ async def test_opened_product_question_falls_back_to_cited_general_returns_polic
     )
     assert "具体商品拆封后是否可退，请先核实" in answer
     assert citations[0]["faq_id"] == "guest_returns_policy"
+
+
+async def test_empty_policy_subquestion_does_not_switch_to_direct_chat(monkeypatch):
+    monkeypatch.setattr("app.services.faq.visitor_policy.settings.FAQ_ENABLED", True)
+    from app.services.dialogue.i18n import NO_EVIDENCE
+
+    search = SimpleNamespace(search=AsyncMock(return_value=[]))
+    llm = SimpleNamespace(
+        generate=AsyncMock(return_value=LLMResponse(content='["chitchat"]', model="fake"))
+    )
+    answer, citations = await _service(search=search, llm=llm).answer_policy_question(
+        "What about the weather?", 1, 1
+    )
+    assert answer == NO_EVIDENCE["en"]
+    assert citations == []
+    llm.generate.assert_awaited_once()

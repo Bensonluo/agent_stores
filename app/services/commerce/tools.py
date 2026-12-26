@@ -18,7 +18,9 @@ import logging
 import math
 import re
 import time
+from collections import Counter
 from collections.abc import Awaitable, Callable
+from itertools import product as combinations
 from typing import Any, cast
 
 from pydantic import ValidationError as PydanticValidationError
@@ -27,6 +29,7 @@ from sqlalchemy import select
 from app.core.exceptions import NotFoundError, ValidationError
 from app.models.database.commerce import PurchaseSession
 from app.models.schemas.commerce import (
+    BundleOption,
     CartBlock,
     CartLineSelection,
     CatalogBlock,
@@ -49,9 +52,16 @@ from app.services.commerce.bundles import (
 )
 from app.services.commerce.cart_changes import CartEdit, calculate_cart_changes
 from app.services.commerce.catalog_constraints import (
+    AttributeConstraints,
+    CatalogNeed,
+    catalog_bundle_needs,
+    constrain_bundle_search,
     constrain_search,
-    explicit_price_cap,
+    existing_catalog_only,
+    explicit_bundle_budget,
+    matches_attributes,
     requested_category,
+    retained_search_scope,
 )
 from app.services.commerce.comparison import register_comparison_tool
 from app.services.commerce.coverage import CommerceCoverageRecorder
@@ -167,19 +177,26 @@ def _automatic_model_overview(args: dict[str, Any], user_message: str | None) ->
     ):
         return False
     if not re.search(
-        r"推荐|帮我选|挑选|想买|购买|买一|买个|买副|选购|(?:重新|再|换个预算)\s*(?:挑|选)|"
+        r"推荐|帮我选|挑选|想买|购买|买一|买个|买副|选购|(?:重新|再|换个预算|改)\s*(?:挑|选|找|看)|不同型号|"
         r"找(?:几|两|三|四|五|\d+)款|看看|有没有|有什么|有.{1,50}吗|送.{0,12}(?:一|1)(?:副|个|台|件)|"
         r"\b(?:buy|suggest|recommend|find|show|reselect)\b",
         user_message,
         re.IGNORECASE,
     ):
         return False
+    # A removed variant constraint is not a request to see SKU variants.
+    variant_message = re.sub(
+        r"(?:颜色|配色|色号)\s*(?:不限|任意|都行|取消(?:限制)?)|\bany\s+colou?r\b",
+        "",
+        user_message,
+        flags=re.I,
+    )
     if re.search(
         r"sku|颜色|配色|色号|规格|同款|这款|那款|这个型号|指定型号|换一批|更多|下一页|"
         r"黑色|白色|银色|灰色|红色|蓝色|绿色|粉色|紫色|黄色|金色|橙色|棕色|米色|"
         r"\b(?:variants?|colou?rs?|black|white|silver|grey|gray|red|blue|green|pink|purple|yellow|gold|orange|brown|beige|more|next)\b|"
         r"\b(?:this|that|specific)\s+model\b|[a-z]+[-_]?\d+[a-z\d_-]*|\d{2,}[a-z]+[a-z\d_-]*",
-        user_message,
+        variant_message,
         re.IGNORECASE,
     ):
         return False
@@ -196,16 +213,16 @@ def _automatic_model_overview(args: dict[str, Any], user_message: str | None) ->
 
 
 def _budget_reselection_overview(args: dict[str, Any], message: str | None) -> bool:
-    """Keep a revised shopping shortlist diverse even if sorted by price.
+    """Keep an explicit model shortlist or reselection diverse even if sorted.
 
-    A fresh selection under a revised budget is a model-level request.
-    Explicit variants, specific models and cursor actions retain their SKU
-    semantics. The authority to decide this is the visitor's current words.
+    The condition being revised may be a budget or a product specification.
+    Explicit variants, specific models and cursor actions retain SKU semantics.
     """
-    if not message or explicit_price_cap(message) is None:
+    if not message:
         return False
     if not re.search(
-        r"(?:重新|再)\s*(?:挑|选|推荐|找)|\b(?:reselect|recommend again|find new options|show other options)\b",
+        r"(?:重新|再|改)\s*(?:挑|选|推荐|找|看)|不同型号|"
+        r"\b(?:different models|reselect|recommend again|find new options|show other options)\b",
         message,
         re.I,
     ):
@@ -242,6 +259,86 @@ def _model_representatives(items: list[CatalogItem], limit: int) -> list[Catalog
             seen[item.product_id] = len(result)
             result.append(item)
     return result
+
+
+def _bundle_candidates(
+    items: list[CatalogItem], needs: list[CatalogNeed], limit: int, *, group_by_model: bool
+) -> list[CatalogItem]:
+    """Keep a representative of every requested line in the visible shortlist."""
+    pools = [[item for item in items if need.matches(item)] for need in needs]
+    if group_by_model:
+        pools = [_model_representatives(pool, limit) for pool in pools]
+    chosen: dict[str, CatalogItem] = {}
+    for index in range(limit):
+        for pool in pools:
+            if index < len(pool):
+                item = pool[index]
+                chosen.setdefault(item.sku_id, item)
+                if len(chosen) == limit:
+                    return list(chosen.values())
+    return list(chosen.values())
+
+
+def _bundle_counts_match(needs: list[CatalogNeed], selected: list[CatalogItem]) -> bool:
+    """Assign every selected unit to one requested unit, including overlapping scopes."""
+    requested = [need for need in needs for _ in range(need.quantity)]
+    if len(selected) != len(requested):
+        return False
+    assigned: dict[int, int] = {}
+
+    def assign(index: int, seen: set[int]) -> bool:
+        for position, need in enumerate(requested):
+            if position in seen or not need.matches(selected[index]):
+                continue
+            seen.add(position)
+            if position not in assigned or assign(assigned[position], seen):
+                assigned[position] = index
+                return True
+        return False
+
+    return all(assign(index, set()) for index in range(len(selected)))
+
+
+def _bundle_proposals(
+    candidates: list[CatalogItem],
+    needs: list[CatalogNeed],
+    budget: int | None,
+    existing: dict[str, int],
+) -> list[dict[str, Any]]:
+    """Create bounded, complete previews from the actual displayed catalog facts."""
+    by_sku = {item.sku_id: item for item in candidates}
+    pools = [
+        [
+            item.sku_id
+            for item in candidates
+            if need.matches(item)
+            and not item.requirement_conflicts
+            and min(item.available_quantity, item.max_order_quantity) >= need.quantity
+        ]
+        for need in needs
+    ]
+    ranked: dict[tuple[tuple[str, int], ...], int] = {}
+    for selected in combinations(*pools):
+        counts: Counter[str] = Counter()
+        for sku, need in zip(selected, needs, strict=True):
+            counts[sku] += need.quantity
+        if any(
+            quantity + existing.get(sku, 0)
+            > min(by_sku[sku].available_quantity, by_sku[sku].max_order_quantity)
+            for sku, quantity in counts.items()
+        ):
+            continue
+        total = sum(by_sku[sku].unit_price_minor * quantity for sku, quantity in counts.items())
+        if budget is None or total <= budget:
+            ranked[tuple(sorted(counts.items()))] = total
+    best = sorted(ranked, key=lambda counts: ranked[counts])[:3]
+    return [
+        {
+            "label": f"Option {index + 1}",
+            "lines": [{"sku_id": sku, "quantity": qty} for sku, qty in counts],
+        }
+        for index, counts in enumerate(best)
+    ]
 
 
 def _proves_literal_requirement(text: str, value: str, category_name: str | None = None) -> bool:
@@ -601,6 +698,7 @@ def create_commerce_tools(
     | None = None,
     cart_user_message: str | None = None,
     on_cart_reduction_denied: Callable[[], None] | None = None,
+    on_cart_admission_denied: Callable[[], None] | None = None,
     authorize_policy_additions: Callable[[str, int, list[str]], Awaitable[None]] | None = None,
     authorize_policy_checkout: Callable[[CommerceView], Awaitable[None]] | None = None,
     on_policy_addition_denied: Callable[[], None] | None = None,
@@ -610,6 +708,7 @@ def create_commerce_tools(
     requirement_review: list[Callable[[CommerceView, dict[str, Any]], Awaitable[CommerceView]]]
     | None = None,
     search_criteria: dict[str, str] | None = None,
+    shopping_history: list[str] | None = None,
 ) -> ToolRegistry:
     """Bind one verified principal in a local closure, never a model argument.
 
@@ -623,6 +722,7 @@ def create_commerce_tools(
         raise ValidationError("A verified visitor identity is required")
     registry = ToolRegistry()
     catalog_batches: dict[str, list[CatalogItem]] = {}
+    bundle_supplements: dict[tuple[str, tuple[tuple[str, str], ...]], list[CatalogItem]] = {}
     search_requirements: list[tuple[list[CatalogItem], Any]] = []
     requirement_taxonomy: Any = None
     taxonomy_attempted = False
@@ -1324,6 +1424,81 @@ def create_commerce_tools(
                 ),
             }
 
+    def scoped_bundle_preview(
+        base: CommerceView,
+        needs: list[CatalogNeed],
+        context: Any,
+        *,
+        budget: int | None,
+        proposals: Any = None,
+    ) -> CommerceView:
+        candidates = [
+            item
+            for block in base.blocks
+            if isinstance(block, CatalogBlock)
+            for item in block.items
+            if not item.requirement_conflicts and any(need.matches(item) for need in needs)
+        ]
+        by_sku = {item.sku_id: item for item in candidates}
+        cart = next((block.cart for block in base.blocks if isinstance(block, CartBlock)), None)
+        existing = {line.sku_id: line.quantity for line in cart.lines} if cart else {}
+        _, scope = shopping_budget(context)
+        explicit = explicit_bundle_budget(user_message or "")
+        if explicit is not None:
+            budget = explicit
+            if scope == "unknown":
+                scope = "added"
+
+        def build(options: Any) -> list[BundleOption]:
+            return build_bundle_options(
+                candidates,
+                options,
+                budget,
+                cart=cart,
+                include_cart_preview=base.stage in {"shopping", "cart", "quoted"},
+                budget_scope=scope,
+                label_english=not any("\u4e00" <= char <= "\u9fff" for char in user_message or ""),
+            )
+
+        bundles = []
+        if proposals is not None:
+            try:
+                bundles = [
+                    option
+                    for option in build(proposals)
+                    if not option.missing
+                    and option.within_budget is not False
+                    and all(line.orderable for line in option.lines)
+                    and (option.cart_preview is None or option.cart_preview.orderable)
+                    and (
+                        option.cart_preview is None
+                        or option.cart_preview.remaining_minor is None
+                        or option.cart_preview.remaining_minor >= 0
+                    )
+                    and _bundle_counts_match(
+                        needs,
+                        [
+                            by_sku[line.sku_id]
+                            for line in option.lines
+                            for _ in range(line.quantity)
+                        ],
+                    )
+                ]
+            except ValidationError:
+                # The provider facts and explicitly scoped needs take
+                # precedence over a malformed or mismatched planner proposal.
+                bundles = []
+        if not bundles:
+            available_budget = budget
+            if scope == "cart" and budget is not None and cart:
+                available_budget = budget - cart.subtotal_minor
+            fallback = _bundle_proposals(candidates, needs, available_budget, existing)
+            if fallback:
+                bundles = build(fallback)
+        return base.model_copy(
+            update={"bundles": bundles, "bundles_context": context, "bundles_stale": False}
+        )
+
     async def search(args: dict[str, Any]) -> CommerceView:
         nonlocal catalog_total_estimates, search_batches, zero_result_queries
         query = args.get("query", "")
@@ -1348,10 +1523,22 @@ def create_commerce_tools(
             raise ValidationError("Model overview has no cursor; use SKU search for paging")
         await load_requirement_taxonomy()
         categories = getattr(requirement_taxonomy, "categories", [])
+        bundle_needs = catalog_bundle_needs(user_message or "", categories)
+        retained_scope = (
+            retained_search_scope(user_message or "", categories, shopping_history or [])
+            if not bundle_needs and page_token is None
+            else None
+        )
         # The catalog already gives an exact category name precedence over
         # shorter aliases. Preserve this scope across the planner's retries;
         # a zero with filters does not authorize a different shopping target.
-        requested = requested_category(user_message or "", categories)
+        requested = (
+            None
+            if bundle_needs
+            else retained_scope[0]
+            if retained_scope
+            else requested_category(user_message or "", categories)
+        )
         if (
             requested
             and page_token is None
@@ -1378,14 +1565,49 @@ def create_commerce_tools(
         category = next(
             (row for row in categories if normalized_query == row.name.casefold()), None
         )
-        filters, literal_attrs = constrain_search(category, user_message or "", filters)
+
+        def scoped_filters(
+            category: CatalogCategory | None, filters: CatalogFilters | None
+        ) -> tuple[CatalogFilters | None, AttributeConstraints]:
+            if bundle_needs:
+                return constrain_bundle_search(category, bundle_needs, filters), {}
+            scoped, attrs = constrain_search(category, user_message or "", filters)
+            if (
+                not retained_scope
+                or not category
+                or category.category_id != retained_scope[0].category_id
+            ):
+                return scoped, attrs
+            _, prior_attrs, prior_budget = retained_scope
+            attrs = {**prior_attrs, **attrs}
+            resolved = scoped or CatalogFilters()
+            provider_attrs = {
+                **resolved.attributes,
+                **{
+                    key: list(value) if isinstance(value, tuple) else [value]
+                    for key, value in attrs.items()
+                },
+            }
+            updates: dict[str, Any] = {"attributes": provider_attrs}
+            if prior_budget is not None:
+                updates["max_price_minor"] = prior_budget
+                if resolved.min_price_minor is not None and resolved.min_price_minor > prior_budget:
+                    updates["min_price_minor"] = None
+            return resolved.model_copy(update=updates), attrs
+
+        filters, literal_attrs = scoped_filters(category, filters)
+        provider_page_size = (
+            _MODEL_SEARCH_WINDOW
+            if group_by_model or (bundle_needs and page_token is None)
+            else page_size
+        )
         result = await service.search(
             owner,
             view.purchase_id,
             query,
             filters=filters,
             sort=cast(CommerceSort, sort),
-            page_size=_MODEL_SEARCH_WINDOW if group_by_model else page_size,
+            page_size=provider_page_size,
             page_token=page_token,
         )
         if category is None and categories:
@@ -1397,7 +1619,7 @@ def create_commerce_tools(
             }
             if len(ids) == 1:
                 category = next((row for row in categories if row.category_id in ids), None)
-                refined, literal_attrs = constrain_search(category, user_message or "", filters)
+                refined, literal_attrs = scoped_filters(category, filters)
                 if refined != filters:
                     # A loose alias may only resolve after the first read.
                     # Requery the catalog once, rather than filtering a sample.
@@ -1408,12 +1630,17 @@ def create_commerce_tools(
                         query,
                         filters=filters,
                         sort=cast(CommerceSort, sort),
-                        page_size=_MODEL_SEARCH_WINDOW if group_by_model else page_size,
+                        page_size=provider_page_size,
                         page_token=None,
                     )
         if search_criteria is not None:
             search_criteria.clear()
-            search_criteria.update(literal_attrs)
+            search_criteria.update(
+                {
+                    key: "/".join(value) if isinstance(value, tuple) else value
+                    for key, value in literal_attrs.items()
+                }
+            )
         try:
             context = (
                 await shopping_context_reader() if shopping_context_reader is not None else None
@@ -1428,11 +1655,9 @@ def create_commerce_tools(
                     item for item in items if item.category_id in (None, requested.category_id)
                 ]
             if literal_attrs:
-                items = [
-                    item
-                    for item in items
-                    if all(item.attributes.get(k) == v for k, v in literal_attrs.items())
-                ]
+                items = [item for item in items if matches_attributes(item, literal_attrs)]
+            if bundle_needs:
+                items = [item for item in items if any(need.matches(item) for need in bundle_needs)]
             checked = mapped_checks(items, args.get("required_attributes"), context)
             if not any(item.requirement_conditions for item in checked):
                 checked = fallback_checks(items, context)
@@ -1454,7 +1679,28 @@ def create_commerce_tools(
                 ]
             }
         )
-        if group_by_model:
+        if bundle_needs and page_token is None:
+            result = result.model_copy(
+                update={
+                    "blocks": [
+                        block.model_copy(
+                            update={
+                                "items": _bundle_candidates(
+                                    block.items,
+                                    bundle_needs,
+                                    page_size,
+                                    group_by_model=group_by_model,
+                                ),
+                                "next_page_token": None,
+                            }
+                        )
+                        if isinstance(block, CatalogBlock)
+                        else block
+                        for block in result.blocks
+                    ]
+                }
+            )
+        elif group_by_model:
             # The provider cursor advances by the entire window, while the
             # overview only displays representatives. Do not expose a cursor
             # that silently skips undisplayed variants or models.
@@ -1512,7 +1758,7 @@ def create_commerce_tools(
             seen_catalog_skus.update(
                 item.sku_id for batch in catalog_batches.values() for item in batch
             )
-        grouped_batches[query] = group_by_model
+        grouped_batches[query] = group_by_model and not bundle_needs
         batch: list[CatalogItem] = []
         for block in result.blocks:
             if not isinstance(block, CatalogBlock):
@@ -1585,26 +1831,102 @@ def create_commerce_tools(
         ]
         if page:
             search_requirements.append((page, args.get("required_attributes")))
-        visible_candidates = balanced_catalog_candidates()
-        if search_batches == 1:
-            return result
+        if bundle_needs and page_token is None:
+            # The entire shopping list was resolved from explicit quantities
+            # and provider vocabulary. A planner can omit one of those
+            # searches, so complete only the missing, known scopes once.
+            for need in bundle_needs:
+                key = (need.category_id, tuple(sorted(need.attributes.items())))
+                if key in bundle_supplements:
+                    continue
+                current_candidates = [
+                    item
+                    for batch in [*catalog_batches.values(), *bundle_supplements.values()]
+                    for item in batch
+                ]
+                if any(
+                    need.matches(item)
+                    and not item.requirement_conflicts
+                    and min(item.available_quantity, item.max_order_quantity) >= need.quantity
+                    for item in current_candidates
+                ):
+                    continue
+                target_category = next(
+                    (row for row in categories if row.category_id == need.category_id), None
+                )
+                if target_category is None:
+                    continue
+                bundle_supplements[key] = []
+                try:
+                    supplemental = await service.search(
+                        owner,
+                        view.purchase_id,
+                        target_category.name,
+                        filters=CatalogFilters(
+                            attributes={axis: [value] for axis, value in need.attributes.items()},
+                            in_stock=True,
+                        ),
+                        sort="price_asc",
+                        page_size=_MODEL_SEARCH_WINDOW,
+                    )
+                except Exception:
+                    logger.warning("Requested bundle component lookup failed", exc_info=True)
+                    continue
+                checked = fallback_checks(
+                    [
+                        item
+                        for block in supplemental.blocks
+                        if isinstance(block, CatalogBlock)
+                        for item in block.items
+                        if need.matches(item)
+                    ],
+                    context,
+                )
+                eligible = [
+                    item
+                    for item in checked
+                    if not item.requirement_conflicts
+                    and min(item.available_quantity, item.max_order_quantity) >= need.quantity
+                ]
+                bundle_supplements[key] = _model_representatives(eligible, _VISIBLE_CANDIDATES_MAX)
+                if checked:
+                    search_requirements.append((checked, None))
+        visible_candidates = (
+            _bundle_candidates(
+                [
+                    item
+                    for batch in [*catalog_batches.values(), *bundle_supplements.values()]
+                    for item in batch
+                ],
+                bundle_needs,
+                _VISIBLE_CANDIDATES_MAX,
+                group_by_model=False,
+            )
+            if bundle_needs
+            else balanced_catalog_candidates()
+        )
         # A single open need can span several standard categories. The model
         # chooses the categories; this presentation-only round-robin keeps the
         # guest-facing typed set bounded while preserving category diversity.
         # Per-query page tokens cannot be combined, so a merged page has none.
-        return result.model_copy(
-            update={
-                "blocks": [
-                    CatalogBlock(
-                        items=visible_candidates,
-                        total_estimate=max(
-                            sum(catalog_total_estimates.values()), len(visible_candidates)
+        if search_batches > 1 or any(bundle_supplements.values()):
+            result = result.model_copy(
+                update={
+                    "blocks": [
+                        CatalogBlock(
+                            items=visible_candidates,
+                            total_estimate=max(
+                                sum(catalog_total_estimates.values()), len(visible_candidates)
+                            ),
                         ),
-                    ),
-                    *(block for block in result.blocks if not isinstance(block, CatalogBlock)),
-                ]
-            }
-        )
+                        *(block for block in result.blocks if not isinstance(block, CatalogBlock)),
+                    ]
+                }
+            )
+        budget = explicit_bundle_budget(user_message or "") if bundle_needs else None
+        if budget is not None and result.stage in {"shopping", "cart"}:
+            result = scoped_bundle_preview(result, bundle_needs, context, budget=budget)
+        return result
 
     async def discover(args: dict[str, Any]) -> dict[str, Any]:
         # Read-only provider facts for the model's semantic mapping; no
@@ -1687,6 +2009,16 @@ def create_commerce_tools(
             raise ValidationError("Choose a SKU from the displayed catalog")
         result = await service.get_product(owner, view.purchase_id, sku)
         await load_requirement_taxonomy()
+        needs = catalog_bundle_needs(
+            user_message or "", getattr(requirement_taxonomy, "categories", [])
+        )
+        if needs and any(
+            not any(need.matches(item) for need in needs)
+            for block in result.blocks
+            if isinstance(block, CatalogBlock)
+            for item in block.items
+        ):
+            raise ValidationError("Choose a product matching one of the requested bundle items")
         requested = requested_category(
             user_message or "", getattr(requirement_taxonomy, "categories", [])
         )
@@ -1694,7 +2026,7 @@ def create_commerce_tools(
             _, required_attributes = constrain_search(requested, user_message or "", None)
             if any(
                 item.category_id not in (None, requested.category_id)
-                or not all(item.attributes.get(k) == v for k, v in required_attributes.items())
+                or not matches_attributes(item, required_attributes)
                 for block in result.blocks
                 if isinstance(block, CatalogBlock)
                 for item in block.items
@@ -1729,6 +2061,24 @@ def create_commerce_tools(
             search_requirements.append((page, None))
         await _evaluate_watches(result)
         return result
+
+    def require_cart_selection(
+        view: CommerceView, before: dict[str, int], after: dict[str, int]
+    ) -> None:
+        from app.services.commerce.cart_intent import CartAdmissionDenied, require_cart_additions
+
+        try:
+            require_cart_additions(
+                cart_user_message if cart_user_message is not None else user_message,
+                before,
+                after,
+                prior=current,
+                target=view,
+            )
+        except CartAdmissionDenied:
+            if on_cart_admission_denied is not None:
+                on_cart_admission_denied()
+            raise
 
     async def review_cart_additions(
         view: CommerceView, before: dict[str, int], after: dict[str, int]
@@ -1789,6 +2139,7 @@ def create_commerce_tools(
         reduced = any(after.get(sku, 0) < quantity for sku, quantity in before.items())
         if reduced and not await reduction_authorized(args, before, after):
             raise ValidationError("修改会减少已有商品。请先明确用户要求，或保留原商品后重试。")
+        require_cart_selection(view, before, after)
         await review_cart_additions(view, before, after)
         await validate_budget(view, before, after)
         await validate_policy_additions(view, before, after)
@@ -1869,6 +2220,7 @@ def create_commerce_tools(
         )
         if reduced and not await reduction_authorized(args, result.before, result.after):
             raise ValidationError("修改会减少已有商品。请先明确用户要求，或保留原商品后重试。")
+        require_cart_selection(view, result.before, result.after)
         await review_cart_additions(view, result.before, result.after)
         await validate_budget(view, result.before, result.after, facts)
         await validate_policy_additions(view, result.before, result.after)
@@ -1931,16 +2283,32 @@ def create_commerce_tools(
         retained_budget, scope = shopping_budget(context)
         if retained_budget is not None:
             budget = retained_budget
-        cart_block = next((block for block in base.blocks if isinstance(block, CartBlock)), None)
-        bundles = build_bundle_options(
-            candidates,
-            args.get("options"),
-            budget,
-            cart=cart_block.cart if cart_block else None,
-            include_cart_preview=base.stage in {"shopping", "cart", "quoted"},
-            budget_scope=scope,
-            label_english=not any("\u4e00" <= char <= "\u9fff" for char in user_message or ""),
+        await load_requirement_taxonomy()
+        needs = catalog_bundle_needs(
+            user_message or "", getattr(requirement_taxonomy, "categories", [])
         )
+        if needs:
+            scoped = scoped_bundle_preview(
+                base, needs, context, budget=budget, proposals=args.get("options")
+            )
+            if not scoped.bundles:
+                raise ValidationError(
+                    "The available products cannot fulfill all requested bundle quantities and specifications"
+                )
+            bundles = scoped.bundles
+        else:
+            cart_block = next(
+                (block for block in base.blocks if isinstance(block, CartBlock)), None
+            )
+            bundles = build_bundle_options(
+                candidates,
+                args.get("options"),
+                budget,
+                cart=cart_block.cart if cart_block else None,
+                include_cart_preview=base.stage in {"shopping", "cart", "quoted"},
+                budget_scope=scope,
+                label_english=not any("\u4e00" <= char <= "\u9fff" for char in user_message or ""),
+            )
         # A typed replacement and a model-selected rebuild should expose the
         # same delta when the old and new plans differ by one identified line.
         if (
@@ -2291,6 +2659,43 @@ def create_commerce_tools(
 
     async def propose_category(args: dict[str, Any]) -> dict[str, Any]:
         nonlocal minted_category_names, requirement_taxonomy, taxonomy_attempted
+        if existing_catalog_only(user_message or ""):
+            return {
+                "source": "provider-data",
+                "notice": PROVIDER_DATA_NOTICE,
+                "catalog_data": delimited(CATALOG_DATA_TAGS, {"status": "existing_catalog_only"}),
+                "next_step": (
+                    "The visitor expressly limited this request to existing catalog products. "
+                    "Search the existing catalog, including previously created categories. "
+                    "If no matching products exist, report that result."
+                ),
+                "mode": "mock",
+            }
+        await load_requirement_taxonomy()
+        categories = getattr(requirement_taxonomy, "categories", [])
+        needs = catalog_bundle_needs(user_message or "", categories)
+        if needs:
+            existing_names = {category.category_id: category.name for category in categories}
+            return {
+                "source": "provider-data",
+                "notice": PROVIDER_DATA_NOTICE,
+                "catalog_data": delimited(
+                    CATALOG_DATA_TAGS,
+                    {
+                        "status": "existing_catalog_scope",
+                        "requested_items": [
+                            {
+                                "category": existing_names[need.category_id],
+                                "quantity": need.quantity,
+                                "attributes": need.attributes,
+                            }
+                            for need in needs
+                        ],
+                    },
+                ),
+                "next_step": "Use commerce_search_products for these existing categories.",
+                "mode": "mock",
+            }
         name = args.get("name")
         if not isinstance(name, str) or not name.strip() or len(name) > 32:
             raise ValidationError("Category name must be 1 to 32 characters")
@@ -2477,7 +2882,9 @@ def create_commerce_tools(
             description=(
                 "Mint one new dynamic product category after discovery and "
                 "bounded searches prove the catalog lacks an everyday physical "
-                "good the customer clearly wants. Propose the definition: a "
+                "good the customer clearly wants. If the visitor explicitly limits this turn "
+                "to existing catalog inventory or asks to report a miss, search existing "
+                "categories and do not mint. Propose the definition: a "
                 "concise standard category name, a one-sentence description, "
                 "one domain from the fixed frame announced in the system "
                 "prompt (use the general fallback domain only when nothing "

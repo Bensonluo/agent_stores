@@ -7,9 +7,12 @@ import pytest
 from app.commerce_provider.catalog import VirtualCatalog
 from app.models.schemas.commerce import CatalogCategory, CatalogFilters, CatalogTaxonomy
 from app.services.commerce.catalog_constraints import (
+    catalog_bundle_needs,
     constrain_search,
+    existing_catalog_only,
     explicit_price_cap,
     requested_category,
+    retained_search_scope,
 )
 from app.tests.evaluation.test_guest_commerce_flow import ShopHttp, _boot, _chat, _ui
 from app.tests.evaluation.test_guest_commerce_flow import case as case
@@ -41,6 +44,7 @@ def _catalog(shop: ShopHttp, monkeypatch: pytest.MonkeyPatch) -> VirtualCatalog:
         ("音箱", "找两款 700 元内的蓝牙音箱。", {"连接": "蓝牙"}),
         ("音箱", "有 500 以内的蓝牙音箱吗？", {"连接": "蓝牙"}),
         ("水具杯壶", "200 元内有什么保温杯？", {"类型": "保温杯"}),
+        ("耳机", "400 元内选一副降噪耳机，拆封试听能退吗？", {"降噪": "主动降噪"}),
         ("露营装备", "我们住一个帐篷，双人的，价格别太高。", {"规格": "双人", "类型": "帐篷"}),
         (
             "显示器",
@@ -155,6 +159,28 @@ def test_dynamic_category_filters_come_from_its_own_vocabulary() -> None:
     applied, attrs = constrain_search(category, "只要 003 号，必须榉木和深灰", filters)
     assert attrs == {"材质": "榉木", "风格": "深灰", "代号": "003"}
     assert applied and applied.max_price_minor == 30000 and not filters.attributes
+
+
+@pytest.mark.parametrize(
+    "values, expected",
+    [
+        (["支持防水", "不支持防水"], {"防水": "支持防水"}),
+        (["轻度防水", "深度防水", "无防水"], {}),
+        (["支持防水", "未知"], {}),
+    ],
+)
+def test_feature_noun_is_resolved_only_for_unambiguous_positive_values(values, expected) -> None:
+    category = CatalogCategory.model_validate(
+        {
+            "category_id": "dynamic",
+            "name": "背包",
+            "attributes": [{"name": "防水", "allowed_values": values}],
+        }
+    )
+    message = "找一款防水背包"
+    assert constrain_search(category, message, None)[1] == expected
+    if expected:
+        assert requested_category(message, [category]) == category
 
 
 @pytest.mark.parametrize(
@@ -430,3 +456,614 @@ def test_compound_shopping_scope_is_not_treated_as_a_disposable_clause() -> None
     # browsing. A known product and its accessories are different goals.
     assert requested_category("运动用的双肩包，500 元以内", categories) is None
     assert requested_category("帮我找双肩包配件，500 元以内，说明退货政策。", categories) is None
+
+
+@pytest.mark.parametrize(
+    "invalid_tail", ["再加纸巾。", "配一些饮品。", "再给我些文具。", "三件总价150元内。"]
+)
+def test_incomplete_bundle_scope_stays_with_the_planner(invalid_tail: str) -> None:
+    categories = VirtualCatalog().taxonomy().categories
+    message = "我要一个800ml玻璃保鲜盒，配一份单人份餐具，组合预算150元内。" + invalid_tail
+    assert not catalog_bundle_needs(message, categories)
+
+
+async def test_explicit_bundle_scopes_recover_from_relaxed_search_and_wrong_quantity(
+    shop: ShopHttp, _catalog: VirtualCatalog
+) -> None:
+    browser = await _boot(shop.browsers.first)
+    shop.provider.plans.extend(
+        [
+            {"tool": "search_products", "arguments": {"query": "保鲜盒", "group_by_model": True}},
+            {"tool": "search_products", "arguments": {"query": "餐具", "group_by_model": True}},
+            {
+                "tool": "build_bundles",
+                "arguments": {
+                    "options": [
+                        {"label": "incomplete", "lines": [{"sku_id": "missing", "quantity": 2}]}
+                    ]
+                },
+            },
+            None,
+        ]
+    )
+    response = await _chat(
+        shop.browsers.first,
+        browser,
+        "每天带饭，我要一个800ml玻璃保鲜盒，配一份单人份餐具，不加别的。两个合起来150元内，列组合方案，别执行购买。",
+    )
+    assert response.status_code == 200, response.text
+    ui = _ui(response.json())
+    assert ui["bundles"] and ui["stage"] == "shopping"
+    items = {
+        item["sku_id"]: item
+        for block in ui["blocks"]
+        if block["type"] == "catalog"
+        for item in block["items"]
+    }
+    for option in ui["bundles"]:
+        assert not option["missing"] and option["within_budget"]
+        assert option["total_minor"] <= 15000 and len(option["lines"]) == 2
+        assert all(line["quantity"] == 1 and line["orderable"] for line in option["lines"])
+        facts = {
+            items[line["sku_id"]]["category_id"]: line["attributes"] for line in option["lines"]
+        }
+        assert facts["food_containers"]["规格"] == "800ml"
+        assert facts["food_containers"]["材质"] == "玻璃"
+        assert facts["tableware"]["规格"] == "单人份"
+
+
+async def test_explicit_same_category_bundle_is_built_even_when_planner_only_searches(
+    shop: ShopHttp, _catalog: VirtualCatalog
+) -> None:
+    browser = await _boot(shop.browsers.first)
+    data = (
+        await _chat(
+            shop.browsers.first,
+            browser,
+            "民宿临时用，帮我搭一条普通毛巾加一条浴巾，两件总价不超过80。要单独列出这两件，先看看。",
+            shop=shop,
+            plan={
+                "tool": "search_products",
+                "arguments": {
+                    "query": "毛巾浴巾",
+                    "sort": "price_asc",
+                    "attributes": {"类型": ["毛巾"]},
+                    "group_by_model": False,
+                },
+            },
+        )
+    ).json()
+    ui = _ui(data)
+    assert ui["bundles"] and ui["stage"] == "shopping"
+    for option in ui["bundles"]:
+        assert option["total_minor"] <= 8000 and option["within_budget"]
+        assert {line["attributes"]["类型"] for line in option["lines"]} == {"毛巾", "浴巾"}
+        assert all(line["quantity"] == 1 and line["orderable"] for line in option["lines"])
+
+
+async def test_explicit_positive_alternatives_exclude_other_variant_types(
+    shop: ShopHttp, _catalog: VirtualCatalog
+) -> None:
+    browser = await _boot(shop.browsers.first)
+    data = (
+        await _chat(
+            shop.browsers.first,
+            browser,
+            "我不想带长柄雨伞坐地铁。只看折叠伞或者自动伞，100元内任意颜色。",
+            shop=shop,
+            plan={
+                "tool": "search_products",
+                "arguments": {"query": "雨具雨伞", "attributes": {"类型": ["长柄"]}},
+            },
+        )
+    ).json()
+    candidates = next(block["items"] for block in _ui(data)["blocks"] if block["type"] == "catalog")
+    assert candidates
+    assert all(item["attributes"]["类型"] in {"折叠", "自动"} for item in candidates)
+    assert all(item["unit_price_minor"] <= 10000 for item in candidates)
+
+
+@pytest.mark.parametrize(
+    "name,message,attrs",
+    [
+        (
+            "打印机",
+            "黑白这个条件取消，颜色不限。改看自动双面激光打印机，价格别变。",
+            {"双面": "自动双面", "技术": "激光"},
+        ),
+        ("白板", "决定了，要带移动支架的白板，1000块以内有哪些？", {"支架": "移动支架"}),
+    ],
+)
+async def test_compact_affirmative_modifier_is_a_provider_filter(
+    shop: ShopHttp, _catalog: VirtualCatalog, name: str, message: str, attrs: dict[str, str]
+) -> None:
+    browser = await _boot(shop.browsers.first)
+    data = (
+        await _chat(
+            shop.browsers.first,
+            browser,
+            message,
+            shop=shop,
+            plan={"tool": "search_products", "arguments": {"query": name, "group_by_model": True}},
+        )
+    ).json()
+    items = next(block["items"] for block in _ui(data)["blocks"] if block["type"] == "catalog")
+    assert items and all(attrs.items() <= item["attributes"].items() for item in items)
+
+
+def test_compact_scope_does_not_promote_soft_or_negated_needs() -> None:
+    categories = VirtualCatalog().taxonomy().categories
+    whiteboard = next(c for c in categories if c.name == "白板")
+    for message in ("最好带移动支架的白板", "不要带移动支架的白板"):
+        assert not constrain_search(whiteboard, message, None)[1]
+    assert requested_category("找自动双面激光打印机和扫描仪", categories) is None
+    headphones = next(c for c in categories if c.name == "耳机")
+    assert not constrain_search(headphones, "我要主动降噪耳机。", None)[1]
+
+
+def test_nested_category_prefers_more_verifiable_attribute_values() -> None:
+    categories = VirtualCatalog().taxonomy().categories
+    categories.extend(
+        [
+            CatalogCategory.model_validate(
+                {
+                    "category_id": "dynamic-glass",
+                    "name": "玻璃保鲜盒",
+                    "attributes": [{"name": "规格", "allowed_values": ["800ml", "1200ml"]}],
+                }
+            ),
+            CatalogCategory.model_validate(
+                {
+                    "category_id": "dynamic-printer",
+                    "name": "激光打印机",
+                    "attributes": [{"name": "双面", "allowed_values": ["自动双面", "手动双面"]}],
+                }
+            ),
+        ]
+    )
+    message = "我要一个800ml玻璃保鲜盒，配一份单人份餐具，组合预算150元内。"
+    needs = catalog_bundle_needs(message, categories)
+    assert len(needs) == 2 and needs[0].category_id == "food_containers"
+    assert needs[0].attributes == {"规格": "800ml", "材质": "玻璃"}
+    message = "颜色不限。改看自动双面激光打印机。"
+    printer = requested_category(message, categories)
+    assert printer and printer.category_id == "printer"
+    assert constrain_search(printer, message, None)[1] == {"技术": "激光", "双面": "自动双面"}
+
+
+async def test_scoped_bundle_fills_omitted_existing_category_without_mint(
+    shop: ShopHttp, _catalog: VirtualCatalog, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dynamic = CatalogCategory.model_validate(
+        {
+            "category_id": "dynamic-glass",
+            "name": "玻璃保鲜盒",
+            "attributes": [{"name": "规格", "allowed_values": ["800ml", "1200ml"]}],
+        }
+    )
+    queries = []
+
+    async def categories(_owner: int, *, category_ids: set[str] | None = None) -> CatalogTaxonomy:
+        listing = _catalog.taxonomy()
+        listing.categories.append(dynamic)
+        if category_ids is not None:
+            listing.categories = [c for c in listing.categories if c.category_id in category_ids]
+        return listing
+
+    async def search(_owner: int, query: str, **options: Any) -> Any:
+        queries.append(query)
+        return _catalog.search(query=query, **options)
+
+    async def no_mint(*_args: Any, **_kwargs: Any) -> None:
+        raise AssertionError("Known scoped items should not mint a new shelf")
+
+    monkeypatch.setattr(shop.port, "catalog_categories", categories)
+    monkeypatch.setattr(shop.port, "search_products", search)
+    monkeypatch.setattr(shop.service, "propose_category", no_mint)
+    browser = await _boot(shop.browsers.first)
+    shop.provider.plans.extend(
+        [
+            {
+                "tool": "propose_category",
+                "arguments": {
+                    "name": "玻璃保鲜盒",
+                    "description": "玻璃容器",
+                    "domain": "home",
+                    "attributes": [{"name": "规格", "values": ["800ml"]}],
+                    "variant_key": "颜色",
+                    "variant_values": ["黑色", "白色", "银色", "灰色"],
+                    "base_price_yuan": 40,
+                },
+            },
+            {"tool": "search_products", "arguments": {"query": "餐具", "group_by_model": True}},
+            None,
+        ]
+    )
+    response = await _chat(
+        shop.browsers.first,
+        browser,
+        "我要一个800ml玻璃保鲜盒，配一份单人份餐具，两个合起来150元内，列组合方案。",
+    )
+    assert response.status_code == 200, response.text
+    ui = _ui(response.json())
+    assert queries.count("保鲜盒") == 1 and "玻璃保鲜盒" not in queries
+    assert any(
+        "existing_catalog_scope" in str(message.content)
+        for batch in shop.provider.tool_messages
+        for message in batch
+    )
+    assert ui["bundles"] and ui["stage"] == "shopping"
+    for option in ui["bundles"]:
+        assert not option["missing"] and option["within_budget"] and len(option["lines"]) == 2
+        assert any(
+            line["attributes"].get("规格") == "800ml" and line["attributes"].get("材质") == "玻璃"
+            for line in option["lines"]
+        )
+        assert any(line["attributes"].get("规格") == "单人份" for line in option["lines"])
+
+
+@pytest.mark.parametrize(
+    "message,expected",
+    [
+        ("目录里没有就直接告诉我。", True),
+        ("只查现有库存。", True),
+        ("不要生成或补充商品。", True),
+        ("不要新增类别。", True),
+        ("如果没有符合条件的商品就如实告诉我。", True),
+        ("Only check existing inventory.", True),
+        ("If none match, just tell me.", True),
+        ("我想找一个新的产品，看看有没有。", False),
+        ("没有就给我几个相近的替代品。", False),
+        ("没有就别推荐替代款。", False),
+        ("只接受128GB内存，不能用多根凑。", False),
+        ("请不要生成商品推荐表格。", False),
+        ("没有就告诉我怎么解决。", False),
+        ("先看看库存。", False),
+        ("不要新增商品到购物车。", False),
+        ("Do not add products to my cart.", False),
+        ("Do not add new products to my shopping cart.", False),
+        ("Do not add new products to the catalog.", True),
+    ],
+)
+def test_existing_catalog_only_requires_explicit_catalog_scope(
+    message: str, expected: bool
+) -> None:
+    assert existing_catalog_only(message) is expected
+
+
+@pytest.mark.parametrize("existing", [False, True])
+async def test_existing_catalog_request_never_mints_but_can_use_existing_dynamic_items(
+    shop: ShopHttp, _catalog: VirtualCatalog, monkeypatch: pytest.MonkeyPatch, existing: bool
+) -> None:
+    from app.models.schemas.commerce_taxonomy import RegistryCategory
+
+    if existing:
+        _catalog.register_dynamic(
+            RegistryCategory.model_validate(
+                {
+                    "category_id": "dynamic-ram-existing",
+                    "name": "大容量内存条",
+                    "description": "已经存在的大容量单根内存商品",
+                    "domain": "electronics",
+                    "provider_policy": "generated",
+                    "status": "active",
+                    "attributes": [{"name": "规格", "allowed_values": ["DDR4", "DDR5"]}],
+                    "variant_key": "容量",
+                    "variant_values": ["64GB", "128GB", "192GB", "256GB"],
+                    "base_price_minor": 100000,
+                }
+            )
+        )
+    attempted = []
+
+    async def no_mint(*_args: Any, **_kwargs: Any) -> None:
+        attempted.append(True)
+        raise AssertionError("Explicit existing-catalog query cannot mint")
+
+    monkeypatch.setattr(shop.service, "propose_category", no_mint)
+    browser = await _boot(shop.browsers.first)
+    shop.provider.plans.extend(
+        [
+            {
+                "tool": "search_products",
+                "arguments": {
+                    "query": "大容量内存条" if existing else "内存条",
+                    "attributes": {"容量": ["128GB"]},
+                    "max_price": 3000,
+                    "group_by_model": True,
+                },
+            },
+            {
+                "tool": "propose_category",
+                "arguments": {
+                    "name": "大容量内存条",
+                    "description": "尝试新增目录",
+                    "domain": "electronics",
+                    "attributes": [{"name": "规格", "values": ["DDR4"]}],
+                    "variant_key": "容量",
+                    "variant_values": ["64GB", "128GB", "192GB", "256GB"],
+                    "base_price_yuan": 1000,
+                },
+            },
+            None,
+        ]
+    )
+    response = await _chat(
+        shop.browsers.first,
+        browser,
+        "我要单根128GB内存条，3000元以内，不能拿几根32GB内存凑，目录里没有就直接告诉我。",
+    )
+    assert response.status_code == 200, response.text
+    data = response.json()
+    ui = _ui(data)
+    candidates = [
+        item for block in ui["blocks"] if block["type"] == "catalog" for item in block["items"]
+    ]
+    assert not attempted and ui["stage"] == "shopping" and not ui.get("approval")
+    assert any(
+        "existing_catalog_only" in str(message.content)
+        for batch in shop.provider.tool_messages
+        for message in batch
+    )
+    if existing:
+        assert candidates
+        assert all(item["category_id"] == "dynamic-ram-existing" for item in candidates)
+        assert all(
+            item["attributes"]["容量"] == "128GB" and item["unit_price_minor"] <= 300000
+            for item in candidates
+        )
+    else:
+        assert not candidates and any(
+            hint in data["content"] for hint in ("没有找到匹配商品", "未返回符合")
+        )
+
+
+async def test_physical_unit_conversion_filters_published_catalog_and_avoids_wrong_nested_shelf(
+    shop: ShopHttp, _catalog: VirtualCatalog, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dynamic = CatalogCategory.model_validate(
+        {
+            "category_id": "dynamic-glass",
+            "name": "玻璃保鲜盒",
+            "attributes": [{"name": "容量", "allowed_values": ["0.8L", "1.5L", "300ml"]}],
+        }
+    )
+
+    async def taxonomy(_owner: int, *, category_ids: set[str] | None = None) -> CatalogTaxonomy:
+        listing = _catalog.taxonomy()
+        listing.categories.append(dynamic)
+        if category_ids is not None:
+            listing.categories = [c for c in listing.categories if c.category_id in category_ids]
+        return listing
+
+    monkeypatch.setattr(shop.port, "catalog_categories", taxonomy)
+    browser = await _boot(shop.browsers.first)
+    data = (
+        await _chat(
+            shop.browsers.first,
+            browser,
+            "想买0.8升大小的玻璃保鲜盒，别拿1.5升的来。一个100元以内，你们有吗？",
+            shop=shop,
+            plan={
+                "tool": "search_products",
+                "arguments": {
+                    "query": "玻璃保鲜盒",
+                    "attributes": {"规格": ["300ml"]},
+                    "group_by_model": True,
+                },
+            },
+        )
+    ).json()
+    rows = next(block["items"] for block in _ui(data)["blocks"] if block["type"] == "catalog")
+    assert rows
+    assert all(item["category_id"] == "food_containers" for item in rows)
+    assert all(
+        item["attributes"]["规格"] == "800ml" and item["attributes"]["材质"] == "玻璃"
+        for item in rows
+    )
+    assert all(item["unit_price_minor"] <= 10000 for item in rows)
+
+
+@pytest.mark.parametrize(
+    "axis,values,phrase,expected",
+    [
+        ("容量", ["0.8L", "1.5L"], "0.8升大小的", {"容量": "0.8L"}),
+        ("容量", ["800ml", "300ml"], "0.8升大小的", {"容量": "800ml"}),
+        ("Volume", ["800mL", "1.5L"], "0.8L", {"Volume": "800mL"}),
+        ("长度", ["2米", "1米"], "200cm大小的", {"长度": "2米"}),
+        ("长度", ["2000mm", "3000mm"], "2米大小的", {"长度": "2000mm"}),
+        ("净重", ["800g", "1200g"], "0.8kg大小的", {"净重": "800g"}),
+        ("规格", ["4G", "5G"], "4克大小的", {}),
+        ("型号", ["2M", "3M"], "200cm大小的", {}),
+        ("容量", ["128GB", "64GB"], "128克大小的", {}),
+        ("容量", ["800ml", "300ml"], "0.8001升大小的", {}),
+    ],
+)
+def test_measurements_use_exact_dimensioned_catalog_equivalence(
+    axis: str, values: list[str], phrase: str, expected: dict[str, str]
+) -> None:
+    category = CatalogCategory.model_validate(
+        {
+            "category_id": "dynamic",
+            "name": "示例",
+            "attributes": [{"name": axis, "allowed_values": values}],
+        }
+    )
+    message = f"改看{phrase}示例，100元以内。"
+    filters, attrs = constrain_search(category, message, None)
+    assert attrs == expected
+    assert filters and filters.max_price_minor == 10000
+
+
+def test_measurements_respect_explicit_soft_preferences_and_negation() -> None:
+    category = next(c for c in VirtualCatalog().taxonomy().categories if c.name == "保鲜盒")
+    assert not constrain_search(category, "最好0.8升大小的保鲜盒，1.5升也行。", None)[1]
+    assert not constrain_search(category, "不要0.8升大小的保鲜盒。", None)[1]
+
+
+def test_storage_generation_codes_do_not_become_physical_measurement_aliases() -> None:
+    category = CatalogCategory.model_validate(
+        {
+            "category_id": "dynamic",
+            "name": "示例",
+            "attributes": [
+                {"name": "重量", "allowed_values": ["128g", "64g"]},
+                {"name": "存储", "allowed_values": ["128G", "64G"]},
+            ],
+        }
+    )
+    assert constrain_search(category, "找128G示例，100元内。", None)[1] == {"存储": "128G"}
+    assert constrain_search(category, "改看128克大小的示例，100元内。", None)[1] == {"重量": "128g"}
+
+
+async def test_positive_subtype_and_layer_number_survive_relaxed_search(
+    shop: ShopHttp, _catalog: VirtualCatalog
+) -> None:
+    browser = await _boot(shop.browsers.first)
+    shop.provider.plans.extend(
+        [
+            {
+                "tool": "search_products",
+                "arguments": {
+                    "query": "纸品湿巾",
+                    "attributes": {"类型": ["卷纸"], "层数": ["4层"]},
+                },
+            },
+            {"tool": "search_products", "arguments": {"query": "纸品湿巾", "group_by_model": True}},
+            None,
+        ]
+    )
+    first = (
+        await _chat(
+            shop.browsers.first,
+            browser,
+            "需要四层的卷纸，100元以内。不接受抽纸、厨房纸或三层卷纸，如果不存在就告诉我。",
+        )
+    ).json()
+    initial = _ui(first)
+    assert not any(block["items"] for block in initial["blocks"] if block["type"] == "catalog")
+    assert initial["stage"] == "shopping" and not initial["bundles"]
+    second = (
+        await _chat(
+            shop.browsers.first,
+            browser,
+            "那我接受三层卷纸好了，别的条件不变。",
+            shop=shop,
+            plan={
+                "tool": "search_products",
+                "arguments": {"query": "纸品湿巾", "group_by_model": True},
+            },
+        )
+    ).json()
+    candidates = next(
+        block["items"] for block in _ui(second)["blocks"] if block["type"] == "catalog"
+    )
+    assert candidates
+    assert all(
+        item["attributes"]["类型"] == "卷纸" and item["attributes"]["层数"] == "3层"
+        for item in candidates
+    )
+    assert all(item["unit_price_minor"] <= 10000 for item in candidates)
+
+
+async def test_explicit_retained_axes_and_original_requirements_override_incomplete_reselection(
+    shop: ShopHttp, _catalog: VirtualCatalog
+) -> None:
+    browser = await _boot(shop.browsers.first)
+    turns = [
+        ("我在找28厘米铁锅，400元以内，帮我挑两款看看。", "铁锅"),
+        ("材质换成不粘的，尺寸和预算都不改。", "不粘"),
+        ("想了下，还是铁锅好，回到原来的要求。", "铁锅"),
+    ]
+    for message, material in turns:
+        data = (
+            await _chat(
+                shop.browsers.first,
+                browser,
+                message,
+                shop=shop,
+                plan={
+                    "tool": "search_products",
+                    "arguments": {
+                        "query": "锅具",
+                        "attributes": {
+                            "尺寸": ["30cm"],
+                            "材质": ["铁锅" if material == "不粘" else "不粘"],
+                        },
+                        "max_price": 1000,
+                        "group_by_model": True,
+                    },
+                },
+            )
+        ).json()
+        items = next(block["items"] for block in _ui(data)["blocks"] if block["type"] == "catalog")
+        assert items
+        assert all(
+            item["attributes"]["尺寸"] == "28cm" and item["attributes"]["材质"] == material
+            for item in items
+        )
+        assert all(item["unit_price_minor"] <= 40000 for item in items)
+
+
+def test_retained_constraints_stop_at_a_different_product_or_unrelated_turn() -> None:
+    categories = VirtualCatalog().taxonomy().categories
+    original = "我在找28厘米铁锅，400元以内，帮我挑两款看看。"
+    revision = "材质换成不粘的，尺寸和预算都不改。"
+    for detour in ("请给我找一台手机。", "今天天气真好。"):
+        result = retained_search_scope(revision, categories, [original, detour])
+        assert not result or result[0].name != "锅具"
+    assert retained_search_scope("我要找智能手机。", categories, [original]) is None
+
+
+async def test_explicit_letter_size_and_material_revision_survive_wrong_planner_filters(
+    shop: ShopHttp, _catalog: VirtualCatalog
+) -> None:
+    browser = await _boot(shop.browsers.first)
+    turns = [
+        ("给狗买橡胶材质的宠物玩具，M号就行，一个40块以内。", "M"),
+        ("我刚确认尺码弄错了，需要L号。还是橡胶材质，最多40。", "L"),
+    ]
+    for message, size in turns:
+        data = (
+            await _chat(
+                shop.browsers.first,
+                browser,
+                message,
+                shop=shop,
+                plan={
+                    "tool": "search_products",
+                    "arguments": {
+                        "query": "宠物玩具",
+                        "attributes": {"尺码": ["S"], "材质": ["毛绒"]},
+                        "max_price": 200,
+                    },
+                },
+            )
+        ).json()
+        items = next(block["items"] for block in _ui(data)["blocks"] if block["type"] == "catalog")
+        assert items
+        assert all(
+            item["attributes"]["尺码"] == size and item["attributes"]["材质"] == "橡胶"
+            for item in items
+        )
+        assert all(item["unit_price_minor"] <= 4000 for item in items)
+
+
+def test_letter_size_requires_local_scope_and_explicit_classifier() -> None:
+    categories = VirtualCatalog().taxonomy().categories
+    category = next(c for c in categories if c.name == "宠物玩具")
+    original = "给狗买橡胶材质的宠物玩具，M号就行，一个40块以内。"
+    assert not constrain_search(category, "M", None)[1]
+    assert retained_search_scope("L号", categories, [original]) is None
+    assert (
+        "尺码"
+        not in constrain_search(category, "给狗买橡胶材质的宠物玩具，给我买双鞋，M号就行。", None)[
+            1
+        ]
+    )
+    assert (
+        "尺码"
+        not in constrain_search(category, "给狗买橡胶材质的宠物玩具，M号或者L号都可以。", None)[1]
+    )
+    revision = "我刚确认尺码弄错了，需要L号。还是橡胶材质，最多40。"
+    assert not retained_search_scope(revision, categories, [original, "给我找一部手机。"])

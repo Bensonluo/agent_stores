@@ -395,6 +395,10 @@ async def test_two_workers_share_one_pace_and_pause_after_errors(
     path = tmp_path / "partial.jsonl"
     rows = await run.collect(cases, checkpoint=path, stop_after_errors=2)
     assert peak == 2 and len(budgets) == 1 and 2 <= len(rows) <= 3
+    import time
+
+    (shared_pace,) = budgets
+    assert shared_pace.next_start >= time.monotonic() + 29
     assert len(run.read_checkpoint(path)) == len(rows)
     completed = await run.collect(cases, checkpoint=path, resume=True)
     assert len(completed) == len(cases)

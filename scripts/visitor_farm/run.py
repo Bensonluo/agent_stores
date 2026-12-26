@@ -11,7 +11,7 @@ from pathlib import Path
 import httpx
 
 from .archive import RunArchive
-from .cases import Journey, load_journeys, signature
+from .cases import MAX_BATCH_CASES, Journey, load_journeys, signature
 from .grading import grade, render, summarize
 from .transport import BASE, ROOT, Pace, Row, play
 
@@ -57,7 +57,7 @@ async def _collect(
     stop_after_errors: int,
     archive: RunArchive | None,
 ) -> list[Row]:
-    if workers != 2 or not 1 <= len(cases) <= 200:
+    if workers != 2 or not 1 <= len(cases) <= MAX_BATCH_CASES:
         raise ValueError("Invalid visitor run size")
     if len({case.id for case in cases}) != len(cases):
         raise ValueError("Duplicate visitor case")
@@ -112,7 +112,11 @@ async def _collect(
             result = grade(case, row)
             errors = errors + 1 if result["status"] == "error" else 0
             if errors:
-                pace.defer(min(30, 5 * errors))
+                # The API can encode an upstream model throttle as a stream
+                # failure rather than an HTTP 429. Cool down both workers
+                # before another journey consumes a model call.
+                provider_interruption = row.get("error") in {"ExternalServiceError", "TimeoutError"}
+                pace.defer(min(60, 30 * errors) if provider_interruption else min(30, 5 * errors))
             if stop_after_errors and errors >= stop_after_errors:
                 paused = True
             print(
@@ -210,6 +214,13 @@ async def main(args: argparse.Namespace) -> int:
         selected = sample(cases, args.limit)
         if not selected:
             raise ValueError("No matching journeys")
+        if len(selected) > MAX_BATCH_CASES and not args.regrade:
+            print(
+                f"Maximum {MAX_BATCH_CASES} journeys per live batch. Choose --cases, --category or --limit.",
+                file=sys.stderr,
+            )
+            return 2
+        cancelled = False
         archive = None
         if args.regrade:
             saved = read_checkpoint(args.checkpoint)
@@ -220,9 +231,17 @@ async def main(args: argparse.Namespace) -> int:
                 f"Local Docker, two paced workers, {len(selected)} journeys, at most {sum(len(c.turns) for c in selected)} steps. Model calls may incur costs.",
                 flush=True,
             )
-            rows = await collect(
-                selected, 2, args.checkpoint, args.resume, args.stop_after_errors, archive
-            )
+            try:
+                rows = await collect(
+                    selected, 2, args.checkpoint, args.resume, args.stop_after_errors, archive
+                )
+            except asyncio.CancelledError:
+                # Ctrl-C cancels in-flight requests and stops assigning new
+                # journeys. Finalize only completed receipts; event records
+                # still locate the interrupted step.
+                cancelled = True
+                saved = read_checkpoint(archive.path / "results.jsonl")
+                rows = [saved[case.id] for case in selected if case.id in saved]
         completed = {r["id"] for r in rows}
         report = summarize([c for c in selected if c.id in completed], rows)
         report["not_run"] = [c.id for c in selected if c.id not in completed]
@@ -231,6 +250,8 @@ async def main(args: argparse.Namespace) -> int:
             report["notes"] = [message]
             print(message)
         if archive:
+            if cancelled:
+                report.setdefault("notes", []).append("用户主动停止，未继续发送请求。")
             archive.finish(report, previous=previous)
         if args.json:
             Path(args.json).write_text(
@@ -241,6 +262,8 @@ async def main(args: argparse.Namespace) -> int:
 
             args.html.write_text(html_report(report), encoding="utf-8")
         print(render(report))
+        if cancelled:
+            return 130
         if (
             report["not_run"]
             or report["error"]

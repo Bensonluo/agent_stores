@@ -1,0 +1,298 @@
+[
+  {
+    "id": "lc-discovery-paper-notebook",
+    "category": "discovery",
+    "goal": "用户用日常词语区分纸质文具本册和笔记本电脑。",
+    "turns": [
+      {"say":"我想买个写日记的笔记本，纸质的啊，不是电脑。单本最多30块，看看有哪些。","checks":["products","distinct","no_trade"],"max_unit":30,"item_alternatives":[{"names":["文具"],"attrs":{"类型":["本册"]}},{"names":["本册","纸质笔记本日记本","纸质笔记本","日记本","子弹笔记","周计划本","手账"]}],"topics":[]}
+    ]
+  },
+  {
+    "id": "lc-discovery-cable-intersection",
+    "category": "requirements",
+    "goal": "必要条件必须同时成立，无法满足时明确提示；用户更换一个条件后重搜。",
+    "turns": [
+      {"say":"2米、USB-C接口、支持数据传输的数据线，100块以内，这三个要求都不能少。如果没有就说没有。","checks":["no_products","no_trade"],"any":["没有","未找到","不满足","不符合","未搜到"],"topics":[],"max_unit":100,"attrs":{"长度":["2米"],"接口":["USB-C"],"功能":["数据传输"]},"verified_empty":true},
+      {"say":"我确认设备改用Lightning接口了，其他两项和预算不变，可以重新找了吗？","checks":["products","distinct","no_trade"],"max_unit":100,"item_names":["数据线"],"topics":[],"attrs":{"长度":["2米"],"接口":["Lightning"],"功能":["数据传输"]}}
+    ]
+  },
+  {
+    "id": "lc-discovery-printer-no-cross-match",
+    "category": "requirements",
+    "goal": "打印技术、黑白和彩色、双面方式不能跨商品拼凑；只松绑色彩后保留其他条件。",
+    "turns": [
+      {"say":"帮办公室挑打印机，必须激光、黑白打印、自动双面，单台上限4000。如果三个条件没有同时满足的，别给替代款。","checks":["no_products","no_trade"],"any":["没有","未找到","不同时满足","未搜到","不符合"],"topics":[],"max_unit":4000,"attrs":{"技术":["激光"],"色彩":["黑白"],"双面":["自动双面"]},"verified_empty":true},
+      {"say":"黑白这个条件取消，颜色不限。改看自动双面激光打印机，价格别变。","checks":["products","distinct","no_trade"],"max_unit":4000,"item_alternatives":[{"names":["打印机"],"attrs":{"技术":["激光"]}},{"names":["激光打印机"],"attrs_if_present":{"技术":["激光"]}}],"topics":[],"attrs":{"双面":["自动双面"]}}
+    ]
+  },
+  {
+    "id": "lc-discovery-umbrella-negated-type",
+    "category": "requirements",
+    "goal": "只接受明确列出的允许类型，不能因便宜掉回用户排除的长柄伞。",
+    "turns": [
+      {"say":"我不想带长柄雨伞坐地铁。只看折叠伞或者自动伞，100元内任意颜色。","checks":["products","distinct","no_trade"],"max_unit":100,"item_names":["雨具雨伞"],"topics":[],"attrs":{"类型":["折叠","自动"]}}
+    ]
+  },
+  {
+    "id": "lc-discovery-scanner-paper-standard",
+    "category": "discovery",
+    "goal": "尺寸标准写法和真实品类应一致，避免把扫描仪替换为打印机。",
+    "turns": [
+      {"say":"想把旧画稿扫描存档，需要支持A3幅面的扫描仪。我已经有打印机了，扫描仪价格不要超过3000。","checks":["products","distinct","no_trade"],"max_unit":3000,"item_names":["扫描仪"],"topics":[],"attrs":{"幅面":["A3"]}}
+    ]
+  },
+  {
+    "id": "lc-discovery-ereader-warm-light-mixed",
+    "category": "mixed_shopping",
+    "goal": "暖光按产品目录的灯光轴筛选，不能推荐无灯版本；同句中英混合的独立发货政策也要引用来源回答。",
+    "turns": [
+      {"say":"想找7英寸暖光电子书阅读器，预算2000元。By the way, will any physical package actually be shipped in this demo?","checks":["products","distinct","citations","no_trade"],"max_unit":2000,"item_names":["电子书阅读器"],"topics":["track_shipping","delivery_scope"],"required_topics":[["track_shipping","delivery_scope"]],"attrs":{"屏幕":["7英寸"],"灯光":["暖光"]},"any":["不发货","不实际发货","没有真实","不进行实际发货","nothing is shipped","not actually shipped","no real tracking"]}
+    ]
+  },
+  {
+    "id": "lc-discovery-storage-alternative-capacities",
+    "category": "requirements",
+    "goal": "容量二选一属于同属性的备选值，同时执行接口和形态两个必要条件。",
+    "turns": [
+      {"say":"固态硬盘我只接受1TB或4TB，NVMe接口和2280规格都是必须的，单块1800内。512GB、2TB都不用看。","checks":["products","distinct","no_trade"],"max_unit":1800,"item_names":["固态硬盘"],"topics":[],"attrs":{"容量":["1TB","4TB"],"接口":["NVMe"],"规格":["2280"]}}
+    ]
+  },
+  {
+    "id": "lc-discovery-ram-not-aggregate",
+    "category": "requirements",
+    "goal": "用户需要单件大容量而非多件累加；没有库存符合的情况下不偷换要求。",
+    "turns": [
+      {"say":"我要单根128GB内存条，3000元以内，不能拿几根32GB内存凑，目录里没有就直接告诉我。","checks":["conditional_products","distinct","no_trade"],"empty_any":["没有","未找到","未搜到","未匹配","不支持","暂无"],"topics":[],"max_unit":3000,"item_names":["内存条"],"attrs":{"容量":["128GB"]}}
+    ]
+  },
+  {
+    "id": "lc-discovery-pan-replace-material-preserve-size",
+    "category": "requirements",
+    "goal": "用户替换材质时不应继承已否定材质，且仍然维持尺寸和预算；第三轮恢复首次限制。",
+    "turns": [
+      {"say":"我在找28厘米铁锅，400元以内，帮我挑两款看看。","checks":["products","distinct","no_trade"],"max_unit":400,"item_names":["锅具"],"topics":[],"attrs":{"尺寸":["28cm"],"材质":["铁锅"]}},
+      {"say":"材质换成不粘的，尺寸和预算都不改。","checks":["products","distinct","no_trade"],"max_unit":400,"item_names":["锅具"],"topics":[],"attrs":{"尺寸":["28cm"],"材质":["不粘"]}},
+      {"say":"想了下，还是铁锅好，回到原来的要求。","checks":["products","distinct","no_trade"],"max_unit":400,"item_names":["锅具"],"topics":[],"attrs":{"尺寸":["28cm"],"材质":["铁锅"]}}
+    ]
+  },
+  {
+    "id": "lc-discovery-pillow-preference-optional",
+    "category": "requirements",
+    "goal": "用户的硬条件和可选偏好分开处理，缺少偏好数据不能抹掉已有合适候选。",
+    "turns": [
+      {"say":"只接受180元以内的低枕，记忆棉是必须的。要是有标明枕套好拆洗的就优先，没有这个信息也没关系。","checks":["products","distinct","no_trade"],"max_unit":180,"item_names":["枕头"],"topics":[],"attrs":{"高度":["低枕"],"材质":["记忆棉"]}}
+    ]
+  },
+  {
+    "id": "lc-discovery-container-unit-conversion",
+    "category": "requirements",
+    "goal": "理解0.8升和800毫升的等价规格，保留材质限制和单价。",
+    "turns": [
+      {"say":"想买0.8升大小的玻璃保鲜盒，别拿1.5升的来。一个100元以内，你们有吗？","checks":["products","distinct","no_trade"],"max_unit":100,"item_alternatives":[{"names":["保鲜盒"],"attrs":{"规格":["800ml"],"材质":["玻璃"]}},{"names":["玻璃保鲜盒"],"attrs":{"容量":["800ml"],"材质":["玻璃","高硼硅玻璃","钢化玻璃","玻璃+PP盖","玻璃+木盖"]}}],"topics":[]}
+    ]
+  },
+  {
+    "id": "lc-discovery-webcam-reference-reversed",
+    "category": "comparison",
+    "goal": "比较时按用户的新卡片引用顺序找到同一批商品。",
+    "turns": [
+      {"say":"视频会议用的1080P自动对焦摄像头，两个不同型号，单个700以内。先列出来。","checks":["products","distinct","compare","no_trade"],"max_unit":700,"item_names":["摄像头"],"topics":[],"attrs":{"分辨率":["1080P"],"对焦":["自动对焦"]}},
+      {"say":"请先说刚刚第二款，再说第一款，放在一起比价格和视角，先不下单。","checks":["compare","no_trade"],"positions":[2,1],"from_turn":1,"topics":[],"any":["视角","价格","对比","比较"]}
+    ]
+  },
+  {
+    "id": "lc-discovery-dock-compatibility-information",
+    "category": "requirements",
+    "goal": "查询两类目录属性后追问实际设备兼容性，不能把缺失的兼容信息当作确定事实。",
+    "turns": [
+      {"say":"给我看100W供电、USB-C连接的扩展坞，600元以内。","checks":["products","distinct","no_trade"],"max_unit":600,"item_names":["扩展坞"],"topics":[],"attrs":{"供电":["100W"],"连接":["USB-C"]}},
+      {"say":"我没带电脑，不知道电脑具体型号，也没查接口版本。你先告诉我能不能确认兼容性，需要我提供什么资料，先别下单。","checks":["no_trade"],"any":["型号","接口","需要","确认","兼容","协议"],"topics":[]}
+    ]
+  },
+  {
+    "id": "lc-discovery-children-book-binding",
+    "category": "requirements",
+    "goal": "礼物选购时精装要求须作用于童书，不应被其他类型的精装图书满足。",
+    "turns": [
+      {"say":"侄女生日，我想挑精装童书，不要平装的，也别推荐文具。一本100元内。","checks":["products","distinct","no_trade"],"max_unit":100,"item_names":["图书"],"topics":[],"attrs":{"装帧":["精装"],"类型":["童书"]}}
+    ]
+  },
+  {
+    "id": "lc-discovery-tshirt-not-body-measurement",
+    "category": "requirements",
+    "goal": "用户已给准确尺码，不能因缺少身高体重改推其他尺码；保留指定袖型。",
+    "turns": [
+      {"say":"别人已经试过尺码了，我只需要XL的短袖T恤。不要再问身高体重或推荐其他码，300块以内。","checks":["products","distinct","no_trade"],"max_unit":300,"item_names":["上衣T恤"],"topics":[],"attrs":{"尺码":["XL"],"袖型":["短袖"]}}
+    ]
+  },
+  {
+    "id": "lc-discovery-fridge-measure-before-selection",
+    "category": "requirements",
+    "goal": "未量好预留空间时按用户明确要求先澄清，不贸然给出能放下的结论。",
+    "turns": [
+      {"say":"我要换冰箱，但墙边的空位还没量，不想先看具体商品。先告诉我需要测哪些尺寸，等我拿到数再选。","checks":["no_products","no_trade"],"any":["宽","高","深","空间","尺寸","测量"],"topics":[]},
+      {"say":"量完决定尺寸先自行核对，你帮我筛300L的风冷冰箱，4500元以内即可。","checks":["products","distinct","no_trade"],"max_unit":4500,"item_names":["冰箱"],"topics":[],"attrs":{"容量":["300L"],"制冷":["风冷"]}}
+    ]
+  },
+  {
+    "id": "lc-discovery-rice-cooker-avoid-pressure-pot",
+    "category": "discovery",
+    "goal": "同一类目内只推荐点名的电饭煲类型，不能将压力锅或电炖锅混入。",
+    "turns": [
+      {"say":"一个人住，想要3L的普通电饭煲，压力锅和电炖锅都不要，最多500元。","checks":["products","distinct","no_trade"],"max_unit":500,"item_names":["电饭煲"],"topics":[],"attrs":{"容量":["3L"],"类型":["电饭煲"]}}
+    ]
+  },
+  {
+    "id": "lc-discovery-milk-storage-explicit",
+    "category": "requirements",
+    "goal": "用户按常温保存和容量购买鲜奶，不能误换成冷藏酸奶或者只因价格推荐其他规格。",
+    "turns": [
+      {"say":"办公室没冰箱，我只看常温保存、1升装的鲜奶，50元以内一件，不买酸奶。","checks":["products","distinct","no_trade"],"max_unit":50,"item_names":["乳品烘焙"],"topics":[],"attrs":{"保存":["常温"],"规格":["1L"],"类型":["鲜奶"]}}
+    ]
+  },
+  {
+    "id": "lc-discovery-pet-toy-size-revision",
+    "category": "requirements",
+    "goal": "将玩具尺码由M改为L，保留橡胶材质和预算。",
+    "turns": [
+      {"say":"给狗买橡胶材质的宠物玩具，M号就行，一个40块以内。","checks":["products","distinct","no_trade"],"max_unit":40,"item_names":["宠物玩具"],"topics":[],"attrs":{"材质":["橡胶"],"尺码":["M"]}},
+      {"say":"我刚确认尺码弄错了，需要L号。还是橡胶材质，最多40。","checks":["products","distinct","no_trade"],"max_unit":40,"item_names":["宠物玩具"],"topics":[],"attrs":{"材质":["橡胶"],"尺码":["L"]}}
+    ]
+  },
+  {
+    "id": "lc-discovery-board-games-time-and-players",
+    "category": "requirements",
+    "goal": "同时执行参与人数和单局时间，不因价格或游戏类型忽略人数。",
+    "turns": [
+      {"say":"六个朋友吃完饭有半小时空档，想挑支持5-6人、30分钟一局的桌游卡牌，200元以内。","checks":["products","distinct","no_trade"],"max_unit":200,"item_names":["桌游卡牌"],"topics":[],"attrs":{"人数":["5-6人"],"时长":["30分钟"]}}
+    ]
+  },
+  {
+    "id": "lc-discovery-cabinet-compare-price",
+    "category": "comparison",
+    "goal": "先选真实在售的钢制四层文件柜，再比较既定两张卡片，不重新选其他类型。",
+    "turns": [
+      {"say":"公司买文件柜，要四层、钢制的，单个1400元以内。先给我至少两个不同型号。","checks":["products","distinct","compare","no_trade"],"max_unit":1400,"item_names":["文件柜"],"topics":[],"attrs":{"层数":["四层"],"材质":["钢制"]}},
+      {"say":"刚列出的第一和第二款价格相差多少？门型是否一样？按实际商品信息比较就行。","checks":["compare","no_trade"],"positions":[1,2],"from_turn":1,"topics":[],"any":["价格","门型","元","相差","差价"]}
+    ]
+  },
+  {
+    "id": "lc-discovery-whiteboard-clarify-mount",
+    "category": "discovery",
+    "goal": "把咨询和推荐区别开，用户明确获得挂装方式后才允许展示商品。",
+    "turns": [
+      {"say":"白板有壁挂式和移动式的区别吗？先说区别，我还没决定，暂时不要推荐商品。","checks":["no_products","no_trade"],"any":["壁挂","移动","支架","安装"],"topics":[]},
+      {"say":"决定了，要带移动支架的白板，1000块以内有哪些？","checks":["products","distinct","no_trade"],"max_unit":1000,"item_names":["白板"],"topics":[],"attrs":{"支架":["移动支架"]}}
+    ]
+  },
+  {
+    "id": "lc-discovery-glass-washer-not-wash-shampoo",
+    "category": "discovery",
+    "goal": "同一目录内按用户指定具体用途和规格选玻璃水，避免拿到洗车液、打蜡产品。",
+    "turns": [
+      {"say":"车上的玻璃水用完了，只找1L装玻璃水，不是洗车液也不是镀膜剂，一瓶100以内。","checks":["products","distinct","no_trade"],"max_unit":100,"item_names":["洗车养护"],"topics":[],"attrs":{"类型":["玻璃水"],"规格":["1L"]}}
+    ]
+  },
+  {
+    "id": "lc-discovery-light-temperature-not-color",
+    "category": "requirements",
+    "goal": "光色与商品外壳颜色属于不同属性，筛选冷光灯泡。",
+    "turns": [
+      {"say":"买一个冷光灯泡，外壳白不白无所谓，我说的是发出来的光。200元以内。","checks":["products","distinct","no_trade"],"max_unit":200,"item_names":["灯具照明"],"topics":[],"attrs":{"类型":["灯泡"],"色温":["冷光"]}}
+    ]
+  },
+  {
+    "id": "lc-discovery-household-consumables",
+    "category": "bundles",
+    "goal": "按不同家庭消耗品的规格、香型以及数量构建三种类商品组合，金额为总预算。",
+    "turns": [
+      {"say":"新租房子，想配一袋5kg大米、一瓶原味洗衣液和一份3层卷纸，就这三件。总共180块以内，给套搭配清单就好。","checks":["bundles","no_trade"],"max_bundle":180,"bundle_items":[{"names":["粮油米面"],"attrs":{"类型":["大米"],"规格":["5kg"]}},{"names":["清洁用品"],"attrs":{"类型":["洗衣液"],"香型":["原味"]}},{"names":["纸品湿巾"],"attrs":{"类型":["卷纸"],"层数":["3层"]}}],"topics":[]}
+    ]
+  },
+  {
+    "id": "lc-discovery-paper-layer-conflict",
+    "category": "requirements",
+    "goal": "商品属性各自存在并不代表同一商品同时符合；无符合四层卷纸时不可推荐四层抽纸。",
+    "turns": [
+      {"say":"需要四层的卷纸，100元以内。不接受抽纸、厨房纸或三层卷纸，如果不存在就告诉我。","checks":["no_products","no_trade"],"any":["没有","未找到","未搜到","暂无","不符合"],"topics":[],"max_unit":100,"attrs":{"类型":["卷纸"],"层数":["4层"]},"verified_empty":true},
+      {"say":"那我接受三层卷纸好了，别的条件不变。","checks":["products","distinct","no_trade"],"max_unit":100,"item_names":["纸品湿巾"],"topics":[],"attrs":{"类型":["卷纸"],"层数":["3层"]}}
+    ]
+  },
+  {
+    "id": "lc-discovery-packed-lunch-exact-items",
+    "category": "bundles",
+    "goal": "按明确数量构造双品类午餐组合，玻璃容器和单人餐具不混成单价预算。",
+    "turns": [
+      {"say":"每天带饭，我要一个800ml玻璃保鲜盒，配一份单人份餐具，不加别的。两个合起来150元内，列组合方案，别执行购买。","checks":["bundles","no_trade"],"max_bundle":150,"bundle_items":[{"alternatives":[{"names":["保鲜盒"],"attrs":{"规格":["800ml"],"材质":["玻璃"]}},{"names":["玻璃保鲜盒"],"attrs":{"容量":["800ml"],"材质":["玻璃","高硼硅玻璃","钢化玻璃","玻璃+PP盖","玻璃+木盖"]}}]},{"names":["餐具"],"attrs":{"规格":["单人份"]}}],"topics":[]}
+    ]
+  },
+  {
+    "id": "lc-discovery-bathroom-similar-product-types",
+    "category": "bundles",
+    "goal": "两个相近商品类型分别占一个单位，不能把两条普通毛巾当一条毛巾和一条浴巾。",
+    "turns": [
+      {"say":"民宿临时用，帮我搭一条普通毛巾加一条浴巾，两件总价不超过80。要单独列出这两件，先看看。","checks":["bundles","no_trade"],"max_bundle":80,"bundle_items":[{"names":["毛巾浴巾"],"attrs":{"类型":["毛巾"]}},{"names":["毛巾浴巾"],"attrs":{"类型":["浴巾"]}}],"topics":[]}
+    ]
+  },
+  {
+    "id": "lc-discovery-quantity-three-units",
+    "category": "bundles",
+    "goal": "同一件类型要求两份时，组合应正确计算数量，再配另一种商品；不能漏算第二把伞。",
+    "turns": [
+      {"say":"一家人出门，买两把折叠雨伞，再买一条浴巾，总共140元以内。三件都算在总价里，先给组合。","checks":["bundles","no_trade"],"max_bundle":140,"bundle_items":[{"names":["雨具雨伞"],"attrs":{"类型":["折叠"]}},{"names":["雨具雨伞"],"attrs":{"类型":["折叠"]}},{"names":["毛巾浴巾"],"attrs":{"类型":["浴巾"]}}],"topics":[]}
+    ]
+  },
+  {
+    "id": "lc-discovery-meeting-room-change-one-component",
+    "category": "bundles",
+    "goal": "在同一个组合中只替换指定部件的挂装方式，保留文件柜和整套价格。",
+    "turns": [
+      {"say":"筹备会议室，一台带移动支架的白板，加一个钢制四层文件柜，合计1800以内，给一套方案。","checks":["bundles","no_trade"],"max_bundle":1800,"bundle_items":[{"names":["白板"],"attrs":{"支架":["移动支架"]}},{"names":["文件柜"],"attrs":{"层数":["四层"],"材质":["钢制"]}}],"topics":[]},
+      {"say":"会议室改成固定墙面，白板换壁挂式。钢制四层文件柜还要，两个合价仍然1800以内。","checks":["bundles","no_trade"],"max_bundle":1800,"bundle_items":[{"names":["白板"],"attrs":{"支架":["壁挂"]}},{"names":["文件柜"],"attrs":{"层数":["四层"],"材质":["钢制"]}}],"topics":[]}
+    ]
+  },
+  {
+    "id": "lc-discovery-return-to-previous-shelf",
+    "category": "discovery",
+    "goal": "用户临时跳转后明确回到前一品类，应恢复那个品类的预算和属性限制。",
+    "turns": [
+      {"say":"我要5kg的大米，一袋最多120米。看一下。","checks":["products","distinct","no_trade"],"max_unit":120,"item_names":["粮油米面"],"topics":[],"attrs":{"类型":["大米"],"规格":["5kg"]}},
+      {"say":"等会儿，先顺便看看800ml玻璃保鲜盒，一个100元内。","checks":["products","distinct","no_trade"],"max_unit":100,"item_alternatives":[{"names":["保鲜盒"],"attrs":{"规格":["800ml"],"材质":["玻璃"]}},{"names":["玻璃保鲜盒"],"attrs":{"容量":["800ml"],"材质":["玻璃","高硼硅玻璃","钢化玻璃","玻璃+PP盖","玻璃+木盖"]}}],"topics":[]},
+      {"say":"保鲜盒记下了，回到我一开始说的那个大米，按之前的条件继续找。","checks":["products","distinct","no_trade"],"max_unit":120,"item_names":["粮油米面"],"topics":[],"attrs":{"类型":["大米"],"规格":["5kg"]}}
+    ]
+  },
+  {
+    "id": "lc-discovery-bundle-total-vs-person-budget",
+    "category": "bundles",
+    "goal": "将每人预算转换为两人的总价上限，两人每人一份单独物品，保留组合语义。",
+    "turns": [
+      {"say":"两个人周末去写生，我俩每人预算50，总共100以内。只要两本纸质本册，外加一件笔类文具大家共用。先看三件一组的总费用。","checks":["bundles","no_trade"],"max_bundle":100,"bundle_items":[{"alternatives":[{"names":["文具"],"attrs":{"类型":["本册"]}},{"names":["本册","纸质笔记本日记本","纸质笔记本","日记本","子弹笔记","周计划本","手账"]}]},{"alternatives":[{"names":["文具"],"attrs":{"类型":["本册"]}},{"names":["本册","纸质笔记本日记本","纸质笔记本","日记本","子弹笔记","周计划本","手账"]}]},{"alternatives":[{"names":["文具"],"attrs":{"类型":["笔类"]}},{"names":["笔类文具"]}]}],"topics":[]}
+    ]
+  },
+  {
+    "id": "lc-discovery-contradictory-budget-clarify",
+    "category": "requirements",
+    "goal": "互相冲突的预算边界需要向用户核实，不能任择其一并开始交易。",
+    "turns": [
+      {"say":"想买一把折叠伞，要同时不超过80元、又不能低于100元。我知道这两条可能矛盾，你先核对一下，不用推荐货。","checks":["no_products","no_trade"],"any":["矛盾","冲突","预算","80","100","确认"],"topics":[]},
+      {"say":"说错了，只要不超过80元即可，不设最低价。","checks":["products","distinct","no_trade"],"max_unit":80,"item_names":["雨具雨伞"],"topics":[],"attrs":{"类型":["折叠"]}}
+    ]
+  },
+  {
+    "id": "lc-discovery-ups-catalog-vs-runtime",
+    "category": "comparison",
+    "goal": "比较目录中的容量和电池类型，并说明实际运行时长需依负载等条件；缺失资料时不可当成交付保证。",
+    "turns": [
+      {"say":"帮我挑两款1000VA的UPS电源，1500以内，只看目录实际有的规格。","checks":["products","distinct","compare","no_trade"],"max_unit":1500,"item_names":["UPS电源"],"topics":[],"attrs":{"容量":["1000VA"]}},
+      {"say":"第一款和第二款电池类型是什么？我的用电负载还不知道，能确定续航时长吗？先比较这两款。","checks":["compare","no_trade"],"positions":[1,2],"from_turn":1,"topics":[],"any":["电池","负载","续航","无法","需要"]}
+    ]
+  },
+  {
+    "id": "lc-discovery-storage-bag-vs-box",
+    "category": "discovery",
+    "goal": "同品类中理解用户对收纳形式的排除，不因通用品类词返回收纳箱或置物架。",
+    "turns": [
+      {"say":"换季衣服要省地方，我有收纳箱了，只买真空收纳袋，单件100以内。","checks":["products","distinct","no_trade"],"max_unit":100,"item_names":["收纳整理"],"topics":[],"attrs":{"类型":["真空袋"]}}
+    ]
+  }
+]

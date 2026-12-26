@@ -1,5 +1,6 @@
 """Exercise the visitor CLI's archive, offline review, and fresh replay entirely in tmp_path."""
 
+import asyncio
 import json
 import sys
 from collections.abc import AsyncIterator
@@ -119,6 +120,19 @@ def read(path: Path) -> Any:
 
 def lines(path: Path) -> list[dict[str, Any]]:
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+
+async def test_cancelled_run_finalizes_partial_evidence(trial: Trial) -> None:
+    async def interrupt(*_args: Any) -> list[dict[str, Any]]:
+        raise asyncio.CancelledError
+
+    trial.patch.setattr(run, "collect", interrupt)
+    skipped = await trial.start(case("cancelled", QUESTION), expected=130)
+    report = read(skipped / "report.json")
+    assert report["not_run"] == ["cancelled"] and report["scenarios"] == 0
+    manifest = read(skipped / "manifest.json")
+    assert manifest["state"] == "partial" and manifest["completed"] == 0
+    assert (skipped / "index.html").exists()
 
 
 async def test_evidence_retains_conversation_and_distinguishes_unfinished_turns(

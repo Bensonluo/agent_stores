@@ -8,7 +8,7 @@ from typing import Any
 from app.services.dialogue.i18n import CLARIFY_WRITE_DEGRADED, GENERATION_FAILED, RETRIEVAL_DEGRADED
 from app.services.faq.guest_answers import GUEST_FAQ_ANSWERS
 
-from .cases import Journey, ProductNeed, Turn, signature
+from .cases import Journey, ProductNeed, ProductNeedAlternatives, ProductSelection, Turn, signature
 from .transport import Row
 
 _ERROR_TEXT = (
@@ -145,7 +145,9 @@ def _preview_checks(source: Row, current: Row) -> tuple[list[str], list[str]]:
     return [], []
 
 
-def _matches_need(item: Row, need: ProductNeed) -> bool:
+def _matches_need(item: Row, need: ProductSelection) -> bool:
+    if isinstance(need, ProductNeedAlternatives):
+        return any(_matches_need(item, alternative) for alternative in need.alternatives)
     attrs = item.get("attributes") or {}
     names = [str(item.get("name", "")).casefold()]
     names.extend(
@@ -160,13 +162,20 @@ def _matches_need(item: Row, need: ProductNeed) -> bool:
             return bool(re.search(r"(?<![a-z0-9])" + re.escape(wanted) + r"$", name))
         return name.endswith(wanted)
 
-    return any(kind_matches(name, wanted) for name in names for wanted in need.names) and all(
-        attrs.get(key, "").casefold() in {value.casefold() for value in values}
-        for key, values in need.attrs.items()
+    return (
+        any(kind_matches(name, wanted) for name in names for wanted in need.names)
+        and all(
+            attrs.get(key, "").casefold() in {value.casefold() for value in values}
+            for key, values in need.attrs.items()
+        )
+        and all(
+            key not in attrs or attrs[key].casefold() in {value.casefold() for value in values}
+            for key, values in need.attrs_if_present.items()
+        )
     )
 
 
-def _match_bundle(needs: Sequence[ProductNeed], units: Sequence[Row]) -> bool:
+def _match_bundle(needs: Sequence[ProductSelection], units: Sequence[Row]) -> bool:
     matched: dict[int, int] = {}
 
     def assign(need_index: int, visited: set[int]) -> bool:
@@ -273,9 +282,15 @@ def _policy_requirement_checks(step: Turn, current: Row) -> tuple[list[str], lis
         for item in current.get("items", [])
         if not item.get("requirement_conflicts")
         and (step.max_unit is None or item["unit_price_minor"] <= step.max_unit * 100)
+        and (not step.item_names or _matches_need(item, ProductNeed(names=step.item_names)))
+        and all(
+            item.get("attributes", {}).get(key, "").casefold()
+            in {value.casefold() for value in values}
+            for key, values in step.attrs.items()
+        )
         and (
-            not step.item_names
-            or _matches_need(item, ProductNeed(names=step.item_names, attrs=step.attrs))
+            not step.item_alternatives
+            or any(_matches_need(item, need) for need in step.item_alternatives)
         )
     }
     checked = current.get("policy_checks", [])
@@ -375,7 +390,7 @@ def _policy_checks(step: Turn, current: Row, text: str) -> tuple[list[str], list
             exact
             and len(sections) == 1
             and "citations" not in step.checks
-            and {"products", "bundles", "compare"}.intersection(step.checks)
+            and {"products", "conditional_products", "bundles", "compare"}.intersection(step.checks)
             and not any(current.get(k) for k in ("items", "bundles", "comparison"))
         ):
             failures.append("unrelated_policy:" + sorted(exact)[0])
@@ -389,7 +404,7 @@ def _policy_checks(step: Turn, current: Row, text: str) -> tuple[list[str], list
     if (
         not topics
         and "citations" not in step.checks
-        and {"products", "compare", "bundles"}.intersection(step.checks)
+        and {"products", "conditional_products", "compare", "bundles"}.intersection(step.checks)
     ):
         if current.get("has_policy_requirement") or current.get("policy_checks"):
             review.append("check_policy_gate")
@@ -446,7 +461,13 @@ def _step(step: Turn, current: Row, previous: list[Row]) -> tuple[list[str], lis
         review.append("expected_topic")
     if any(_has_hint(text, v) for v in step.none):
         review.append("unexpected_wording")
-    if catalog and {"products", "compare", "compared", "bundles"}.intersection(step.checks):
+    if catalog and {
+        "products",
+        "conditional_products",
+        "compare",
+        "compared",
+        "bundles",
+    }.intersection(step.checks):
         hard, soft = _sku_checks(step, current, text)
         failures.extend(hard)
         review.extend(soft)
@@ -481,6 +502,13 @@ def _step(step: Turn, current: Row, previous: list[Row]) -> tuple[list[str], lis
             failures.append("state_changed")
         if check == "products" and not shortlist:
             failures.append("missing_candidates")
+        if check == "conditional_products":
+            if plans or compared or (catalog and not shortlist):
+                failures.append("unrequested_candidates")
+            if not catalog and not any(_has_hint(text, hint) for hint in step.empty_any):
+                review.append("missing_empty_explanation")
+            if not catalog and (current.get("trace") or {}).get("cs.tool") != "end":
+                review.append("check_catalog_lookup")
         if check == "no_products" and (catalog or plans or compared):
             failures.append("unrequested_candidates")
         if check == "compare":
@@ -534,6 +562,10 @@ def _step(step: Turn, current: Row, previous: list[Row]) -> tuple[list[str], lis
         need = ProductNeed(names=step.item_names)
         if any(not _matches_need(item, need) for item in shortlist):
             failures.append("wrong_product_kind")
+    if step.item_alternatives and any(
+        not any(_matches_need(item, need) for need in step.item_alternatives) for item in shortlist
+    ):
+        failures.append("wrong_product_kind")
     for key, values in step.attrs.items():
         for item in shortlist:
             attrs = item["attributes"]
@@ -664,7 +696,7 @@ def grade(case: Journey, row: Row) -> Row:
 
 def summarize(cases: Sequence[Journey], rows: Sequence[Row]) -> Row:
     by_id = {r["id"]: r for r in rows}
-    if len(by_id) != len(rows) or set(by_id) != {c.id for c in cases} or not cases:
+    if len(by_id) != len(rows) or set(by_id) != {c.id for c in cases}:
         raise ValueError("Missing or duplicate results")
     results = [grade(c, by_id[c.id]) for c in cases]
     per_category: dict[str, Counter[str]] = defaultdict(Counter)
@@ -682,7 +714,7 @@ def summarize(cases: Sequence[Journey], rows: Sequence[Row]) -> Row:
         "completed_steps": sum(len(r["turns"]) for r in results),
         "messages": sum(not t.get("read") for r in results for t in r["turns"]),
         **{key: counts[key] for key in ("passed", "failed", "review", "error")},
-        "pass_rate": round(counts["passed"] / len(cases), 4),
+        "pass_rate": round(counts["passed"] / len(cases), 4) if cases else 0.0,
         "by_category": {k: dict(v) for k, v in per_category.items()},
         "repeated_answers": [
             {"count": len(refs), "example": text[:100], "turns": refs}
