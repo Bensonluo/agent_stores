@@ -5,6 +5,7 @@ All settings are loaded from environment variables with sensible defaults.
 """
 
 import os
+import re
 import secrets
 from functools import lru_cache
 from typing import Literal
@@ -834,6 +835,17 @@ class Settings(BaseSettings):
         case_sensitive=True,
         extra="ignore",
     )
+
+    @field_validator("ANTHROPIC_API_KEY")
+    @classmethod
+    def ignore_legacy_template_key(cls, value: str | None) -> str | None:
+        """Old copies of the sample environment must not activate a provider."""
+        key = (value or "").strip()
+        if not key or re.fullmatch(
+            r"(?:sk-ant-)?your[-_]anthropic[-_]api[-_]key(?:[-_]here)?", key, re.I
+        ):
+            return None
+        return key
 
     @field_validator("CORS_ORIGINS", mode="before")
     @classmethod

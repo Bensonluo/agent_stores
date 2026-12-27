@@ -136,7 +136,6 @@ services:
 
       # LLM API
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
-      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       GLM_API_KEY: ${GLM_API_KEY:-}
       GLM_MODEL: ${GLM_MODEL:-glm-5.3-flash}
       GLM_BASE_URL: ${GLM_BASE_URL:-https://open.bigmodel.cn/api/coding/paas/v4/}
@@ -177,7 +176,8 @@ services:
       GRAPH_RAG_COMMUNITY_ENABLED: ${GRAPH_RAG_COMMUNITY_ENABLED:-true}
 
       # Security
-      SECRET_KEY: ${SECRET_KEY:-development-secret-key-change-in-production}
+      # Let Settings generate a development key or require an explicit production key.
+      SECRET_KEY:
       ENVIRONMENT: ${ENVIRONMENT:-development}
 
       # CORS
