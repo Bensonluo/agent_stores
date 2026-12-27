@@ -1,6 +1,9 @@
 """Keep generated product lists in the order visitors see on the cards."""
 
 import re
+from typing import Annotated
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from app.models.schemas.commerce import CatalogItem
 
@@ -9,11 +12,81 @@ _SEPARATOR = re.compile(r"[\s:|-]+")
 _CIRCLED = "①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳"
 
 
+class _Recommendation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    sku_id: str = Field(min_length=1, max_length=128)
+    attributes: list[Annotated[str, Field(min_length=1, max_length=64)]] = Field(
+        default_factory=list, max_length=3
+    )
+
+
+class _Recommendations(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    recommendations: list[_Recommendation] = Field(max_length=3)
+
+
+def recommendation_payload(text: str) -> bool:
+    return '"recommendations"' in text or text.lstrip().startswith(("{", "```json"))
+
+
+def bound_recommendations(
+    text: str, items: list[CatalogItem], *, english: bool, budget_minor: int | None
+) -> str:
+    """Join model-chosen axes to one immutable candidate window.
+
+    Selection and attributes are references only. Names, amounts and values
+    are read together from the current SKU, including on a legacy prose reply.
+    """
+    choices: dict[str, list[str]] = {}
+    if recommendation_payload(text):
+        payload = text.strip().removeprefix("```json").removeprefix("```").removesuffix("```")
+        try:
+            parsed = _Recommendations.model_validate_json(payload, strict=True)
+        except ValidationError:
+            return ""
+        choices = {row.sku_id: row.attributes for row in parsed.recommendations}
+        if not choices or len(choices) != len(parsed.recommendations):
+            return ""
+    if len({i.sku_id for i in items}) != len(items):
+        return ""
+    rows = []
+    for item in items:
+        if choices and item.sku_id not in choices:
+            continue
+        if (
+            item.requirement_conflicts
+            or not item.available_quantity
+            or (budget_minor is not None and item.unit_price_minor > budget_minor)
+            or any(c.status == "conflict" for c in item.need_checks)
+        ):
+            continue
+        keys = choices.get(item.sku_id) or [
+            *(c.attribute for c in item.need_checks if c.status == "matched"),
+            *(c.attribute for c in item.requirement_conditions),
+            *item.attributes,
+        ]
+        facts = [
+            f"{key} · {item.attributes[key]}"
+            for key in list(dict.fromkeys(keys))[:3]
+            if key in item.attributes
+        ]
+        amount = item.unit_price_minor
+        price = f"¥{amount // 100}.{amount % 100:02d}"
+        name = item.name
+        if sum(other.name == name for other in items) > 1:
+            name = f"{name} [{item.sku_id}]"
+        row = " / ".join([name, price, *facts])
+        if any(c.status == "unknown" for c in item.need_checks):
+            row += " (some criteria unverified)" if english else "（部分条件待核实）"
+        rows.append(row)
+    return "\n".join(f"- {row}" for row in rows[:3])
+
+
 def _tokens(text: str) -> tuple[str, ...]:
     return tuple(re.findall(r"[\w-]+", text.casefold()))
 
 
-def _row_index(row: str, items: list[CatalogItem]) -> int | None:
+def catalog_row_index(row: str, items: list[CatalogItem]) -> int | None:
     # Match only complete tokens from the known SKU, full name or a unique
     # multi-part name prefix (some answers omit the final category noun).
     tokens = _tokens(row)
@@ -60,7 +133,7 @@ def align_catalog_rows(text: str, items: list[CatalogItem]) -> str:
             cursor += 1
             if cursor - start > len(items):
                 continue
-            index = _row_index(line, items)
+            index = catalog_row_index(line, items)
             if index is not None:
                 rows.append((index, line))
         if len(rows) < 2 or len({i for i, _ in rows}) != cursor - start:

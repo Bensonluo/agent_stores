@@ -1,5 +1,7 @@
 """Shopping requests can't mutate carts until the visitor chooses an item."""
 
+from typing import Any
+
 import pytest
 from sqlalchemy import select
 
@@ -30,8 +32,8 @@ async def test_unselected_search_result_and_preference_revision_leave_cart_uncha
         )
     purchase = await shop.service.start(owner)
 
-    def write(sku, version):
-        args = {"purchase_id": purchase.purchase_id, "expected_version": version}
+    def write(sku: str, version: int) -> dict[str, Any]:
+        args: dict[str, Any] = {"purchase_id": purchase.purchase_id, "expected_version": version}
         if tool == "edit_cart":
             args["edits"] = [{"operation": "add", "sku_id": sku, "quantity": 1}]
         else:

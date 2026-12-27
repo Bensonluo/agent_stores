@@ -12,10 +12,14 @@ import httpx
 
 from .archive import RunArchive
 from .cases import MAX_BATCH_CASES, Journey, load_journeys, signature
-from .grading import grade, render, summarize
+from .grading import error_kind, grade, render, summarize
 from .transport import BASE, ROOT, Pace, Row, play
 
 _LOCK_TARGET = Path(__file__)
+
+
+class NotReady(ValueError):
+    """A failed readiness check must not become a failed journey."""
 
 
 def read_checkpoint(path: Path) -> dict[str, Row]:
@@ -70,6 +74,7 @@ async def _collect(
         if case.id in rows and rows[case.id]["input"] != signature(case):
             raise ValueError(f"Changed inputs for {case.id}; use a fresh checkpoint")
         if case.id in rows and archive:
+            rows[case.id]["evidence_source"] = "checkpoint"
             archive.result(rows[case.id])
     queue = asyncio.Queue[Journey]()
     for case in cases:
@@ -78,9 +83,18 @@ async def _collect(
     if queue.empty():
         return [rows[c.id] for c in cases]
     async with httpx.AsyncClient(trust_env=False, timeout=10) as client:
-        ready = (await client.get(ROOT + "/ready")).raise_for_status().json()
-        if ready.get("status") != "ready" or ready.get("chat") != "initialized":
-            raise ValueError("Local visitor API not ready")
+        try:
+            ready = (await client.get(ROOT + "/ready")).raise_for_status().json()
+        except httpx.HTTPStatusError as exc:
+            raise NotReady(f"http_{exc.response.status_code}") from exc
+        except (httpx.HTTPError, ValueError) as exc:
+            raise NotReady(type(exc).__name__) from exc
+        if (
+            not isinstance(ready, dict)
+            or ready.get("status") != "ready"
+            or ready.get("chat") != "initialized"
+        ):
+            raise NotReady("not_ready")
     pace = Pace()
     count = len(cases) - queue.qsize()
     errors = 0
@@ -160,7 +174,8 @@ def sample(cases: Sequence[Journey], limit: int) -> list[Journey]:
 
 async def main(args: argparse.Namespace) -> int:
     try:
-        previous = {}
+        previous: Row = {}
+        verdicts: dict[str, str] = {}
         statuses = set(getattr(args, "prior_status", None) or [])
         if statuses and not args.from_run:
             raise ValueError("Archived verdicts require --from-run")
@@ -174,11 +189,9 @@ async def main(args: argparse.Namespace) -> int:
                 args.checkpoint = args.from_run / "results.jsonl"
             prior_report = args.from_run / "report.json"
             if prior_report.exists():
-                previous = {
-                    r["id"]: r["status"]
-                    for r in json.loads(prior_report.read_text(encoding="utf-8"))["results"]
-                }
-            if statuses and not previous:
+                previous = json.loads(prior_report.read_text(encoding="utf-8"))
+                verdicts = {r["id"]: r["status"] for r in previous["results"]}
+            if statuses and not verdicts:
                 raise ValueError("Archived report missing or empty")
             if any(
                 Path(p).resolve().is_relative_to(args.from_run.resolve())
@@ -204,13 +217,14 @@ async def main(args: argparse.Namespace) -> int:
             for case in load_journeys(args.cases)
             if (not args.category or case.category == args.category)
             and (not args.scenario or case.id == args.scenario)
-            and (not statuses or previous.get(case.id) in statuses)
+            and (not statuses or verdicts.get(case.id) in statuses)
         ]
         if args.retry_errors_from:
             prior = read_checkpoint(args.retry_errors_from)
             cases = [
                 c for c in cases if c.id in prior and grade(c, prior[c.id])["status"] == "error"
             ]
+            previous = summarize(cases, [prior[c.id] for c in cases], run_kind="offline_regrade")
         selected = sample(cases, args.limit)
         if not selected:
             raise ValueError("No matching journeys")
@@ -221,11 +235,20 @@ async def main(args: argparse.Namespace) -> int:
             )
             return 2
         cancelled = False
+        readiness_error = ""
         archive = None
         if args.regrade:
+            run_kind = "offline_regrade"
             saved = read_checkpoint(args.checkpoint)
             rows = [saved[c.id] for c in selected if c.id in saved]
         else:
+            run_kind = (
+                "resume"
+                if args.resume
+                else "fresh_replay"
+                if args.from_run or args.retry_errors_from
+                else "fresh"
+            )
             archive = RunArchive.visitor(selected, source=args.from_run)
             print(
                 f"Local Docker, two paced workers, {len(selected)} journeys, at most {sum(len(c.turns) for c in selected)} steps. Model calls may incur costs.",
@@ -235,16 +258,18 @@ async def main(args: argparse.Namespace) -> int:
                 rows = await collect(
                     selected, 2, args.checkpoint, args.resume, args.stop_after_errors, archive
                 )
-            except asyncio.CancelledError:
+            except (asyncio.CancelledError, NotReady) as exc:
                 # Ctrl-C cancels in-flight requests and stops assigning new
                 # journeys. Finalize only completed receipts; event records
                 # still locate the interrupted step.
-                cancelled = True
+                cancelled = isinstance(exc, asyncio.CancelledError)
+                if isinstance(exc, NotReady):
+                    readiness_error = str(exc)
                 saved = read_checkpoint(archive.path / "results.jsonl")
                 rows = [saved[case.id] for case in selected if case.id in saved]
-        completed = {r["id"] for r in rows}
-        report = summarize([c for c in selected if c.id in completed], rows)
-        report["not_run"] = [c.id for c in selected if c.id not in completed]
+        report = summarize(selected, rows, allow_partial=True, run_kind=run_kind, previous=previous)
+        if args.from_run:
+            report["source_run"] = args.from_run.name
         if report["not_run"]:
             message = f"还有 {len(report['not_run'])} 个场景缺少记录，不计入统计。"
             report["notes"] = [message]
@@ -252,7 +277,16 @@ async def main(args: argparse.Namespace) -> int:
         if archive:
             if cancelled:
                 report.setdefault("notes", []).append("用户主动停止，未继续发送请求。")
-            archive.finish(report, previous=previous)
+            if readiness_error:
+                report["run_error"] = {
+                    "stage": "ready",
+                    "kind": error_kind(readiness_error),
+                    "code": readiness_error,
+                }
+                message = f"本地开发站就绪检查失败（{readiness_error}），未发起新的场景请求。"
+                report.setdefault("notes", []).append(message)
+                print(message, file=sys.stderr)
+            archive.finish(report)
         if args.json:
             Path(args.json).write_text(
                 json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8"
@@ -264,6 +298,8 @@ async def main(args: argparse.Namespace) -> int:
         print(render(report))
         if cancelled:
             return 130
+        if readiness_error:
+            return 2
         if (
             report["not_run"]
             or report["error"]

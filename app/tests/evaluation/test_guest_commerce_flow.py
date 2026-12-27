@@ -987,6 +987,11 @@ async def test_stream_exposes_router_agent_and_tool_trace_from_entry(shop: ShopH
     tool_events = [event for event in traces if event["stage"] == "cs.tool"]
     assert all(event["detail"]["tool"] == "commerce_search_products" for event in tool_events)
     assert tool_events[-1]["detail"]["ok"] is True
+    # The stream carries the identity assigned by the producing task.
+    agent_start = next(event for event in traces if event["stage"] == "cs.agent")
+    assert tool_events[0]["span_id"] == tool_events[1]["span_id"]
+    assert tool_events[0]["parent_span_id"] == agent_start["span_id"]
+    assert tool_events[0]["sequence"] < tool_events[1]["sequence"]
 
 
 async def test_agent_recovers_from_empty_search_with_broader_category(shop: ShopHttp) -> None:

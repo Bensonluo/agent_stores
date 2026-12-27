@@ -19,6 +19,7 @@ from app.models.schemas.commerce import (
     RequirementConflict,
 )
 from app.services.commerce.bundles import build_bundle_options, shopping_budget
+from app.services.commerce.shopping_needs import recheck_needs
 
 if TYPE_CHECKING:
     from app.services.commerce.conversation import CommerceConversation
@@ -101,8 +102,40 @@ def carry_requirement_conflicts(
         and live.attributes[check.attribute].strip().casefold()
         not in {value.strip().casefold() for value in check.allowed_values}
     ]
+    fit = recheck_needs(previous, live, context)
+    # A verified search restriction can outlive the original page. Reproject
+    # it into the existing review mechanism when the provider changes a SKU.
+    # Semantic suitability alone must never create a checkout condition.
+    for hint in fit:
+        if (
+            hint.basis != "literal"
+            or hint.kind != "requirement"
+            or not hint.preferred
+            or any(row.attribute == hint.attribute for row in checks)
+            or len(conditions) >= 8
+            or len(conflicts) >= 8
+        ):
+            continue
+        expected = " / ".join(hint.preferred)
+        if len(expected) > 128:
+            continue
+        condition = RequirementCondition(
+            attribute=hint.attribute,
+            expected=expected,
+            evidence=hint.evidence,
+            allowed_values=hint.preferred,
+            scope_sku_id=live.sku_id,
+            scope_category_id=live.category_id,
+        )
+        conditions.append(condition)
+        if hint.status == "conflict" and hint.actual and len(hint.actual) <= 128:
+            conflicts.append(RequirementConflict(**condition.model_dump(), actual=hint.actual))
     return live.model_copy(
-        update={"requirement_conflicts": conflicts, "requirement_conditions": conditions}
+        update={
+            "requirement_conflicts": conflicts,
+            "requirement_conditions": conditions,
+            "need_checks": fit,
+        }
     )
 
 

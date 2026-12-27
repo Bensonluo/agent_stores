@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -108,6 +109,13 @@ class Journey(BaseModel):
 def signature(case: Journey) -> str:
     inputs = [(t.action, t.say) for t in case.turns]
     return hashlib.sha256(json.dumps(inputs, ensure_ascii=False).encode()).hexdigest()[:16]
+
+
+def suite_version(cases: Sequence[Journey]) -> str:
+    """Identify the selected fixtures including expectations, independent of worker order."""
+    snapshot = [case.model_dump(mode="json") for case in sorted(cases, key=lambda c: c.id)]
+    content = json.dumps(snapshot, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return "visitor-" + hashlib.sha256(content.encode()).hexdigest()[:16]
 
 
 def load_journeys(path: str | Path | None = None) -> list[Journey]:

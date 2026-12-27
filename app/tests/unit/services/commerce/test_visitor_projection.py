@@ -43,13 +43,13 @@ def test_comparison_summary_only_uses_selected_pair() -> None:
     comparison = ProductComparison.model_validate(
         {
             "items": [
-                dict(
-                    sku_id=i.sku_id,
-                    name=i.name,
-                    unit_price_minor=i.unit_price_minor,
-                    attributes=[],
-                    unknown=[],
-                )
+                {
+                    "sku_id": i.sku_id,
+                    "name": i.name,
+                    "unit_price_minor": i.unit_price_minor,
+                    "attributes": [],
+                    "unknown": [],
+                }
                 for i in items[2:]
             ]
         }
@@ -97,16 +97,19 @@ async def test_product_features_cannot_create_a_policy_gate() -> None:
         await engine.dispose()
 
 
-async def test_degraded_catalog_discovery_requires_verb_and_category() -> None:
+async def test_degraded_catalog_discovery_requires_verb_and_category(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     from app.tests.unit.services.commerce.test_conversation_routing_fallback import RouterStub
 
-    conversation, service, _, engine = await make_conversation(RecordingPlanner(script=[]))
+    conversation, _, _, engine = await make_conversation(RecordingPlanner(script=[]))
     try:
         assert isinstance(conversation, CommerceConversation)
         conversation.provider = RouterStub(error=RuntimeError("down"))
-        service = conversation.purchases
-        service.discover_catalog = AsyncMock(return_value=Mock(categories=[Mock()]))
-        service.discover_catalog.return_value.categories[0].name = "展示样品"
+        category = Mock()
+        category.name = "展示样品"
+        discover = AsyncMock(return_value=Mock(categories=[category]))
+        monkeypatch.setattr(conversation.purchases, "discover_catalog", discover)
         for message, lane in [
             ("找适合室外使用的展示样品", "shopping"),
             ("帮我找个话题", "support"),

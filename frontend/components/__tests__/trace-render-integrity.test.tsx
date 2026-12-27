@@ -180,3 +180,40 @@ test('tool trace cards name every concrete tool, with raw fallback for unknown t
   expect(html).not.toContain('开始');
   expect(html).not.toContain('结束');
 });
+
+test('overlapping spans of the same tool close independently, including duplicate and invalid frames', async () => {
+  const html = await renderTraces([
+    { stage: 'cs.tool', span_id: 3, parent_span_id: 1, sequence: 3, status: 'start', detail: { tool: 'commerce_search_products' } },
+    { stage: 'cs.tool', span_id: 4, parent_span_id: 1, sequence: 4, status: 'start', detail: { tool: 'commerce_search_products' } },
+    { stage: 'cs.tool', span_id: 3, parent_span_id: 1, sequence: 5, status: 'end', ms: 19, detail: { ok: true } },
+    { stage: 'cs.tool', span_id: 3, parent_span_id: 1, sequence: 5, status: 'error', ms: 93 },
+    { stage: 'cs.tool', span_id: -1, sequence: 6, status: 'end', ms: 95 },
+    { stage: 'cs.tool', span_id: 4, parent_span_id: 1, sequence: 7, status: 'end', ms: 23, detail: { ok: false } },
+  ]);
+  expect(html.match(/商品搜索/g)).toHaveLength(2);
+  expect(html).toContain('19ms');
+  expect(html).toContain('23ms');
+  expect(html).not.toMatch(/93ms|95ms|animate-spin/);
+  expect(html.match(/未成功/g)).toHaveLength(1);
+});
+
+test('compound tasks and planner usage are limited to validated trace details', async () => {
+  const html = await renderTraces([
+    { stage: 'cs.intent', status: 'detail', detail: { intent: 'mixed', tasks: ['shopping', 'policy', 'constructor', 'internal'] } },
+    { stage: 'cs.generation', span_id: 2, status: 'end', detail: { step: 2, max_steps: 20, total_tokens: 342 } },
+    { stage: 'cs.generation', span_id: 3, status: 'end', detail: { step: 3, max_steps: 20, total_tokens: 'fake' } },
+  ]);
+  expect(html).toContain('选购 · 政策咨询');
+  expect(html).toContain('3 / 20');
+  expect(html).toContain('342 tokens');
+  expect(html).not.toMatch(/internal|constructor|fake/);
+});
+
+test('same purchase review distinguishes payment from order and shows the recorded version change', () => {
+  const html = renderToStaticMarkup(<ExecutionChainPanel
+    stages={[]} stats={EMPTY_STATS} turn={2}
+    summaryData={{ citationCount: 0, previousStage: 'quoted', previousVersion: 3, stage: 'awaiting_payment', version: 4 }}
+  />);
+  expect(html).toContain('报价待确认 → 订单已创建，等待付款 · v3 → v4');
+  expect(html).not.toContain('模拟付款已完成');
+});

@@ -362,6 +362,10 @@ class AgentService:
                     )
                 )
                 raise
+            # Usage is optional. Forward only the measured aggregate, never
+            # provider-specific dictionaries, prompts or model responses.
+            usage = getattr(response, "usage", None)
+            tokens = usage.get("total_tokens") if isinstance(usage, dict) else None
             emit(
                 TraceEvent(
                     stage="cs.generation",
@@ -369,6 +373,8 @@ class AgentService:
                     ms=(time.perf_counter() - model_started) * 1000,
                     detail={
                         "step": step,
+                        "max_steps": self._max_steps,
+                        **({"total_tokens": tokens} if type(tokens) is int and tokens >= 0 else {}),
                         "tool_calls": len(response.tool_calls or []),
                         "finish_reason": response.finish_reason,
                     },

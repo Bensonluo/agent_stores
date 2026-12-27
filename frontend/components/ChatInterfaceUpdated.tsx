@@ -3,7 +3,7 @@
 import { PurchaseStatusCard } from "./PurchaseStatusCard";
 import { useChatDraft } from "@/lib/use-chat-draft";
 
-import { Fragment, useState, useEffect, useLayoutEffect, useCallback, useRef } from "react";
+import { Fragment, useState, useReducer, useEffect, useLayoutEffect, useCallback, useRef } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import {
@@ -61,10 +61,8 @@ import type { ShoppingView } from "@/lib/shopping-ui";
 import type { PurchaseStatus } from "@/lib/purchase-status";
 import {
   ExecutionChainPanel,
-  applyTraceEvent,
+  updateTraceHistory,
   EMPTY_STATS,
-  type StageCard,
-  type TurnStats,
 } from "./ExecutionChainPanel";
 
 type ReplyStatus = "unknown" | "streaming" | "completed" | "failed";
@@ -472,9 +470,9 @@ export function ChatInterfaceUpdated({
   }, []);
 
   // Execution-chain panel state (only exercised when showExecutionChain)
-  const [chainStages, setChainStages] = useState<StageCard[]>([]);
-  const [chainStats, setChainStats] = useState<TurnStats>(EMPTY_STATS);
-  const [chainTurn, setChainTurn] = useState(0);
+  const [traceTurns, dispatchTrace] = useReducer(updateTraceHistory, []);
+  const [selectedTurn, setSelectedTurn] = useState<number | null>(null);
+  const selectedTrace = traceTurns.find(item => item.turn === selectedTurn) ?? traceTurns[0];
   const conversationStarted = useRef(false);
   const mounted = useRef(true);
   const nextRequestId = useRef(0);
@@ -620,9 +618,8 @@ export function ChatInterfaceUpdated({
       historyRequests.current.forEach((controller) => controller.abort());
       setIsLoading(false);
       setTurnStatusKey(null);
-      setChainStages([]);
-      setChainStats(EMPTY_STATS);
-      setChainTurn(0);
+      dispatchTrace({ type: "reset" });
+      setSelectedTurn(null);
       setInput("");
       resetMessages();
       setApprovals([]);
@@ -653,9 +650,8 @@ export function ChatInterfaceUpdated({
     historyRequests.current.forEach((controller) => controller.abort());
     resetMessages();
     setTurnStatusKey(null);
-    setChainStages([]);
-    setChainStats(EMPTY_STATS);
-    setChainTurn(0);
+    dispatchTrace({ type: "reset" });
+    setSelectedTurn(null);
     setInput("");
     setApprovals([]);
     setShopping(null);
@@ -808,11 +804,10 @@ export function ChatInterfaceUpdated({
       const startedAt = performance.now();
       let firstTokenAt: number | null = null;
       let chunkCount = 0;
-      let eventCount = 0;
-      let stagesDone = 0;
-      const traceKeys = { n: 1 };
-      setChainStages([]);
-      setChainStats(EMPTY_STATS);
+      if (showExecutionChain) {
+        setSelectedTurn(null);
+        dispatchTrace({ type: "begin", replyId: assistantId, question: userQuery });
+      }
 
       const markUnverified = () => {
         setShopping(previous => previous ? { ...previous, stale: true } : previous);
@@ -824,12 +819,10 @@ export function ChatInterfaceUpdated({
         let completion: ChatCompletion | undefined;
         const onTraceEvent = (event: TraceEvent) => {
           if (!isCurrent()) return;
-          eventCount += 1;
-          setChainStages((cards) => applyTraceEvent(cards, event, traceKeys));
+          if (showExecutionChain)
+            dispatchTrace({ type: "event", replyId: assistantId, event });
           const statusKey = turnStatusKeyFor(event);
           if (statusKey) setTurnStatusKey(statusKey);
-          if (event.status === "end" || event.status === "error")
-            stagesDone += 1;
         };
         const onCitations = (citations: SourceCitation[]) => {
           if (isCurrent()) updateReply({ citations });
@@ -910,10 +903,8 @@ export function ChatInterfaceUpdated({
             firstTokenAt = performance.now();
             // Answer tokens are streaming: the status line's job is done.
             setTurnStatusKey(null);
-            setChainStats((stats) => ({
-              ...stats,
-              ttftMs: firstTokenAt! - startedAt,
-            }));
+            if (showExecutionChain)
+              dispatchTrace({ type: "firstToken", replyId: assistantId, ms: firstTokenAt - startedAt });
           }
           chunkCount += 1;
           assistantResponse += chunk;
@@ -954,19 +945,19 @@ export function ChatInterfaceUpdated({
         if (isCurrent()) {
           setIsLoading(false);
           setTurnStatusKey(null);
-          setChainStats((stats) => ({
-            ...stats,
-            chunkCount,
-            eventCount,
-            stagesDone,
-            totalMs: performance.now() - startedAt,
-          }));
-          setChainTurn((turn) => turn + 1);
+          if (showExecutionChain) {
+            dispatchTrace({
+              type: "finish",
+              replyId: assistantId,
+              chunks: chunkCount,
+              ms: performance.now() - startedAt,
+            });
+          }
           activeRequest.current = null;
         }
       }
     },
-    [acceptApproval, acceptWatch],
+    [acceptApproval, acceptWatch, showExecutionChain],
   );
 
   // Approval cards reuse the ordinary chat channel: the buttons send a
@@ -1862,9 +1853,46 @@ export function ChatInterfaceUpdated({
       {/* Live execution-chain panel (demo cockpit mode only) */}
       {showExecutionChain && (
         <ExecutionChainPanel
-          stages={chainStages}
-          stats={chainStats}
-          turn={chainTurn}
+          stages={selectedTrace?.stages ?? []}
+          stats={selectedTrace?.stats ?? EMPTY_STATS}
+          turn={selectedTrace?.turn ?? 0}
+          turns={traceTurns}
+          onSelect={setSelectedTurn}
+          summaryData={(() => {
+            const message = messages.find(item => item.id === selectedTrace?.replyId);
+            // Restored chat history has no live trace or turn metrics to summarize.
+            if (!message?.id.startsWith("reply-") || message.status === "streaming") return undefined;
+            if (message.status !== "completed") return { citationCount: 0, incomplete: true };
+            const context = message.shopping?.context;
+            const fields = context?.fields;
+            const needs = [fields?.goal?.value, fields?.budget?.value, fields?.must_have?.value,
+              context?.policy_requirement].filter(Boolean).join(" · ");
+            const purchaseId = message.shopping?.purchase_id;
+            const priorReplies = purchaseId ? messages.slice(0, messages.indexOf(message)).reverse()
+              .filter(item => item.status === "completed" && item.shopping?.purchase_id === purchaseId) : [];
+            const priorView = priorReplies[0]?.shopping;
+            const previousContext = priorReplies.find(item => item.shopping?.context)?.shopping?.context;
+            const previous = previousContext?.fields;
+            const labels = isEn
+              ? { goal: "Goal", budget: "Budget", budget_scope: "Budget scope", must_have: "Requirements", preferences: "Preferences" }
+              : { goal: "目的", budget: "预算", budget_scope: "预算范围", must_have: "必要条件", preferences: "偏好" };
+            const changedFields = previous && fields
+              ? (Object.keys(labels) as (keyof typeof labels)[]).filter(key => previous[key]?.value !== fields[key]?.value)
+                .map(key => labels[key] + " " + (fields[key]?.value ?? (isEn ? "cleared" : "已清除")) + (fields[key]?.source === "inferred" ? (isEn ? " (to confirm)" : "（待确认）") : ""))
+              : [];
+            if (previousContext && context && previousContext.policy_requirement !== context.policy_requirement)
+              changedFields.push((isEn ? "Policy requirement " : "政策条件 ") + (context.policy_requirement ?? (isEn ? "cleared" : "已清除")));
+            return {
+              needs,
+              changes: changedFields.join(" · "),
+              answer: stripDataChannels(message.content),
+              citationCount: message.citations?.length ?? 0,
+              stage: message.shopping?.stage,
+              version: message.shopping?.version,
+              previousStage: priorView?.stage,
+              previousVersion: priorView?.version,
+            };
+          })()}
         />
       )}
     </div>

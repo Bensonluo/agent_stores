@@ -468,3 +468,36 @@ def partial_refund_information(message: str) -> bool:
             re.I,
         )
     )
+
+
+def explicit_order_lookup(message: str) -> str | None:
+    """Extract a single explicitly identified order from a lookup request."""
+    if mentions_other_merchant(message):
+        return None
+    if not re.search(
+        r"查询|查看|查找|查一下|查下|查|状态|物流|where|track|status|look\s*up|find", message, re.I
+    ):
+        return None
+    matches = re.findall(
+        r"(?:订单(?:号|编号)?|order(?:\s*(?:number|no\.?|#))?)\s*[:：#]?\s*"
+        r"([A-Za-z0-9][A-Za-z0-9_-]*\d[A-Za-z0-9_-]*)",
+        message,
+        re.I,
+    )
+    return matches[0] if len(matches) == 1 and len(matches[0]) <= 100 else None
+
+
+def independent_reads_allowed(message: str) -> bool:
+    """Never lift clauses out of examples, conditional or transactional requests."""
+    return not (
+        _LANGUAGE_TASK.search(message)
+        or _QUOTE_OR_OTHER_CONTEXT.search(message)
+        or mentions_other_merchant(message)
+        or re.search(
+            r"如果|要是|假如|确认|下单|结算|购物车|加购|提交|取消|申请|帮我退|转人工|投诉|不要查|别查|不用查|"
+            r"\b(?:if|unless|confirm|pay|checkout|cart|place an order|cancel|complaint|apply|don't|do not|refund my)\b"
+            r"|[“”「」\"]",
+            message,
+            re.I,
+        )
+    )

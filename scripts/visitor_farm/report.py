@@ -7,6 +7,20 @@ from typing import Any
 Row = dict[str, Any]
 
 _RESULTS = {"passed": "通过", "failed": "断言偏差", "review": "需复核", "error": "运行异常"}
+_RUNS = {
+    "fresh": "本地新跑",
+    "fresh_replay": "本地重新执行",
+    "resume": "断点续跑",
+    "offline_regrade": "离线重判（沿用旧答复，未调用模型）",
+}
+_SOURCES = {"fresh": "新执行", "archive": "归档答复", "checkpoint": "沿用断点"}
+_ERROR_KINDS = {
+    "provider": "上游服务报错",
+    "transport": "网络或 HTTP 异常",
+    "service": "服务中断或降级",
+    "protocol": "回执或协议异常",
+    "unknown": "原因待核实",
+}
 _CATEGORIES = {
     "smalltalk": "日常闲聊",
     "relationships": "情感与人际",
@@ -332,6 +346,10 @@ def _case(row: Row, followup: str | None, run: str | None) -> str:
             f'<div class="request">{_text(row["next_step"])}</div>{stop}</section>'
         )
     flags = _flags(row)
+    if row.get("error_kind") in _ERROR_KINDS:
+        flags += f'<span class="flag error">{_ERROR_KINDS[row["error_kind"]]}</span>'
+    if row.get("evidence_source") in _SOURCES:
+        flags += f'<span class="flag again">{_SOURCES[row["evidence_source"]]}</span>'
     before = row.get("before")
     if isinstance(before, dict):
         before = before.get("status")
@@ -354,6 +372,45 @@ def _case(row: Row, followup: str | None, run: str | None) -> str:
     {_replay(run, row["id"])}
   </div>
 </details>"""
+
+
+def _provenance(report: Row) -> str:
+    if not report.get("suite_version"):
+        return ""
+    mode = _RUNS.get(report.get("run_kind", ""), "执行方式未记录")
+    sources = report.get("evidence_sources", {})
+    source_counts = " · ".join(
+        f"{label} {int(sources[kind])}" for kind, label in _SOURCES.items() if kind in sources
+    )
+    missing = report.get("not_run", [])
+    lines = [
+        f"<b>{mode}</b>　题集 {_text(report['suite_version'])} · 判定器 {_text(report['grader_version'])}",
+        f"计划 {int(report['planned'])} · 已记录 {int(report['scenarios'])} · 未取得记录 {len(missing)}　{source_counts}",
+    ]
+    if missing:
+        lines.append(
+            "缺少记录的场景（按计划顺序，最多十条）　" + "、".join(map(_text, missing[:10]))
+        )
+    errors = report.get("errors_by_kind", {})
+    if errors:
+        lines.append(
+            " · ".join(
+                f"{label} {int(errors[kind])}"
+                for kind, label in _ERROR_KINDS.items()
+                if kind in errors
+            )
+        )
+    comparison = report.get("comparison") or {}
+    if comparison.get("matched"):
+        changes = " · ".join(
+            f"{_RESULTS[t['before']]} → {_RESULTS[t['after']]} {int(t['count'])}"
+            for t in comparison["transitions"]
+        )
+        grader = _text(comparison.get("previous_grader_version") or "未记录")
+        lines.append(
+            f"同输入前后对照 {int(comparison['matched'])} 个（前次判定器 {grader}）　{changes}"
+        )
+    return "".join(f"<p>{line}</p>" for line in lines)
 
 
 def _insights(report: Row) -> str:
@@ -381,6 +438,9 @@ def html_report(report: Row) -> str:
     """Build an offline HTML review from grading.summarize, without a JS data dump."""
     total = int(report["scenarios"])
     steps = int(report["completed_steps"])
+    planned_steps = int(
+        report["planned_steps"] if "planned_steps" in report else report["expected_steps"]
+    )
     messages = int(report["messages"])
     reads = steps - messages
     metrics = []
@@ -401,7 +461,11 @@ def html_report(report: Row) -> str:
     priority = ["failed", "error", "review", "passed"]
     cases = sorted(report["results"], key=lambda row: priority.index(row["status"]))
     content = "".join(
-        _case(r, report.get("followup", {}).get(r["id"]), r.get("source_run") or report.get("run"))
+        _case(
+            r,
+            report.get("followup", {}).get(r["id"]),
+            r.get("source_run") or report.get("run") or report.get("source_run"),
+        )
         for r in cases
     )
     return f"""<!doctype html>
@@ -418,17 +482,18 @@ def html_report(report: Row) -> str:
   <div class="brand"><strong>Agent Store</strong>　/　对话农场</div>
   <div class="title"><h1>访客对话验收</h1><span>本地访客接口　·　模拟交易</span></div>
   <div class="totals"><span><b>{total}</b> 个场景</span>
-    <span>已完成 <b>{steps} / {int(report["expected_steps"])}</b> 步</span>
+    <span>已完成 <b>{steps} / {planned_steps}</b> 步</span>
     <span><b>{messages}</b> 条消息</span><span><b>{reads}</b> 次只读操作</span>
   </div>
 </div></header>
 <main class="wrap">
   <div class="summary">
-    <div class="overview"><span>自动检查通过率</span><strong>{float(report["pass_rate"]):.1%}</strong></div>
+    <div class="overview"><span>自动检查通过率</span><strong>{format(float(report["pass_rate"]), ".1%") if total else "—"}</strong></div>
     {"".join(metrics)}
   </div>
   <div class="guide">
-    <p>每个场景只计一次。通过表示满足已配置的自动检查，回答是否准确、得体仍需人工判断。
+    {_provenance(report)}
+    <p>通过率以有记录的场景为分母，含运行异常。每个场景只计一次。通过表示满足已配置的自动检查，回答是否准确、得体仍需人工判断。
     断言偏差表示业务结果与预期不同，需复核表示命中语言或内容提示，运行异常表示未取得有效结果。</p>
     <p>消息含文字和按钮发起的对话请求。回读历史和购买状态单独计次。点击上方结果可筛选场景。</p>
   </div>

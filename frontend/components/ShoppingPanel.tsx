@@ -1,6 +1,6 @@
 'use client';
 
-import type { ShoppingBundle, ShoppingView } from '@/lib/shopping-ui';
+import type { FitHint, ShoppingBundle, ShoppingView } from '@/lib/shopping-ui';
 import type { SourceCitation } from '@/lib/api';
 import { hasPolicyCitation, PolicyChecks } from './PolicyChecks';
 import { useState } from 'react';
@@ -15,6 +15,30 @@ const scopeLabel = (scope: string, isEn: boolean) =>
   scope === 'added' ? (isEn ? 'New items' : '仅新增商品') :
   scope === 'cart' ? (isEn ? 'Entire cart' : '整个购物车') :
   (isEn ? 'Not yet confirmed' : '待确认');
+
+const fitLabels = {
+  purpose: ['用途', 'Purpose'],
+  audience: ['适用对象', 'Intended user'],
+  preference: ['偏好', 'Preference'],
+  matched: ['可能相符', 'Possible fit'],
+  conflict: ['可能不符', 'Possible mismatch'],
+  unknown: ['待核实', 'Unverified'],
+} as const;
+
+function FitHints({ checks, isEn }: { checks: FitHint[]; isEn: boolean }) {
+  const locale = isEn ? 1 : 0;
+  return (
+    <ul aria-label={isEn ? 'Estimated fit' : '适配性参考'} className="mt-2 space-y-1 text-xs leading-5 text-muted-foreground">
+      {checks.map((check, index) => (
+        <li key={index} className="break-words" data-fit={check.status}>
+          <span className="font-medium">{fitLabels[check.kind][locale]} · {fitLabels[check.status][locale]}</span>
+          {' '}“{check.evidence}”
+          {check.actual && <span> · {attributeLabel(check.attribute, isEn)} {attributeValue(check.actual, isEn)}</span>}
+        </li>
+      ))}
+    </ul>
+  );
+}
 
 export function ShoppingPanel({ view, isEn, stale, canRefresh = true, policyStale = false, citations, busy, onChoose, onRefresh, onPreview, onCompare, onPreviewReplacement, onApplyReplacement, onPreviewBundleReplacement, onCheckout }: {
   view: ShoppingView; isEn: boolean; stale: boolean; busy: boolean;
@@ -136,6 +160,7 @@ export function ShoppingPanel({ view, isEn, stale, canRefresh = true, policyStal
                 onChange={event => acknowledge(item.sku_id, 'preview', event.target.checked)} />
                 {isEn ? 'I have checked this difference and want to continue' : '我已核对差异，仍要继续查看这款'}</label>
             </div>}
+            {!item.snapshot_inconsistent && !!item.need_checks?.length && <FitHints checks={item.need_checks} isEn={isEn} />}
             {item.catalog_origin === 'generated_category' && <p className="text-xs text-muted-foreground">{isEn ? 'Category generated for this demo' : '演示中按需生成的类目'}</p>}
             {onCompare && <label className="mt-1 flex items-center gap-1 text-xs">
               <input type="checkbox" checked={selectedVisible.includes(item.sku_id)}

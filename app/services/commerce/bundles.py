@@ -16,7 +16,12 @@ from app.models.schemas.commerce import (
     CommerceView,
 )
 from app.services.commerce.cart_changes import CartEdit, calculate_cart_changes
-from app.services.commerce.catalog_advice import align_catalog_rows
+from app.services.commerce.catalog_advice import (
+    align_catalog_rows,
+    bound_recommendations,
+    catalog_row_index,
+    recommendation_payload,
+)
 
 _NUMBER = r"(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?"
 _MONEY = re.compile(rf"(?:[¥￥]|CNY|RMB)\s*({_NUMBER})|({_NUMBER})\s*(?:元|CNY|RMB|yuan)", re.I)
@@ -62,10 +67,11 @@ def checked_advice(
     english: bool,
     built_bundles: bool = False,
     budget_minor: int | None = None,
+    bind_catalog: bool = False,
 ) -> str:
     """Keep comparisons per unit. Only a fresh, typed bundle authorizes a sum."""
     if view is None:
-        return advice
+        return "" if recommendation_payload(advice) else advice
     if built_bundles and view.bundles and not view.bundles_stale:
         return "\n\n".join(
             _bundle_summary(option, i, english) for i, option in enumerate(view.bundles, 1)
@@ -80,6 +86,19 @@ def checked_advice(
         if any(row.sku_id not in indexed for row in view.comparison.items):
             return ""
         items = [indexed[row.sku_id] for row in view.comparison.items]
+    if recommendation_payload(advice) or (
+        bind_catalog
+        and items
+        and (
+            _MONEY.search(advice)
+            or any(item.sku_id in advice or item.name in advice for item in items)
+            or any(item.need_checks for item in items)
+            or any(
+                value and value in advice for item in items for value in item.attributes.values()
+            )
+        )
+    ):
+        return bound_recommendations(advice, items, english=english, budget_minor=budget_minor)
     if not advice or not items:
         return advice
     prices = {item.unit_price_minor for item in items}
@@ -92,6 +111,14 @@ def checked_advice(
     referenced = {
         sku.casefold() for sku in re.findall(r"(?<![a-zA-Z0-9_-])SKU-[a-zA-Z0-9_-]+", advice, re.I)
     }
+    # Validate a named product and its amount together, even when every
+    # amount in the response happens to occur somewhere on this page.
+    for row in advice.splitlines():
+        amounts_in_row = _MONEY.findall(row)
+        if len(amounts_in_row) == 1 and (index := catalog_row_index(row, items)) is not None:
+            left, right = amounts_in_row[0]
+            if Decimal((left or right).replace(",", "")) * 100 != items[index].unit_price_minor:
+                return bound_recommendations("", items, english=english, budget_minor=budget_minor)
     if not referenced.issubset(listed) or any(
         Decimal((left or right).replace(",", "")) * 100 not in amounts
         for left, right in _MONEY.findall(advice)

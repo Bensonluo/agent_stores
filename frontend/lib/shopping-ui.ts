@@ -6,12 +6,21 @@ export interface ShoppingContext {
   policy_requirement?: string;
   budget_minor?: number;
 }
+export interface FitHint {
+  kind: 'purpose' | 'audience' | 'preference';
+  evidence: string;
+  attribute: string;
+  actual: string | null;
+  status: 'matched' | 'conflict' | 'unknown';
+}
+
 export interface ShoppingItem {
   sku_id: string; name: string; unit_price_minor: number; available_quantity: number;
   max_order_quantity: number; attributes: Record<string, string>;
   catalog_origin?: 'generated_category';
   requirement_conditions?: { attribute: string; allowed_values: string[] }[];
   requirement_conflicts?: { attribute: string; expected: string; actual: string }[];
+  need_checks?: FitHint[];
   snapshot_inconsistent?: boolean;
 }
 export interface ShoppingBundleLine {
@@ -54,6 +63,31 @@ const short = (value: unknown): value is string => typeof value === 'string' && 
 const keys = ['goal', 'budget', 'budget_scope', 'must_have', 'preferences', 'open_questions'] as const;
 const integer = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value);
 
+function parseFitHints(row: Record<string, unknown>, attributes: Record<string, string>): FitHint[] {
+  if (!short(row.category_id) || !row.category_id.trim() || !Array.isArray(row.need_checks)) return [];
+  const hints: FitHint[] = [];
+  for (const check of row.need_checks.slice(0, 8)) {
+    // Hard requirements have their own evidence and acknowledgement flow.
+    if (!object(check) || check.category_id !== row.category_id || check.basis !== 'semantic' ||
+        (check.kind !== 'purpose' && check.kind !== 'audience' && check.kind !== 'preference') ||
+        !short(check.attribute) || !check.attribute.trim() ||
+        !short(check.evidence) || !check.evidence.trim() || check.evidence.length > 300) continue;
+    const actual = Object.hasOwn(attributes, check.attribute) ? attributes[check.attribute] : null;
+    if ((check.actual ?? null) !== actual) continue;
+    const preferred = check.preferred ?? [];
+    const avoid = check.avoid ?? [];
+    if (!Array.isArray(preferred) || preferred.length > 8 || !preferred.every(short) ||
+        !Array.isArray(avoid) || avoid.length > 8 || !avoid.every(short) ||
+        preferred.some(value => avoid.includes(value))) continue;
+    let status: FitHint['status'] = 'unknown';
+    if (actual && preferred.includes(actual)) status = 'matched';
+    if (actual && avoid.includes(actual)) status = 'conflict';
+    if (check.status !== status) continue;
+    hints.push({ kind: check.kind, evidence: check.evidence, attribute: check.attribute, actual, status });
+  }
+  return hints;
+}
+
 function parseCartPreview(value: unknown, budget: number | null, bundleTotal: number): CartPreview | null {
   if (!object(value) || !amount(value.before_minor) || !integer(value.delta_minor) || !amount(value.after_minor) ||
       value.before_minor + value.delta_minor !== value.after_minor ||
@@ -82,7 +116,7 @@ export function parseShoppingView(value: unknown): ShoppingView | null {
       if (!object(row) || !short(row.sku_id) || !short(row.name) || !amount(row.unit_price_minor) ||
           !amount(row.available_quantity) || !amount(row.max_order_quantity) || !object(row.attributes)) continue;
       const attributes: Record<string, string> = {};
-      for (const [key, item] of Object.entries(row.attributes).slice(0, 16)) {
+      for (const [key, item] of Object.entries(row.attributes).slice(0, 17)) {
         if (short(key) && short(item)) attributes[key] = item;
       }
       // A condition only covers its mapped attribute. Unmapped needs are not
@@ -96,7 +130,9 @@ export function parseShoppingView(value: unknown): ShoppingView | null {
             (condition.scope_category_id != null && condition.scope_category_id !== row.category_id)) continue;
         conditions.push({ attribute: condition.attribute, allowed_values: condition.allowed_values });
       }
+      const hints = parseFitHints(row, attributes);
       const candidate: ShoppingItem = {
+        ...(hints.length ? { need_checks: hints } : {}),
         ...(conditions.length ? { requirement_conditions: conditions } : {}),
         sku_id: row.sku_id, name: row.name, unit_price_minor: row.unit_price_minor,
         available_quantity: row.available_quantity, max_order_quantity: row.max_order_quantity, attributes,
@@ -120,6 +156,10 @@ export function parseShoppingView(value: unknown): ShoppingView | null {
             .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))),
         ]);
         if (signature(previous) !== signature(candidate)) previous.snapshot_inconsistent = true;
+        // A stale advisory never invalidates an otherwise usable product.
+        if (JSON.stringify(previous.need_checks) !== JSON.stringify(candidate.need_checks)) {
+          delete previous.need_checks;
+        }
       }
     }
   }

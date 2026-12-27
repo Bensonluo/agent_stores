@@ -35,6 +35,17 @@ const STAGE_META: Record<string, { label: [string, string]; icon: StageIcon }> =
   'cs.pipeline': { label: ['管道入口', 'Pipeline Entry'], icon: Activity },
   'cs.pipeline.stream': { label: ['流式管道', 'Streaming Pipeline'], icon: Activity },
   'cs.persistence': { label: ['会话持久化', 'Persistence'], icon: Activity },
+  'cs.policy_gate': { label: ['政策条件核验', 'Policy eligibility'], icon: Activity },
+  'cs.checkout': { label: ['核对报价', 'Quote review'], icon: Activity },
+  'cs.preview': { label: ['试算金额', 'Price preview'], icon: Activity },
+  'cs.cart_edit': { label: ['修改购物车', 'Cart update'], icon: Activity },
+  'cs.cart_intent': { label: ['核对购物车变更', 'Cart intent check'], icon: Activity },
+  'cs.selection': { label: ['核对所选商品', 'Product selection'], icon: Activity },
+  'cs.confirm': { label: ['核验用户确认', 'Confirmation check'], icon: Activity },
+  'cs.order_assistance': { label: ['订单与售后', 'Order assistance'], icon: Activity },
+  'cs.query_rewrite': { label: ['改写检索问题', 'Query rewrite'], icon: Activity },
+  'cs.cache': { label: ['查询回答缓存', 'Answer cache'], icon: Activity },
+  'cs.semantic_cache': { label: ['语义缓存', 'Semantic cache'], icon: Activity },
 };
 
 
@@ -47,6 +58,14 @@ const TOOL_META: Record<string, [string, string]> = {
   commerce_search_products: ['商品搜索', 'Product Search'],
   commerce_get_product: ['商品详情查询', 'Product Detail'],
   commerce_update_cart_lines: ['更新购物车', 'Update Cart'],
+  commerce_update_shopping_context: ['更新选购需求', 'Update shopping needs'],
+  commerce_edit_cart: ['修改购物车', 'Edit cart'],
+  commerce_get_order_timeline: ['回查订单流程', 'Order timeline'],
+  commerce_list_recent_orders: ['查询最近订单', 'Recent orders'],
+  commerce_save_preference: ['保留偏好', 'Save preference'],
+  commerce_forget_preference: ['清除偏好', 'Forget preference'],
+  commerce_compare_products: ['比较商品', 'Compare products'],
+  commerce_refund_order: ['申请整单退款', 'Request full refund'],
   commerce_prepare_checkout: ['生成报价', 'Prepare Quote'],
   commerce_purchase_status: ['查询购买状态', 'Purchase Status'],
   commerce_commit_checkout: ['确认下单', 'Commit Checkout'],
@@ -75,7 +94,11 @@ function toolTitle(stage: string, detail: unknown): [string, string] | undefined
 export interface StageCard {
   key: number;
   stage: string;
-  status: 'running' | 'done' | 'error';
+  status: 'running' | 'done' | 'error' | 'incomplete' | 'info';
+  spanId?: number;
+  parentSpanId?: number;
+  sequence?: number;
+  tool?: string;
   ms?: number;
   title?: [string, string];
   details: Record<string, unknown>[];
@@ -103,45 +126,86 @@ export function applyTraceEvent(
   ev: TraceEvent,
   nextKey: { n: number },
 ): StageCard[] {
-  const lastIndexOf = [...cards].reverse().findIndex((c) => c.stage === ev.stage);
-  const idx = lastIndexOf === -1 ? -1 : cards.length - 1 - lastIndexOf;
+  const tool = ev.stage === 'cs.tool' ? textValue(ev.detail?.tool) : '';
+  let previous: StageCard | undefined;
+  if (ev.span_id !== undefined) {
+    previous = cards.find(card => card.spanId === ev.span_id);
+    if (previous && (previous.stage !== ev.stage || ev.status === 'start' ||
+        previous.status === 'done' || previous.status === 'error' ||
+        (ev.sequence !== undefined && ev.sequence <= (previous.sequence ?? 0)))) return cards;
+  } else if (ev.status !== 'start') {
+    // Legacy streams cannot disambiguate simultaneous invocations of the
+    // same tool. Never let an untagged frame change an identified span.
+    const matches = cards.filter(card => card.spanId === undefined && card.stage === ev.stage &&
+      (card.status === 'running' || card.status === 'info') && (!tool || card.tool === tool));
+    if (matches.length === 1) previous = matches[0];
+  }
+  const card: StageCard = previous ? { ...previous } : {
+    key: nextKey.n++,
+    stage: ev.stage,
+    spanId: ev.span_id,
+    parentSpanId: ev.parent_span_id,
+    tool,
+    status: ev.status === 'detail' ? 'info' : 'running',
+    details: [],
+  };
+  card.sequence = ev.sequence;
+  card.title ??= toolTitle(ev.stage, ev.detail);
+  if (ev.status === 'detail') card.details = [...card.details, ev.detail ?? {}];
+  if (ev.status === 'end' || ev.status === 'error') {
+    card.status = ev.status === 'error' || ev.detail?.ok === false ? 'error' : 'done';
+    card.ms = ev.ms;
+    if (ev.stage === 'cs.generation' && ev.detail?.step !== undefined) {
+      card.details = [...card.details, ev.detail];
+    }
+  }
+  return previous ? cards.map(item => item === previous ? card : item) : [...cards, card];
+}
 
-  if (ev.status === 'start') {
-    return [...cards, {
-      key: nextKey.n++,
-      stage: ev.stage,
-      status: 'running',
-      title: toolTitle(ev.stage, ev.detail),
-      details: [],
-    }];
+interface TraceTurn {
+  turn: number;
+  replyId: string;
+  question: string;
+  stages: StageCard[];
+  stats: TurnStats;
+}
+
+type TraceUpdate =
+  | { type: 'reset' }
+  | { type: 'begin'; replyId: string; question: string }
+  | { type: 'event'; replyId: string; event: TraceEvent }
+  | { type: 'firstToken'; replyId: string; ms: number }
+  | { type: 'finish'; replyId: string; ms: number; chunks: number };
+
+/** Only the latest five turns of the current browser session have live
+ * evidence. Restoring persisted messages never reconstructs missing traces. */
+export function updateTraceHistory(turns: TraceTurn[], update: TraceUpdate): TraceTurn[] {
+  if (update.type === 'reset') return [];
+  const latest = turns[0];
+  if (update.type === 'begin') {
+    return [{
+      turn: (latest?.turn ?? 0) + 1,
+      replyId: update.replyId,
+      question: update.question.slice(0, 100),
+      stages: [],
+      stats: EMPTY_STATS,
+    }, ...turns.slice(0, 4)];
   }
-  if (idx === -1) {
-    // detail/end arrived without a start (mid-stream attach) — still show it
-    const card: StageCard = {
-      key: nextKey.n++,
-      stage: ev.stage,
-      status: 'running',
-      title: toolTitle(ev.stage, ev.detail),
-      details: [],
-    };
-    if (ev.status === 'detail') card.details.push(ev.detail ?? {});
-    if (ev.status === 'end' || ev.status === 'error') {
-      card.status = ev.status === 'end' ? 'done' : 'error';
-      card.ms = ev.ms ?? undefined;
-    }
-    return [...cards, card];
+  if (!latest || latest.replyId !== update.replyId || latest.stats.totalMs !== null) return turns;
+  let stages = latest.stages;
+  const stats = { ...latest.stats };
+  if (update.type === 'event') {
+    stages = applyTraceEvent(stages, update.event, { n: stages.length + 1 });
+    stats.eventCount += 1;
+    stats.stagesDone = stages.filter(stage => stage.status === 'done').length;
+  } else if (update.type === 'firstToken') {
+    stats.ttftMs = update.ms;
+  } else {
+    stages = stages.map(card => card.status === 'running' ? { ...card, status: 'incomplete' } : card);
+    stats.chunkCount = update.chunks;
+    stats.totalMs = update.ms;
   }
-  return cards.map((c, i) => {
-    if (i !== idx) return c;
-    const copy: StageCard = { ...c, details: [...c.details] };
-    copy.title = copy.title ?? toolTitle(ev.stage, ev.detail);
-    if (ev.status === 'detail') copy.details.push(ev.detail ?? {});
-    if (ev.status === 'end' || ev.status === 'error') {
-      copy.status = ev.status === 'end' ? 'done' : 'error';
-      copy.ms = ev.ms ?? copy.ms;
-    }
-    return copy;
-  });
+  return [{ ...latest, stages, stats }, ...turns.slice(1)];
 }
 
 function fmtMs(ms: unknown): string {
@@ -179,12 +243,23 @@ function isScalar(value: unknown): value is string | number | boolean {
     (typeof value === 'number' && Number.isFinite(value));
 }
 
+const TASK_LABELS: Record<string, [string, string]> = {
+  shopping: ['选购', 'Shopping'],
+  policy: ['政策咨询', 'Policy'],
+  policy_gate: ['核验政策条件', 'Eligibility check'],
+  support: ['客服', 'Support'],
+  order_status: ['订单状态', 'Order status'],
+  recent_orders: ['最近订单', 'Recent orders'],
+  guidance: ['操作指引', 'Guidance'],
+};
+
 function DetailView({ stage, d, isEn }: { stage: string; d: Record<string, unknown>; isEn: boolean }) {
   if (stage === 'cs.intent') {
     const conf = typeof d.confidence === 'number' && Number.isFinite(d.confidence) &&
       d.confidence >= 0 && d.confidence <= 1 ? Math.round(d.confidence * 100) : null;
+    const tasks = stringItems(d.tasks).filter(task => Object.hasOwn(TASK_LABELS, task));
     return (
-      <div className="flex items-center gap-2 text-xs">
+      <div className="flex flex-wrap items-center gap-2 text-xs">
         <span className="rounded bg-indigo-500/15 px-1.5 py-0.5 font-mono text-indigo-500">
           {textValue(d.intent, '?')}
         </span>
@@ -193,6 +268,21 @@ function DetailView({ stage, d, isEn }: { stage: string; d: Record<string, unkno
             {isEn ? 'confidence' : '置信度'} <span className="font-mono">{conf}%</span>
           </span>
         )}
+        {tasks.length > 1 && (
+          <p className="w-full">{tasks.map(task => TASK_LABELS[task][isEn ? 1 : 0]).join(' · ')}</p>
+        )}
+      </div>
+    );
+  }
+  if (stage === 'cs.generation') {
+    const step = countValue(d.step);
+    const limit = positiveCount(d.max_steps);
+    const tokens = countValue(d.total_tokens);
+    if (step === null) return null;
+    return (
+      <div className="text-xs text-muted-foreground">
+        {isEn ? 'Planner step ' : '规划步骤 '}{step + 1}{limit ? ` / ${limit}` : ''}
+        {tokens !== null && ` · ${tokens} tokens`}
       </div>
     );
   }
@@ -344,7 +434,7 @@ function StageCardView({ card, isEn }: { card: StageCard; isEn: boolean }) {
   const Icon = meta?.icon ?? Activity;
   return (
     <div
-      className={`rounded-lg border p-2.5 transition-colors ${
+      className={`rounded-lg border p-2.5 transition-colors ${card.parentSpanId ? 'ml-3' : ''} ${
         card.status === 'error'
           ? 'border-red-500/40 bg-red-500/5'
           : card.status === 'running'
@@ -359,6 +449,8 @@ function StageCardView({ card, isEn }: { card: StageCard; isEn: boolean }) {
         </div>
         <div className="flex items-center gap-2 text-[11px] text-muted-foreground">
           {card.status === 'running' && <Loader2 size={12} className="animate-spin text-indigo-500" />}
+          {card.status === 'incomplete' && <span>{isEn ? 'Result unavailable' : '未收到结果'}</span>}
+          {card.status === 'error' && <span className="text-red-600">{isEn ? 'Failed' : '未成功'}</span>}
           {card.ms != null && <span className="font-mono">{fmtMs(card.ms)}</span>}
         </div>
       </div>
@@ -379,29 +471,114 @@ export function ExecutionChainPanel({
   stages,
   stats,
   turn,
+  turns,
+  onSelect,
+  summaryData,
 }: {
   stages: StageCard[];
   stats: TurnStats;
   turn: number;
+  turns?: TraceTurn[];
+  onSelect?: (turn: number) => void;
+  summaryData?: {
+    needs?: string;
+    changes?: string;
+    answer?: string;
+    citationCount: number;
+    stage?: string;
+    version?: number | null;
+    previousStage?: string;
+    previousVersion?: number | null;
+    incomplete?: boolean;
+  };
 }) {
   const { locale } = useLanguage();
   const isEn = locale === 'en';
+  const summary: string[] = [];
+  const status: Record<string, [string, string]> = {
+    shopping: ['选购中', 'Browsing'],
+    cart: ['购物车尚未下单', 'Items in cart; no order placed'],
+    quoted: ['报价待确认', 'Quote awaiting confirmation'],
+    awaiting_payment: ['订单已创建，等待付款', 'Order created, awaiting payment'],
+    paid: ['模拟付款已完成', 'Simulated payment completed'],
+    refunded: ['模拟退款已完成', 'Simulated refund completed'],
+    unknown: ['交易结果待核实', 'Transaction status needs checking'],
+    submitting: ['交易正在提交', 'Transaction is being submitted'],
+    processing: ['交易处理中', 'Transaction is processing'],
+    expired: ['库存预留过期', 'Stock reservation expired'],
+    failed: ['交易未完成', 'Transaction did not complete'],
+  };
+  if (summaryData?.incomplete)
+    summary.push(isEn ? 'The final result was not received. Check the purchase before repeating an operation.' : '未收到本轮完成回执。如涉及购买，请先核实状态。');
+  else if (summaryData?.stage && Object.hasOwn(status, summaryData.stage)) {
+    const { stage, version, previousStage, previousVersion } = summaryData;
+    const current = status[stage][isEn ? 1 : 0];
+    const changed = previousStage && previousStage !== stage && Object.hasOwn(status, previousStage);
+    const before = changed ? status[previousStage][isEn ? 1 : 0] + ' → ' : '';
+    const revision = previousVersion != null && version != null && previousVersion < version
+      ? ' · v' + previousVersion + ' → v' + version : '';
+    summary.push(before + current + revision);
+  }
+
+  const handoff = [...stages].reverse().find(stage => stage.stage === 'cs.handoff')?.details.at(-1);
+  if (handoff?.outcome === 'queued' && positiveCount(handoff.ticket_id))
+    summary.push(isEn ? 'A support ticket was registered.' : '已登记客服工单。');
+  else if (handoff?.outcome === 'failed')
+    summary.push(isEn ? 'The support ticket could not be registered.' : '客服工单登记失败。');
+
+  if (stages.some(stage => stage.status === 'error'))
+    summary.push(isEn ? 'A step could not finish. Check the details below.' : '有步骤未完成，请查看下方详情。');
+  if (summaryData?.changes)
+    summary.push((isEn ? 'Changed in this turn: ' : '本轮需求变化：') + summaryData.changes);
+  else if (summaryData?.needs)
+    summary.push((isEn ? 'Current needs: ' : '当前需求：') + summaryData.needs);
+  if (summaryData && summaryData.citationCount > 0)
+    summary.push((isEn ? 'Sources in the answer' : '本轮回答附有来源') + ' · ' + summaryData.citationCount);
+  if (stages.some(stage => stage.stage === 'cs.intent' && stage.status === 'done'))
+    summary.push(isEn ? 'The request was routed.' : '已识别并分配本轮请求。');
+  if (!summaryData?.incomplete && stages.some(stage => stage.stage === 'cs.persistence' && stage.status === 'done'))
+    summary.push(isEn ? 'The response was saved.' : '本轮回复已保存。');
 
   return (
-    <Card className="flex h-[699px] flex-col lg:h-[calc(100dvh-12rem)] lg:min-h-[699px]">
+    <Card className="flex h-[699px] min-w-0 flex-col lg:h-[calc(100dvh-12rem)] lg:min-h-[699px]">
       <CardHeader>
         <div className="flex items-center justify-between">
           <CardTitle>{isEn ? 'Execution Chain' : '执行链路'}</CardTitle>
           <span className="text-xs text-muted-foreground">
-            {isEn ? 'Turn' : '第'} {turn} {isEn ? '' : '轮'}
+            {turns && turns.length > 0 && turn !== turns[0].turn ? (isEn ? 'Earlier turn' : '历史记录') :
+              (isEn ? `Turn ${turn}` : `第 ${turn} 轮`)}
           </span>
         </div>
+        {turns && turns.length > 0 && onSelect && (
+          <select
+            className="w-full min-w-0 max-w-full truncate rounded-md border bg-background px-2 py-1.5 text-sm"
+            aria-label={isEn ? 'Review recent turns' : '回看最近执行记录'}
+            value={turn}
+            onChange={event => onSelect(Number(event.currentTarget.value))}
+          >
+            {turns.map(item => (
+              <option value={item.turn} key={item.replyId}>
+                {isEn ? `Turn ${item.turn}` : `第 ${item.turn} 轮`} · {item.question}
+              </option>
+            ))}
+          </select>
+        )}
       </CardHeader>
       <CardContent className="flex min-h-0 flex-1 flex-col gap-3">
-        <div className="min-h-[280px] flex-1 space-y-2 overflow-y-auto pr-1">
+        <div key={turn} className="min-h-0 flex-1 space-y-2 overflow-y-auto pr-1 [overflow-wrap:anywhere]">
+          {summary.length > 0 && <div className="rounded-lg border p-3 text-sm" aria-label={isEn ? 'This turn' : '本轮发生了什么'}>
+            <p className="font-medium">{isEn ? 'This turn' : '本轮发生了什么'}</p>
+            <ul className="mt-1 space-y-1">{summary.slice(0, 4).map(item => <li key={item}>{item}</li>)}</ul>
+            {summaryData?.answer && <details className="mt-2">
+              <summary className="cursor-pointer text-xs">{isEn ? 'View the answer behind this result' : '查看本轮回答及选择理由'}</summary>
+              <p className="mt-1 max-h-40 overflow-y-auto whitespace-pre-wrap text-xs">{summaryData.answer}</p>
+            </details>}
+          </div>}
           {stages.length === 0 && (
             <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
-              {isEn ? 'Send a message to watch each stage run live' : '发送一条消息，观察每一阶段的实时执行'}
+              {turn === 0 && (isEn ? 'Send a message to watch each stage run live' : '发送一条消息，观察每一阶段的实时执行')}
+              {turn > 0 && stats.totalMs === null && (isEn ? 'Waiting for the first event' : '等待首个执行事件')}
+              {stats.totalMs !== null && (isEn ? 'No execution events received' : '本轮未收到执行事件')}
             </div>
           )}
           {stages.map((c) => (

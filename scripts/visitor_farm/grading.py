@@ -8,9 +8,20 @@ from typing import Any
 from app.services.dialogue.i18n import CLARIFY_WRITE_DEGRADED, GENERATION_FAILED, RETRIEVAL_DEGRADED
 from app.services.faq.guest_answers import GUEST_FAQ_ANSWERS
 
-from .cases import Journey, ProductNeed, ProductNeedAlternatives, ProductSelection, Turn, signature
+from .cases import (
+    Journey,
+    ProductNeed,
+    ProductNeedAlternatives,
+    ProductSelection,
+    Turn,
+    signature,
+    suite_version,
+)
 from .transport import Row
 
+# Bump when the grading contract changes, independently of fixture edits.
+GRADER_VERSION = "visitor-v2"
+_VERDICTS = ("passed", "failed", "review", "error")
 _ERROR_TEXT = (
     *GENERATION_FAILED.values(),
     *RETRIEVAL_DEGRADED.values(),
@@ -621,17 +632,60 @@ def _step(step: Turn, current: Row, previous: list[Row]) -> tuple[list[str], lis
     return failures, review
 
 
+def error_kind(code: str) -> str:
+    """Classify the observed signal without inferring a model outage from an HTTP code."""
+    if code in {"ExternalServiceError", "RateLimitError", "APITimeoutError", "APIConnectionError"}:
+        return "provider"
+    if re.fullmatch(r"http_[1-5][0-9]{2}", code) or code in {
+        "ConnectError",
+        "ConnectTimeout",
+        "ReadTimeout",
+        "WriteTimeout",
+        "PoolTimeout",
+        "ReadError",
+        "WriteError",
+        "CloseError",
+        "RemoteProtocolError",
+        "ProxyError",
+        "NetworkError",
+        "TransportError",
+        "TimeoutException",
+    }:
+        return "transport"
+    if code in {
+        "service_fallback",
+        "CONVERSATION_BUSY",
+        "STREAM_ERROR",
+        "stage_error",
+        "not_ready",
+    }:
+        return "service"
+    if code in {
+        "incomplete_case",
+        "incomplete_stream",
+        "invalid_receipt",
+        "answer_after_receipt",
+        "receipt_order",
+        "readback_scope",
+        "JSONDecodeError",
+    }:
+        return "protocol"
+    return "unknown"
+
+
 def grade(case: Journey, row: Row) -> Row:
     if row["id"] != case.id or row["input"] != signature(case):
         raise ValueError("Evidence does not match scenario inputs")
     turns = row["turns"]
     errors: list[str] = []
+    fallback_code = ""
     failures: list[str] = []
     reviews: list[str] = []
     for i, (step, t) in enumerate(zip(case.turns, turns, strict=False)):
         prefix = f"{i + 1}:"
         if any(msg in t["answer"] for msg in _ERROR_TEXT):
             errors.append(prefix + "service_fallback")
+            fallback_code = (t.get("trace") or {}).get("error") or "service_fallback"
             continue
         hard, soft = _step(step, t, turns[:i])
         # A support-only reply without a lookup isn't evidence that the
@@ -684,6 +738,9 @@ def grade(case: Journey, row: Row) -> Row:
         "next_step": case.turns[len(turns)].say if len(turns) < len(case.turns) else None,
         "category": case.category,
         "status": status,
+        "error_kind": error_kind(row.get("error") or fallback_code or "incomplete_case")
+        if errors
+        else None,
         "failures": failures,
         "review": reviews,
         "errors": errors,
@@ -694,14 +751,38 @@ def grade(case: Journey, row: Row) -> Row:
     }
 
 
-def summarize(cases: Sequence[Journey], rows: Sequence[Row]) -> Row:
+def summarize(
+    cases: Sequence[Journey],
+    rows: Sequence[Row],
+    *,
+    allow_partial: bool = False,
+    run_kind: str = "unspecified",
+    previous: Row | None = None,
+) -> Row:
     by_id = {r["id"]: r for r in rows}
-    if len(by_id) != len(rows) or set(by_id) != {c.id for c in cases}:
+    planned = {c.id for c in cases}
+    if (
+        len(by_id) != len(rows)
+        or len(planned) != len(cases)
+        or not by_id.keys() <= planned
+        or (not allow_partial and by_id.keys() != planned)
+    ):
         raise ValueError("Missing or duplicate results")
-    results = [grade(c, by_id[c.id]) for c in cases]
+    observed = [c for c in cases if c.id in by_id]
+    results = [grade(c, by_id[c.id]) for c in observed]
+    prior = {r["id"]: r for r in (previous or {}).get("results", [])}
+    transitions: Counter[tuple[str, str]] = Counter()
     per_category: dict[str, Counter[str]] = defaultdict(Counter)
     repeated: dict[str, list[str]] = defaultdict(list)
     for r in results:
+        if run_kind == "offline_regrade":
+            r["evidence_source"] = "archive"
+        elif run_kind != "unspecified" and r.get("evidence_source") != "checkpoint":
+            r["evidence_source"] = "fresh"
+        old = prior.get(r["id"])
+        if old and old.get("input") == r["input"] and old.get("status") in _VERDICTS:
+            r["before"] = old["status"]
+            transitions[(old["status"], r["status"])] += 1
         per_category[r["category"]][r["status"]] += 1
         for i, t in enumerate(r["turns"], 1):
             if not t.get("read") and len(t["answer"]) >= 50:
@@ -709,12 +790,29 @@ def summarize(cases: Sequence[Journey], rows: Sequence[Row]) -> Row:
     counts = Counter(r["status"] for r in results)
     return {
         "mode": "visitor",
-        "scenarios": len(cases),
-        "expected_steps": sum(len(c.turns) for c in cases),
+        "run_kind": run_kind,
+        "suite_version": suite_version(cases),
+        "grader_version": GRADER_VERSION,
+        "planned": len(cases),
+        "planned_steps": sum(len(c.turns) for c in cases),
+        "not_run": [c.id for c in cases if c.id not in by_id],
+        "scenarios": len(observed),
+        "expected_steps": sum(len(c.turns) for c in observed),
         "completed_steps": sum(len(r["turns"]) for r in results),
         "messages": sum(not t.get("read") for r in results for t in r["turns"]),
-        **{key: counts[key] for key in ("passed", "failed", "review", "error")},
-        "pass_rate": round(counts["passed"] / len(cases), 4) if cases else 0.0,
+        **{key: counts[key] for key in _VERDICTS},
+        "pass_rate": round(counts["passed"] / len(observed), 4) if observed else 0.0,
+        "errors_by_kind": dict(Counter(r["error_kind"] for r in results if r["error_kind"])),
+        "evidence_sources": dict(Counter(r.get("evidence_source", "unspecified") for r in results)),
+        "comparison": {
+            "previous_suite_version": (previous or {}).get("suite_version"),
+            "previous_grader_version": (previous or {}).get("grader_version"),
+            "matched": transitions.total(),
+            "transitions": [
+                {"before": before, "after": after, "count": count}
+                for (before, after), count in sorted(transitions.items())
+            ],
+        },
         "by_category": {k: dict(v) for k, v in per_category.items()},
         "repeated_answers": [
             {"count": len(refs), "example": text[:100], "turns": refs}
@@ -727,10 +825,19 @@ def summarize(cases: Sequence[Journey], rows: Sequence[Row]) -> Row:
 
 def render(report: dict[str, Any]) -> str:
     lines = [
-        "Visitor journeys: {scenarios}, {completed_steps}/{expected_steps} steps. Checks passed: {passed}, failed: {failed}, manual review: {review}, errors: {error}.".format(
+        f"{report['run_kind']} | suite {report['suite_version']} | grader {report['grader_version']}",
+        f"Planned: {report['planned']}, not run: {len(report['not_run'])}. "
+        f"Evidence: {report['evidence_sources']}. Error groups: {report['errors_by_kind']}.",
+        "Visitor journeys: {scenarios}, {completed_steps}/{planned_steps} steps. Checks passed: {passed}, failed: {failed}, manual review: {review}, errors: {error}.".format(
             **report
-        )
+        ),
     ]
+    comparison = report["comparison"]
+    if comparison["matched"]:
+        changes = ", ".join(
+            "{before} -> {after}: {count}".format(**t) for t in comparison["transitions"]
+        )
+        lines.append(f"Prior verdicts ({comparison['matched']} matched): {changes}.")
     for row in report["results"]:
         if row["status"] != "passed":
             lines.append(

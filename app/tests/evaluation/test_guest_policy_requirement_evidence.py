@@ -3,10 +3,10 @@
 import json
 
 import pytest
-from app.services.commerce.policy_requirements import explicit_policy_intent
 
 from app.commerce_provider.catalog import VirtualCatalog
 from app.services.commerce.policy_applicability import policy_checks
+from app.services.commerce.policy_requirements import explicit_policy_intent
 from app.services.faq.visitor_policy import published_topics
 from app.services.llm.base import LLMResponse
 from app.tests.evaluation.test_guest_catalog_constraints import _catalog as _catalog

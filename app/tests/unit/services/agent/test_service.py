@@ -15,6 +15,7 @@ import pytest
 from app.services.agent import AgentResult, AgentService
 from app.services.dialogue.tools import create_default_tool_registry
 from app.services.llm.base import LLMResponse
+from app.services.observability.trace_events import TraceEvent
 
 
 class ScriptedLLM:
@@ -48,6 +49,17 @@ def _make_service(llm: Any, max_steps: int = 3) -> AgentService:
 
 
 class TestHappyPath:
+    @pytest.mark.parametrize("total", [51, None, False, -1, "51"])
+    async def test_generation_trace_reports_only_measured_usage(self, total):
+        response = _final_response("Done")
+        response.usage = {"total_tokens": total, "provider_info": "private"}
+        events: list[TraceEvent] = []
+        await _make_service(ScriptedLLM([response])).run("hello", on_trace=events.append)
+        generation = next(e for e in events if e.stage == "cs.generation" and e.status == "end")
+        assert generation.detail["max_steps"] == 3
+        assert "provider_info" not in generation.detail
+        assert generation.detail.get("total_tokens") == (51 if total == 51 else None)
+
     async def test_tool_call_then_final_answer(self):
         llm = ScriptedLLM(
             [

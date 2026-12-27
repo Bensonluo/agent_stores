@@ -63,6 +63,29 @@ class RequirementCondition(CommerceModel):
         return {key: value for key, value in handler(self).items() if value is not None}
 
 
+class ShoppingNeed(CommerceModel):
+    """A scoped mapping proposed by the planner, never a provider assertion."""
+
+    category_id: str = Field(min_length=1, max_length=64)
+    kind: Literal["requirement", "purpose", "audience", "preference"]
+    evidence: str = Field(min_length=1, max_length=300)
+    attribute: str = Field(min_length=1, max_length=64)
+    preferred: list[Annotated[str, Field(min_length=1, max_length=128)]] = Field(
+        default_factory=list, max_length=8
+    )
+    avoid: list[Annotated[str, Field(min_length=1, max_length=128)]] = Field(
+        default_factory=list, max_length=8
+    )
+
+
+class NeedCheck(ShoppingNeed):
+    """Actual values are catalog facts. Semantic fit is an advisory judgment."""
+
+    actual: str | None = None
+    status: Literal["matched", "conflict", "unknown"]
+    basis: Literal["literal", "semantic"]
+
+
 class CatalogItem(CommerceModel):
     product_id: str
     sku_id: str
@@ -81,6 +104,7 @@ class CatalogItem(CommerceModel):
     policy_evidence: list[ItemPolicyEvidence] = Field(default_factory=list, max_length=8)
     requirement_conflicts: list[RequirementConflict] = Field(default_factory=list, max_length=8)
     requirement_conditions: list[RequirementCondition] = Field(default_factory=list, max_length=8)
+    need_checks: list[NeedCheck] = Field(default_factory=list, max_length=8)
 
     @model_serializer(mode="wrap")
     def serialize_with_optional_facts(self, handler: Any) -> dict[str, Any]:
@@ -95,6 +119,8 @@ class CatalogItem(CommerceModel):
             data.pop("requirement_conflicts", None)
         if not self.requirement_conditions:
             data.pop("requirement_conditions", None)
+        if not self.need_checks:
+            data.pop("need_checks", None)
         return data
 
 

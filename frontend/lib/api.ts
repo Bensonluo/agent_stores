@@ -86,9 +86,15 @@ function parseTraceEvent(value: unknown): TraceEvent | null {
   if (typeof event.status !== 'string' || !['start', 'detail', 'end', 'error'].includes(event.status)) return null;
   if (event.ms != null && (typeof event.ms !== 'number' || !Number.isFinite(event.ms) || event.ms < 0)) return null;
   if (event.detail !== undefined && (!event.detail || typeof event.detail !== 'object' || Array.isArray(event.detail))) return null;
+  if (event.span_id !== undefined && !positiveSafeId(event.span_id)) return null;
+  if (event.sequence !== undefined && !positiveSafeId(event.sequence)) return null;
+  if (event.parent_span_id !== undefined && (!positiveSafeId(event.parent_span_id) || !event.span_id)) return null;
   return {
     stage: event.stage,
     status: event.status as TraceEvent['status'],
+    ...(positiveSafeId(event.span_id) ? { span_id: event.span_id } : {}),
+    ...(positiveSafeId(event.parent_span_id) ? { parent_span_id: event.parent_span_id } : {}),
+    ...(positiveSafeId(event.sequence) ? { sequence: event.sequence } : {}),
     ...(typeof event.ms === 'number' ? { ms: event.ms } : {}),
     ...(event.detail !== undefined ? { detail: event.detail as Record<string, unknown> } : {}),
   };
@@ -562,6 +568,9 @@ export function parseSourceCitations(value: unknown): SourceCitation[] {
 export interface TraceEvent {
   stage: string;
   status: 'start' | 'detail' | 'end' | 'error';
+  span_id?: number;
+  parent_span_id?: number;
+  sequence?: number;
   ms?: number;
   detail?: Record<string, unknown>;
 }

@@ -14,7 +14,8 @@ from app.services.commerce.catalog_constraints import (
     requested_category,
     retained_search_scope,
 )
-from app.tests.evaluation.test_guest_commerce_flow import ShopHttp, _boot, _chat, _ui
+from app.services.llm.base import LLMResponse
+from app.tests.evaluation.test_guest_commerce_flow import ShopHttp, _boot, _chat, _turn_payload, _ui
 from app.tests.evaluation.test_guest_commerce_flow import case as case
 from app.tests.evaluation.test_guest_commerce_flow import shop as shop
 from app.tests.evaluation.test_guest_commerce_flow import visitors as visitors
@@ -390,6 +391,7 @@ async def test_price_sorted_budget_reselection_groups_models(
 )
 async def test_scoped_subtype_survives_auxiliary_clauses(
     shop: ShopHttp,
+    monkeypatch: pytest.MonkeyPatch,
     _catalog: VirtualCatalog,
     query: str,
     message: str,
@@ -427,8 +429,8 @@ async def test_scoped_subtype_survives_auxiliary_clauses(
                 {"source_type": "faq", "faq_id": "returns", "excerpt": "当前有明确的演示政策。"},
             ]
 
-        shop.provider.generate = route
-        shop.browsers.case.chat.answer_policy_question = policy
+        monkeypatch.setattr(shop.provider, "generate", route)
+        monkeypatch.setattr(shop.browsers.case.chat, "answer_policy_question", policy)
     response = await _chat(
         client,
         browser,
@@ -1067,3 +1069,123 @@ def test_letter_size_requires_local_scope_and_explicit_classifier() -> None:
     )
     revision = "我刚确认尺码弄错了，需要L号。还是橡胶材质，最多40。"
     assert not retained_search_scope(revision, categories, [original, "给我找一部手机。"])
+
+
+def test_resolved_provider_category_binds_only_complete_independent_axis_lists() -> None:
+    category = CatalogCategory.model_validate(
+        {
+            "category_id": "dynamic",
+            "name": "创意挂件",
+            "attributes": [
+                {"name": "工艺", "allowed_values": ["拉丝", "烤漆"]},
+                {"name": "尺寸", "allowed_values": ["S", "M", "L"]},
+                {"name": "代号", "allowed_values": ["S", "M", "L"]},
+            ],
+        }
+    )
+    for message in (
+        "推荐拉丝工艺、L号的款式。",
+        "请推荐两款拉丝工艺、L号的款式。",
+        "我给同事选挂件，推荐工艺为拉丝、L号的产品。查一下最近订单，能退货吗？",
+        "帮我找挂件，拉丝工艺，尺寸L。每件不超过90元。",
+    ):
+        filters, attrs = constrain_search(category, message, None)
+        assert attrs == {"工艺": "拉丝", "尺寸": "L"}
+        assert filters and filters.attributes == {"工艺": ["拉丝"], "尺寸": ["L"]}
+    for message in (
+        "推荐拉丝工艺、L的款式。",
+        "我给同事选帽子，推荐拉丝工艺、L号的款式。",
+        "选挂件，买双鞋，推荐拉丝工艺、L号的款式。",
+        "选挂件，推荐拉丝工艺、L号或者M号的款式。",
+        "选挂件，推荐拉丝工艺、L号的款式，尺寸不限。",
+        "选挂件，推荐拉丝工艺、L号的款式，M号也可以。",
+        "选挂件，推荐拉丝工艺、L号的款式，改为M号。",
+        "帮我选挂件，最好拉丝工艺、L号的款式。",
+        "帮我选挂件，不要拉丝工艺、L号的款式。",
+        "帮我选挂件，拉丝工艺、L号、S号的款式。",
+    ):
+        assert not constrain_search(category, message, None)[1], message
+    other_size = category.attributes[1].model_copy(update={"name": "尺码"})
+    category.attributes.append(other_size)
+    assert not constrain_search(category, "推荐拉丝工艺、L号的款式。", None)[1]
+    english = CatalogCategory.model_validate(
+        {
+            "category_id": "another",
+            "name": "Travel accessories",
+            "attributes": [
+                {"name": "finish", "allowed_values": ["satin", "matte"]},
+                {"name": "size", "allowed_values": ["M", "L"]},
+            ],
+        }
+    )
+    assert constrain_search(english, "Recommend two options with matte finish and size M.", None)[
+        1
+    ] == {
+        "finish": "matte",
+        "size": "M",
+    }
+
+
+@pytest.mark.parametrize("stream", [False, True])
+async def test_mixed_read_queries_do_not_drop_implicit_target_specifications(
+    shop: ShopHttp, _catalog: VirtualCatalog, monkeypatch: pytest.MonkeyPatch, stream: bool
+) -> None:
+    client = shop.browsers.first
+    browser = await _boot(client)
+    message = (
+        "我给狗狗选玩具，推荐橡胶材质、M号的款式，每个不超过40元。查一下最近订单，拆封还能退吗？"
+    )
+
+    async def route(*args: Any, **kwargs: Any) -> LLMResponse:
+        return LLMResponse(
+            content='{"route":"mixed","confidence":0.98,"policy_question":"拆封还能退吗？"}',
+            model="test",
+        )
+
+    async def answer(*args: Any, **kwargs: Any) -> tuple[str, list[dict[str, Any]]]:
+        return "商品需保持完好。", []
+
+    monkeypatch.setattr(shop.provider, "generate", route)
+    monkeypatch.setattr(shop.browsers.case.chat, "answer_policy_question", answer)
+    filters = CatalogFilters(attributes={"材质": ["毛绒"], "尺码": ["S"]})
+    mismatch = _catalog.search(query="宠物玩具", filters=filters).items[0]
+    detail_reads: list[str] = []
+
+    async def fetch_detail(_owner: int, sku_id: str) -> Any:
+        detail_reads.append(sku_id)
+        return mismatch
+
+    monkeypatch.setattr(shop.port, "get_product", fetch_detail)
+    shop.provider.plans.extend(
+        [
+            {
+                "tool": "search_products",
+                "arguments": {
+                    "query": "宠物玩具",
+                    "attributes": {"材质": ["毛绒"], "尺码": ["S"]},
+                    "max_price": 100,
+                },
+            },
+            {"tool": "search_products", "arguments": {"query": "宠物玩具", "group_by_model": True}},
+            {"tool": "get_product", "arguments": {"sku_id": mismatch.sku_id}},
+            None,
+        ]
+    )
+    payload, text = _turn_payload(
+        await _chat(client, browser, message, stream=stream), stream=stream
+    )
+    items = [
+        item
+        for block in _ui(payload)["blocks"]
+        if block["type"] == "catalog"
+        for item in block["items"]
+    ]
+    assert "当前没有订单" in text and "商品需保持完好" in text
+    assert detail_reads == [mismatch.sku_id] and mismatch.sku_id not in text
+    assert items
+    assert all(
+        i["attributes"]["材质"] == "橡胶"
+        and i["attributes"]["尺码"] == "M"
+        and i["unit_price_minor"] <= 4000
+        for i in items
+    )

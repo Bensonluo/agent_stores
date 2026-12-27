@@ -649,3 +649,39 @@ test("a failing probe reports offline to the host page", async () => {
   await mountWithStatusLift((status) => statuses.push(status));
   expect(statuses[statuses.length - 1]).toBe("offline");
 });
+
+test.each(["zh", "en"] as const)("%s trace review keeps five turns and their own answers without sending another message", async locale => {
+  let turn = 0;
+  const stream = jest.spyOn(ApiClient, "streamChat").mockImplementation(
+    async function* (_message, _scope, trace, _citations, _signal, onCompletion) {
+      turn += 1;
+      trace?.({ stage: "cs.intent", status: "start" });
+      trace?.({ stage: "cs.intent", status: "detail", detail: { intent: "route-" + turn } });
+      trace?.({ stage: "cs.intent", status: "end", ms: 40 + turn });
+      if (turn === 2) trace?.({ stage: "cs.tool", status: "start", detail: { tool: "commerce_graph_upsert" } });
+      yield "Answer " + turn;
+      onCompletion?.({ message_id: 100 + turn, session_id: 317, status: "completed" });
+    },
+  );
+  await mount(locale, true);
+  for (let i = 1; i <= 6; i++) await send("Question " + i);
+  const label = locale === "zh" ? "回看最近执行记录" : "Review recent turns";
+  const select = container.querySelector<HTMLSelectElement>(`select[aria-label="${label}"]`)!;
+  expect(Array.from(select.options).map(item => item.value)).toEqual(["6", "5", "4", "3", "2"]);
+  expect(container.textContent).toContain("route-6");
+  await draft("unfinished draft");
+  await act(async () => {
+    select.value = "2";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  expect(container.textContent).toContain("route-2");
+  expect(container.textContent).not.toContain("route-6");
+  expect(container.textContent).toContain(locale === "zh" ? "未收到结果" : "Result unavailable");
+  const summary = locale === "zh" ? "本轮发生了什么" : "This turn";
+  expect(container.querySelector(`[aria-label="${summary}"]`)?.textContent).toContain("Answer 2");
+  expect(container.querySelector<HTMLInputElement>('input[type="text"]')?.value).toBe("unfinished draft");
+  expect(stream).toHaveBeenCalledTimes(6);
+  await send("Next");
+  expect(select.value).toBe("7");
+  expect(container.textContent).toContain("route-7");
+});

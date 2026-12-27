@@ -46,7 +46,7 @@ Agent Store demonstrates a shopping and support journey in one conversation. Vis
 
 The same engine solves the customer-service version of that trust problem: resolve business requests while keeping policy answers, task state, and staff handoffs consistent. Users interrupt a refund flow to ask a question; policies change after an answer was sent; human agents need the original context rather than a fresh conversation.
 
-The system connects a 14-node LangGraph dialogue engine with a deterministic virtual-catalog commerce provider (SKU facts projected on demand from a stable 8-digit address space), hybrid retrieval, versioned document ingestion, claim-gated streaming, and assigned-agent handoff. Business actions use a ToolRegistry; completed actions remain terminal so task resumption cannot silently execute them twice.
+The system connects a 16-node LangGraph dialogue engine with a deterministic virtual-catalog commerce provider (SKU facts projected on demand from a stable 8-digit address space), hybrid retrieval, versioned document ingestion, claim-gated streaming, and assigned-agent handoff. Business actions use a ToolRegistry; completed actions remain terminal so task resumption cannot silently execute them twice.
 
 ### Enterprise architecture and delivery
 
@@ -86,7 +86,7 @@ This repo combines a simulated shopping journey with customer support: confirmat
 | Shopping continuity and comparison | Session-scoped needs, provider-backed comparison fields and requirement checks | Compare candidates; surface missing or unverified attributes for review |
 | Bundle previews | Server-calculated subtotals, budget and stock checks, with the existing cart retained | Compare combinations before adding the chosen items |
 | Order timeline | Full event chain rebuilt from authoritative purchase/operation/confirmation rows, read-only and owner-scoped | Answer "what happened to my order" from facts, not narration |
-| Stateful task execution | 14-node StateGraph, five-way routing, slot collection, task stack, ToolRegistry | Complete requests across interruptions without repeating completed actions |
+| Stateful task execution | 16-node StateGraph, five-way routing, slot collection, task stack, ToolRegistry | Complete requests across interruptions without repeating completed actions |
 | Versioned support knowledge | Retained sources, immutable revisions, retryable ingestion, stable passage IDs | Trace an answer back to the policy version used at the time |
 | Retrieval and answer control | Vector + BM25 + RRF + reranking, optional GraphRAG, sentence-level claim gates | Retrieve relevant evidence and check curated policy facts before streaming |
 | Retrieval resilience | Empty KB answered as honest "no evidence" (not a false outage); embedding-provider switches get dimension-drift detection — empty collections rebuild at the new size, populated ones fail with both dimensions and the fix; a collection deleted at runtime recovers via one latch-reconcile retry per call | Keep first-run trust and survive provider switches and ops mistakes without a process restart |
@@ -180,7 +180,9 @@ Run the keyless, synthetic detection comparison with
 [Design and verification](docs/design/multi-intent-queueing.md) distinguish
 classification scores from graph-level execution tests.
 
-### Intent Switch & Resume — the killer feature
+### Interrupt and resume a refund
+
+Illustrative support conversation. A resumed request still needs its own confirmation.
 
 ```
 User: "我要退款"
@@ -199,7 +201,10 @@ User: "退货政策是什么"        ← 🔄 intent switched!
 
 User: "继续，原因是质量问题"
 → pop stack → resume refund + filled={order_id:"12345"}
-→ filled={order_id:"12345", reason:"质量问题"}, complete
+→ filled={order_id:"12345", reason:"质量问题"}, awaiting confirmation
+→ "请核对订单号和原因，确认后才会提交模拟退款。"
+
+User: "确认退款"
 → execute_tool: refund → {status:success, refund_id:"RF123456"}
 → "退款已受理，退款单号RF123456"
 ```
@@ -318,7 +323,7 @@ call replays the same order instead of creating a second one, and declining any
 gate aborts with zero mutations.
 
 <details>
-<summary><b>See it run</b> — terminal capture against a local server (<code>--yes</code>)</summary>
+<summary><b>See it run</b> — illustrative output with sample IDs (<code>--yes</code>)</summary>
 
 ```text
 $ python examples/mcp_shopping_client.py --yes
@@ -343,23 +348,23 @@ get_product SKU-00007168: 恒锐 Astro A0000 耳机 (¥198.00, stock=43, max_ord
 
   ⟳ server asks: 确认提交购物车变更？
   ✓ auto-approved (--yes)
-cart c_e538cba4380b47c9a7b3179470c68c1c v1 subtotal ¥396.00
+cart c_example v1 subtotal ¥396.00
 
   ⟳ server asks: 确认结算当前购物车并生成报价？
   ✓ auto-approved (--yes)
-quote q_780c263d985d464a84495b163f283623 total ¥396.00 (expires 2026-11-14T16:33:46Z)
+quote q_example total ¥396.00 (expires <timestamp>)
 
   ⟳ server asks: 确认依据该报价创建订单？
   ✓ auto-approved (--yes)
-order o_8868b71b1c2a41b58d871bb116911166 status=awaiting_payment
+order o_example status=awaiting_payment
 
   ⟳ server asks: 确认依据该报价创建订单？
   ✓ auto-approved (--yes)
-retry create_order → o_8868b71b1c2a41b58d871bb116911166 (same order — replayed, nothing doubled)
+retry create_order → o_example (same order — replayed, nothing doubled)
 
   ⟳ server asks: 确认在沙箱中支付该订单？
   ✓ auto-approved (--yes)
-payment pay_c537dab83b8e42449ebae3bf2b275098 status=paid
+payment pay_example status=paid
 
 journey verified: quote → order → replay-safe → paid (sandbox)
 ```
@@ -417,7 +422,7 @@ flowchart LR
 
     subgraph app["API container"]
         API["FastAPI<br/>SSE streaming · guardrails · rate limits"]
-        Engine["LangGraph dialogue engine<br/>(14 nodes, Postgres checkpointer)"]
+        Engine["LangGraph dialogue engine<br/>(16 nodes, Postgres checkpointer)"]
         MCP["Commerce MCP server<br/>(optional, mcp extra)"]
     end
 
@@ -496,7 +501,7 @@ agent_stores/
 │   ├── services/
 │   │   ├── dialogue/        # 🎯 LangGraph engine
 │   │   │   ├── graph.py     #   StateGraph construction + compile
-│   │   │   ├── nodes.py     #   dialogue node functions + conditional edges (14-node graph)
+│   │   │   ├── nodes.py     #   dialogue node functions + conditional edges (16-node graph)
 │   │   │   ├── state.py     #   DialogueState TypedDict
 │   │   │   └── tools.py     #   ToolRegistry + 5 mock handlers
 │   │   ├── agent/           # Agent tool loop (bounded iterations)
@@ -726,15 +731,15 @@ mypy app/
 
 The public page needs no signup. Visitors can use chat together with product comparison, preview, add-to-cart and checkout controls.
 
-- **Search and compare.** Describe your budget and requirements; compare visible products by available catalog attributes. When an identified requirement cannot be verified, the interface can ask the visitor to check it; not every natural-language condition can be mapped reliably.
+- **Search and compare.** Describe who the product is for, your budget and must-haves. The store distinguishes catalog matches, possible conflicts and unknowns. Suitability inferred from a use case is advisory. Select two or three products to compare current attributes and prices by SKU.
 - **Preview and confirm.** Preview combinations with the current cart and budget, then review the quote. Ordering and simulated payment require separate confirmations; expired quotes need a fresh calculation.
-- **Continue across tasks.** Ask a policy question while shopping, look up an earlier order, or cancel a pending refund. A new cart can be started while an earlier order awaits simulated payment.
+- **Continue across tasks.** Combine a product search with an independent order lookup and a policy question. If policy eligibility is required, a general policy alone cannot establish that an item qualifies. A new cart can be started while an earlier order awaits simulated payment.
 - **Check server facts.** Structured product cards and transaction records use the separate `commerce-provider` service. Check model narration against these facts; a purchase requires the service-side workflow.
 - **Recover before retrying.** The UI can check an uncertain operation before retrying, and service-side version checks and idempotency keys guard supported actions against duplicate execution.
 
 All commerce is simulated, including full-order refunds for eligible paid orders. Real payments, supplier integration and production capacity are not verified. Policy sources can be shown when available; an answer should state when evidence is insufficient. See the [public commerce contract](docs/design/public-commerce.md).
 
-**CI snapshot (2026-12-20, commit `df9e41c`):** the configured Python suite reported 8,870 passed, 16 failed, 10 skipped and 6 expected failures. The 16 failing tests matched the previous baseline; the full CI run was not green. Frontend, image build, migration and Prometheus checks passed; the full-tree Ruff format and dependency-audit checks failed. These automated results do not establish real-model or browser acceptance.
+**Historical CI run on [main](https://github.com/Bensonluo/agent_stores/actions/runs/52012409113)** recorded 9,420 Python tests passed, 3 failed, 10 skipped and 6 expected failures. The run also reported lint and dependency audit failures. The visitor farm contains 250 synthetic scenarios across 16 categories and 635 scripted steps. Reports separate live runs, offline regrading and unexecuted cases. These counts describe the test set and do not measure real customer success.
 
 ### Quality baseline (2026-11-14)
 
@@ -764,7 +769,7 @@ refresh. The portfolio presentation can explain the execution chain and offer a
 clearly marked read-only example. Existing experimental items below remain
 conditional on a concrete integration or evaluation need.
 
-- [x] LangGraph StateGraph with 14 nodes + conditional routing
+- [x] LangGraph StateGraph with 16 nodes + conditional routing
 - [x] Intent switch & resume via state stack
 - [x] Task terminality guard (executed tasks never suspended or auto-resumed)
 - [x] Hybrid retrieval (vector + BM25 + rerank)
@@ -830,13 +835,14 @@ If this project helped you, please ⭐ star the repo — it helps others discove
 - **模拟购物流程**:开放需求 → 类目映射 → 工具循环(20 步 / 30 次 LLM 调用双预算),报价、下单与模拟付款分阶段处理并分别确认；使用版本校验和幂等键核对不确定结果。
 - **购物需求与对比**:记录预算和需求，比较服务端提供的商品规格；已识别的必要条件无法核实时可提示用户检查，并非所有自然语言条件都能可靠映射。
 - **组合方案预览**:服务端计算商品金额和预算，选择方案时保留已有购物车；报价过期需重新计算后再确认。
-- **跨流程与售后**:可在购物时咨询政策、查看旧订单或取消待确认的退款；旧订单待付款时也可开始新的购物车。符合条件的已付款订单支持整单模拟退款，政策有可用依据时可展示来源，依据不足时应说明。
+- **需求与事实核对** 可以说明使用对象、预算和必要条件。目录匹配、可能冲突与待核实分别展示，用途推断仅供参考。勾选两至三款后按 SKU 核对当前规格和价格。
+- **跨流程与售后** 选购时可同时查旧订单和问政策。若选购必须满足政策条件，仅有通用条款还不能证明商品符合。中断后恢复的退款仍需单独确认。旧订单待付款时也可开始新的购物车。符合条件的已付款订单支持整单模拟退款，政策有可用依据时可展示来源，依据不足时应说明。
 - **确定性虚拟目录**:SKU 事实按纯函数从稳定地址空间按需投影,SQLite 只存交易与 delta;每轮最多呈现 5 个 typed SKU
 - **检索韧性三态**:空知识库如实回答「未找到」而非假报服务中断;切换 embedding 供应商后维度漂移自动检测——空库按新维度重建、非空库给出含两个维度值与修复路径的明确报错;运行中 collection 被删(卷清/误操作)时,搜索与写入各获得一次闩锁对账重试,无需重启进程
 - **MCP 服务器**:商店事实层内建 Model Context Protocol 面(Streamable HTTP):只读工具(search/详情/类目/目录导览)直答,写工具(加购→报价→下单→沙箱支付)带确认门控,结构化 request_key 幂等——任何 MCP 宿主可直接对话本店
 - **服务端权威卡片**:审批卡字段来自持久行 + provider 事实,与模型口述冲突时以卡为准
 - **订单时间线**:从权威行重建购物车版本、报价 TTL、下单、付款与幂等回执的全链事件,只读且 owner-scoped
-- **LangGraph StateGraph 对话图**:14 节点编排(安全检查 → 意图识别 → 意图切换 → 路由 → 槽位/工具/FAQ/RAG/Agent → 生成 → 转人工)
+- **LangGraph StateGraph 对话图**:16 节点编排(安全检查 → 意图识别 → 意图切换 → 路由 → 槽位/工具/FAQ/RAG/Agent → 生成 → 转人工)
 - **业务意图分类**:5 种任务型(退款/退货/订单查询/物流追踪/投诉)+ 知识型 + 对话型 + 元意图
 - **五路路由**:task → 槽位收集 → 工具执行;faq → 策展命中直出;rag → 检索生成;agent → 工具循环;direct → LLM 直答
 - **多轮槽位收集**:正则提取 + 短消息回退,缺槽追问
@@ -875,7 +881,7 @@ docker compose -f docker-compose.fullstack.yml up -d
 
 **在线演示**：[benluo.art/store/](https://benluo.art/store/) — 无需注册，中英文均可对话。
 
-**CI 记录（2026-12-20，提交 `df9e41c`）**：配置的 Python 测试集 8,870 通过、16 失败、10 跳过、6 项预期失败；16 个失败项与上一基线相同，全量 CI 未通过。前端、镜像构建、迁移与 Prometheus 检查通过，全仓 Ruff 格式和依赖审计检查失败。自动测试结果不能替代真实模型和浏览器验收。
+**[主分支历史 CI 记录](https://github.com/Bensonluo/agent_stores/actions/runs/52012409113)** 中，Python 测试 9,420 项通过、3 项失败、10 项跳过、6 项预期失败，代码检查和依赖审计也有失败项。对话农场共 16 类、250 个合成场景、635 个脚本步骤。报告区分实际运行、离线重判和未执行项。题库规模不能代表真实用户成功率。
 
 **更新记录**：重要变更见 [CHANGELOG.md](CHANGELOG.md)；常用命令 `make help` 一键查看。
 

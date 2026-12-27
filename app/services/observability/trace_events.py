@@ -26,7 +26,8 @@ import contextlib
 import contextvars
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from itertools import count
 from typing import Any
 
 
@@ -46,6 +47,9 @@ class TraceEvent:
     status: str
     ms: float | None = None
     detail: dict[str, Any] = field(default_factory=dict)
+    sequence: int | None = None
+    span_id: int | None = None
+    parent_span_id: int | None = None
 
     def payload(self) -> dict[str, Any]:
         """Wire form for the SSE ``event: trace`` frame."""
@@ -54,21 +58,70 @@ class TraceEvent:
             "status": self.status,
             "ms": self.ms,
             "detail": self.detail,
+            **({"sequence": self.sequence} if self.sequence is not None else {}),
+            **({"span_id": self.span_id} if self.span_id is not None else {}),
+            **({"parent_span_id": self.parent_span_id} if self.parent_span_id is not None else {}),
         }
+
+
+@dataclass(frozen=True, slots=True)
+class _Span:
+    stream: object
+    stage: str
+    span_id: int
+    parent_id: int | None
+
+
+_open_spans: contextvars.ContextVar[tuple[_Span, ...]] = contextvars.ContextVar(
+    "cs_open_spans", default=()
+)
+
+
+class TraceSequence:
+    """Correlate events in the producer task, before asynchronous delivery.
+
+    Each request owns a counter. Async child tasks inherit the immutable span
+    path at creation, so overlapping tools can close in either order without
+    consuming each other's start event. No business IDs are sent to the UI.
+    """
+
+    def __init__(self) -> None:
+        self._stream = object()
+        self._numbers = count(1)
+
+    def bind(self, event: TraceEvent) -> TraceEvent:
+        number = next(self._numbers)
+        path = _open_spans.get()
+        parent = next((s for s in reversed(path) if s.stream is self._stream), None)
+        span = _Span(self._stream, event.stage, number, parent.span_id if parent else None)
+        if event.status == "start":
+            _open_spans.set((*path, span))
+        else:
+            # An isolated detail or end gets its own ID. Attaching it to an
+            # already completed invocation could change a prior result.
+            for index in reversed(range(len(path))):
+                active = path[index]
+                if active.stream is self._stream and active.stage == event.stage:
+                    span = active
+                    if event.status in {"end", "error"}:
+                        _open_spans.set(path[:index] + path[index + 1 :])
+                    break
+        return replace(event, sequence=number, span_id=span.span_id, parent_span_id=span.parent_id)
 
 
 class TraceSink:
     """Fan-out of trace events onto the request's stream queue."""
 
-    __slots__ = ("_queue",)
+    __slots__ = ("_queue", "_sequence")
 
     def __init__(self, queue: asyncio.Queue[Any]) -> None:
         self._queue = queue
+        self._sequence = TraceSequence()
 
     def emit(self, event: TraceEvent) -> None:
         # Observability must never be able to fail the pipeline.
         with contextlib.suppress(Exception):
-            self._queue.put_nowait(event)
+            self._queue.put_nowait(self._sequence.bind(event))
 
 
 class CallbackTraceSink(TraceSink):
@@ -102,9 +155,11 @@ def trace_sink_active(sink: TraceSink) -> Iterator[None]:
     """Publish the sink into the CURRENT context; tasks created inside
     the scope inherit it via asyncio's copy-at-task-creation semantics."""
     token = _current_sink.set(sink)
+    previous_spans = _open_spans.set(())
     try:
         yield
     finally:
+        _open_spans.reset(previous_spans)
         _current_sink.reset(token)
 
 

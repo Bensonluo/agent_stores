@@ -96,16 +96,15 @@ class RunArchive:
     def result(self, row: Row) -> None:
         self.append("results.jsonl", row)
 
-    def finish(self, report: Row, *, previous: dict[str, str] | None = None) -> None:
+    def finish(self, report: Row) -> None:
         report["run"] = self.path.name
-        if previous:
-            for row in report["results"]:
-                if row["id"] in previous:
-                    row["before"] = previous[row["id"]]
         write_json(self.path / "report.json", report)
         if report.get("mode") == "visitor":
             from .report import html_report
 
+            for key in ("run_kind", "suite_version", "grader_version", "evidence_sources"):
+                if key in report:
+                    self.manifest[key] = report[key]
             (self.path / "index.html").write_text(html_report(report), encoding="utf-8")
         self.manifest.update(
             finished_utc=now(),

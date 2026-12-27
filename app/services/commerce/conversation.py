@@ -61,7 +61,9 @@ from app.services.commerce.capabilities import (
     VISITOR_GUIDANCE,
     public_capability_overview,
 )
+from app.services.commerce.catalog_advice import bound_recommendations, recommendation_payload
 from app.services.commerce.confirmation_context import ConfirmationContext, approval_reference
+from app.services.commerce.fit_review import FitReview
 from app.services.commerce.notification import NotificationDispatcher
 from app.services.commerce.policy_applicability import policy_checks
 from app.services.commerce.policy_requirements import explicit_policy_intent
@@ -78,6 +80,7 @@ from app.services.commerce.refund_selection import (
     resolve_refund_target,
 )
 from app.services.commerce.service import PurchaseService
+from app.services.commerce.shopping_needs import NEEDS_SCHEMA, merge_needs, needs_signature
 from app.services.commerce.tools import (
     CATALOG_DATA_TAGS,
     PROVIDER_DATA_NOTICE,
@@ -87,6 +90,7 @@ from app.services.commerce.tools import (
     delimited,
     planner_snapshot,
 )
+from app.services.commerce.turn_plan import TurnPlan
 from app.services.commerce.visitor_routing import (
     browsing_with_budget,
     confirmation_process_question,
@@ -98,6 +102,9 @@ from app.services.commerce.visitor_routing import (
     partial_refund_scope,
     read_only_service,
     relative_options_only,
+)
+from app.services.commerce.visitor_routing import (
+    explicit_order_lookup as explicit_order_lookup,
 )
 from app.services.commerce.watch import PriceWatchService
 from app.services.dialogue.multi_intent import acknowledgement_only, gratitude_only
@@ -141,7 +148,11 @@ def _same_shopping_needs(left: Any, right: Any) -> bool:
         return result
 
     left_values, right_values = values(left), values(right)
-    return left_values is not None and right_values is not None and left_values == right_values
+    return (
+        left_values is not None
+        and left_values == right_values
+        and needs_signature(left) == needs_signature(right)
+    )
 
 
 def _shopping_action_error(exc: Exception, *, english: bool) -> str:
@@ -188,6 +199,7 @@ COMMERCE_PROMPT = (
 推荐清单及表格应严格沿用工具返回的候选顺序，标明型号。用户说“第几款”时依照上次展示的候选顺序，不自行按价格重排。
 “推荐两款/比较两款”表示候选数量，不表示购买两件；单件预算无需乘以候选数量。只有用户明确说各买一件、买两件等才作为组合数量。
 每当用户表达或修改本次购物目标、预算、必要条件、偏好或待确认问题时，使用 commerce_update_shopping_context 更新对应字段；
+有明确用途、使用对象、偏好或硬规格时，先获取所选类目的属性词表，在搜索前用该工具的 needs 记录对应关系。每条用用户本轮原话 evidence、目录 category_id 和原样属性名 attribute，kind 取 purpose（用途）、audience（使用对象）、preference（偏好）、requirement（明确规格）。对同一属性，preferred 列出适合的目录值，avoid 列出与需求相悖的目录值。没有证据的值保留未知，不能将用途推断升级为硬性规格。只更新变更项，撤销一项用 remove:true，新任务用 clear:true；未变更时省略 needs。
 只有已核实的 policy_checks 支持对应的单品政策结论。普通无理由退货不能推导拆封、试用或免退货运费，无法核实的不得承诺。
 商品自身的属性与价格只使用 must_have、preferences 或 budget。policy_requirement 仅用于修改已有的售后或店铺政策要求，保存本轮原话；用户明确撤销该条件时使用 clear_policy_requirement。
 预算范围明确针对新增商品时将 budget_scope 更新为 added，明确针对整个购物车时更新为 cart；不明确时设为 unknown。不要猜测范围。用户给出明确金额时，在更新 budget 的同时传 budget_yuan（人民币元数），便于按钮试算继承其预算。
@@ -212,6 +224,7 @@ brand_styles 必须提供 4–8 个 {brand, series} 组合、覆盖 2–4 个品
 聚焦最新用户消息；不要反复提起历史未完成请求，除非用户明确回到该话题或它是当前购物车/报价的必要上下文。
 多类目/整套配置需求应逐个搜索相关标准类目（每类先取1–2个候选），但最终合并展示与推荐总数不得超过5个SKU；
 最终建议只能引用当前合并候选块中仍展示的SKU，不得推荐已被后续搜索挤出的旧候选。
+若已获得单品候选且要给出推荐，最终答复只返回 JSON {"recommendations":[{"sku_id":"候选原始ID","attributes":["最相关的实际属性名"]}]}，按推荐顺序选择最多三款，每款至多三个属性。优先考虑使用场景，跳过不适用候选。服务端会按选中的商品填入事实与价格。追问、组合、订单与售后仍按各自流程回答。
 若类目多于可展示名额，先选最符合用户场景的类目与代表款，再说明可按偏好换一批。不要只保留或只搜索最后一个类目。用户未明确数量时不得默认加购。仅有购买用途、品类、数量、预算和规格属于选购需求，先展示候选；只有用户明确要求加购、明确委托你挑选后直接加购，或已选定此前展示的候选并明确数量，才可以修改购物车。已明确选定的SKU也可核实后加购。
 整体预算是组合总价约束，不是各类目固定配额：除非用户明确给出单项/类目价格上限，类目搜索不得设置 max_price；先取完整候选，再在组合层控制总价。
 带筛选搜索为空时不得宣称目录缺少该类目；先去掉非用户明确要求的筛选并复搜同一标准类目，仍为空才说明缺货/缺候选。
@@ -628,23 +641,6 @@ def checkout_deferral(message: str) -> tuple[bool, str | None]:
 
 def defers_checkout(message: str) -> bool:
     return checkout_deferral(message)[0]
-
-
-def explicit_order_lookup(message: str) -> str | None:
-    """Extract a single explicitly identified order from a lookup request."""
-    if mentions_other_merchant(message):
-        return None
-    if not re.search(
-        r"查询|查看|查找|查一下|查下|查|状态|物流|where|track|status|look\s*up|find", message, re.I
-    ):
-        return None
-    matches = re.findall(
-        r"(?:订单(?:号|编号)?|order(?:\s*(?:number|no\.?|#))?)\s*[:：#]?\s*"
-        r"([A-Za-z0-9][A-Za-z0-9_-]*\d[A-Za-z0-9_-]*)",
-        message,
-        re.I,
-    )
-    return matches[0] if len(matches) == 1 and len(matches[0]) <= 100 else None
 
 
 def explicit_payment_card_order(message: str) -> str | None:
@@ -1146,7 +1142,9 @@ def describe(view: CommerceView, *, english: bool = False, browsing: bool = Fals
                     else (
                         "The provider has more matches; refine the preference or ask for another batch."
                         if english
-                        else "目录还有更多匹配商品；可说明偏好或要求换一批，本轮最多展示5个候选。"
+                        else "目录还有更多匹配商品，可说明偏好或要求换一批，本轮最多展示5个候选。"
+                        if len(shown) == 5
+                        else "目录还有更多匹配商品，可说明偏好或要求换一批。"
                     )
                 )
         elif isinstance(block, CartBlock):
@@ -1400,7 +1398,11 @@ class CommerceConversation:
                 policy_question="\n".join(questions) if questions else None,
                 policy_topics=tuple(dict.fromkeys(topics)),
             )
-        if explicit_refund_orders(message):
+        from app.services.commerce.refund_intent import requests_whole_order
+
+        if explicit_refund_orders(message) or (
+            not refund_requires_clarification(message) and requests_whole_order(message)
+        ):
             return CommerceRouteDecision(
                 route="shopping", confidence=1.0, reason="explicit order refund request"
             )
@@ -2184,6 +2186,7 @@ class CommerceConversation:
                 )
                 if policy:
                     context["policy_requirement"] = policy
+                merge_needs(context, previous, args, message)
                 metadata["shopping_context"] = context
                 await db.execute(
                     update(ChatSession)
@@ -2226,6 +2229,7 @@ class CommerceConversation:
                     "type": "object",
                     "properties": {
                         "clear": {"type": "boolean"},
+                        "needs": NEEDS_SCHEMA,
                         "clear_policy_requirement": {"type": "boolean"},
                         "policy_requirement": {"type": "string", "maxLength": 300},
                         "budget_yuan": {
@@ -2811,6 +2815,15 @@ class CommerceConversation:
             if target.view is not None:
                 current = target.view
         if pending is None:
+            if current is not None and current.stage == "refunded" and action == "confirm":
+                return _ServerReply(
+                    current,
+                    "The displayed order was already refunded in full. No second refund was issued."
+                    if english
+                    else "当前显示的订单已全额模拟退款，本次没有重复退款。",
+                    [],
+                    "refund_already_completed",
+                )
             return _ServerReply(
                 current, refund_copy("not_pending", english=english), [], "refund_not_pending"
             )
@@ -2847,6 +2860,30 @@ class CommerceConversation:
             session_id=session_id,
         )
 
+    async def _order_status_text(self, owner: int, identifier: str, *, english: bool) -> str:
+        from app.services.commerce.timeline import build_timeline
+
+        timeline = await build_timeline(
+            self.purchases.sessions, owner, identifier, clock=self.purchases.clock
+        )
+        if not timeline.found:
+            return (
+                "No accessible order with that number was found in this demo store. Please check the number; for another store, contact that store."
+                if english
+                else "当前演示商城没有找到可查询的该订单，请核对订单号；如果是其他商家的订单，请联系对应商家。"
+            )
+        stages = {
+            "awaiting_payment": "待付款",
+            "paid": "已付款",
+            "refunded": "已退款",
+            "quoted": "待确认报价",
+            "cart": "购物车",
+        }
+        status = timeline.stage or "unknown"
+        return (
+            f"Order status: {status}." if english else f"订单状态：{stages.get(status, '待核实')}。"
+        )
+
     async def respond(
         self,
         owner: int,
@@ -2869,6 +2906,7 @@ class CommerceConversation:
         policy_topic: str | None = None,
         policy_topics: tuple[str, ...] = (),
         guidance: str | None = None,
+        turn_plan: TurnPlan | None = None,
     ) -> CommerceReply:
         if policy_requirement and policy_relation == "required" and policy_question is None:
             policy_question = policy_requirement
@@ -2891,6 +2929,9 @@ class CommerceConversation:
         async with self.coordinator.hold(session_id):
             await self.validate(owner, session_id, key, write=True)
             recent_orders: list[dict[str, str]] = []
+            order_read = turn_plan.order_read if turn_plan else None
+            list_orders = bool(order_read and order_read.kind == "recent_orders")
+            primary_text = turn_plan.primary if turn_plan else message
             unavailable_watch = price_watch_only and not self._price_watches_enabled
             topic_citations: list[dict[str, Any]] = []
             if (
@@ -3113,13 +3154,27 @@ class CommerceConversation:
                             stage="cs.policy_gate", status="error" if policy_blocked else "end"
                         )
                     )
-            lookup_identifier = explicit_order_lookup(message)
+            lookup_identifier = None if order_read else explicit_order_lookup(message)
             payment_card_identifier = explicit_payment_card_order(message)
+            from app.services.commerce.refund_intent import (
+                claims_refund_confirmation,
+                requests_whole_order,
+            )
+
             explicit_refund = explicit_refund_orders(message)
+            whole_request = (
+                typed
+                and not refund_requires_clarification(message)
+                and requests_whole_order(message)
+            )
             # An explicit lookup can move the visitor's attention to a
             # different order. Keep the old request but require a new review
             # even if another side question intervenes before "confirm refund".
-            viewed_order = payment_card_identifier or lookup_identifier
+            viewed_order = (
+                payment_card_identifier
+                or lookup_identifier
+                or (order_read.target if order_read else None)
+            )
             if (
                 typed
                 and refund_pending is not None
@@ -3131,7 +3186,11 @@ class CommerceConversation:
             ):
                 refund_pending = replace(refund_pending, review_required=True)
                 await self.refund_confirmations.stage(owner, session_id, refund_pending)
-            if (
+            if order_read:
+                # A composed catalog + lookup turn cannot confirm, clear or
+                # change a staged write, even if a provider mislabels scope.
+                refund_turn = None
+            elif (
                 refund_pending is not None
                 and explicitly_declines_refund(message)
                 and approval_action is None
@@ -3197,7 +3256,7 @@ class CommerceConversation:
                     current, content, [], "refund_cancelled" if cleared else "refund_clarify"
                 )
             elif (
-                explicit_refund
+                (explicit_refund or whole_request)
                 and approval_action is None
                 and shopping_action is None
                 and order_action is None
@@ -3206,14 +3265,23 @@ class CommerceConversation:
                     owner, session_id, refund_pending.action_id
                 )
                 refund_target = (
-                    await resolve_refund_target(self.purchases, owner, explicit_refund[0])
-                    if cleared and len(explicit_refund) == 1
+                    await resolve_refund_target(
+                        self.purchases, owner, explicit_refund[0] if explicit_refund else None
+                    )
+                    if cleared and len(explicit_refund) <= 1
                     else None
                 )
                 english = is_english(message)
                 if not cleared:
                     refund_turn = _ServerReply(
                         current, refund_copy("stale", english=english), [], "refund_stale"
+                    )
+                elif refund_target is not None and refund_target.status == "ambiguous":
+                    refund_turn = _ServerReply(
+                        current,
+                        await refundable_order_choices(self.purchases, owner, english=english),
+                        [],
+                        "refund_ambiguous",
                     )
                 elif refund_target is not None and refund_target.view is not None:
                     quote = next(
@@ -3232,8 +3300,12 @@ class CommerceConversation:
                         ),
                         None,
                     )
-                    full_requested = refund_scope == "full" or bool(
-                        re.search(r"整单|整个订单|全部|full.order|entire order", message, re.I)
+                    full_requested = (
+                        whole_request
+                        or refund_scope == "full"
+                        or bool(
+                            re.search(r"整单|整个订单|全部|full.order|entire order", message, re.I)
+                        )
                     )
                     lines = (
                         quote.lines if quote is not None else cart.lines if cart is not None else []
@@ -3242,11 +3314,15 @@ class CommerceConversation:
                         not lines or sum(line.quantity for line in lines) > 1
                     ):
                         refund_turn = self._ask_refund_scope(
-                            refund_target.view, english=english, explicit_target=True
+                            refund_target.view,
+                            english=english,
+                            explicit_target=bool(explicit_refund),
                         )
                     else:
                         refund_turn = self._stage_refund(
-                            refund_target.view, english=english, explicit_target=True
+                            refund_target.view,
+                            english=english,
+                            explicit_target=bool(explicit_refund),
                         )
                 else:
                     content = (
@@ -3316,31 +3392,9 @@ class CommerceConversation:
                 and shopping_action is None
                 and order_action is None
             ):
-                from app.services.commerce.timeline import build_timeline
-
-                timeline = await build_timeline(
-                    self.purchases.sessions, owner, lookup_identifier, clock=self.purchases.clock
+                content = await self._order_status_text(
+                    owner, lookup_identifier, english=is_english(message)
                 )
-                if not timeline.found:
-                    content = (
-                        "No accessible order with that number was found in this demo store. Please check the number; for another store, contact that store."
-                        if is_english(message)
-                        else "当前演示商城没有找到可查询的该订单，请核对订单号；如果是其他商家的订单，请联系对应商家。"
-                    )
-                else:
-                    stages = {
-                        "awaiting_payment": "待付款",
-                        "paid": "已付款",
-                        "refunded": "已退款",
-                        "quoted": "待确认报价",
-                        "cart": "购物车",
-                    }
-                    status = timeline.stage or "unknown"
-                    content = (
-                        f"Order status: {status}."
-                        if is_english(message)
-                        else f"订单状态：{stages.get(status, '待核实')}。"
-                    )
                 refund_turn = _ServerReply(None, content, [], "order_lookup")
             elif (
                 prior_prompt.refund_scope is not None
@@ -3678,6 +3732,7 @@ class CommerceConversation:
                             )
                         )
             elif shopping_action is not None and shopping_action.get("action") == "compare_items":
+                from app.services.commerce.comparison import compare_selection
                 from app.services.commerce.single_item_action import validate_displayed_items
 
                 if on_trace is not None:
@@ -3698,13 +3753,14 @@ class CommerceConversation:
                         self, owner, session_id, current, shopping_action, skus, allow_unpaid=True
                     )
                     assert current is not None
+                    comparison = compare_selection(selected, current.comparison)
                     current = current.model_copy(
                         update={
                             "blocks": [
                                 CatalogBlock(items=selected, total_estimate=len(selected)),
                                 *[b for b in current.blocks if not isinstance(b, CatalogBlock)],
                             ],
-                            "comparison": None,
+                            "comparison": comparison,
                             "bundles": [],
                         }
                     )
@@ -3713,7 +3769,20 @@ class CommerceConversation:
                         if is_english(message)
                         else "请比较选中的商品："
                     ) + ", ".join(skus)
-                    refund_turn = None
+                    english = is_english(message)
+                    content = describe_comparison(comparison, english=english)
+                    if any(item.requirement_conflicts for item in selected):
+                        content += "\n\n" + describe_browse(current, english=english)
+                    elif current.stage == "cart":
+                        content += "\n\n" + (
+                            "Your cart is unchanged." if english else "购物车保持不变。"
+                        )
+                    refund_turn = _ServerReply(
+                        current,
+                        content,
+                        [{"tool": "commerce_compare_products", "ok": True, "server_side": True}],
+                        "selection_compared",
+                    )
                     if on_trace is not None:
                         on_trace(
                             TraceEvent(
@@ -4030,7 +4099,7 @@ class CommerceConversation:
                 )
             intercepted = (
                 None
-                if refund_turn is not None or shopping_action is not None
+                if refund_turn is not None or shopping_action is not None or order_read
                 else await self._quote_step(
                     owner,
                     mixed_checkout_step(message, current.stage, policy_question) or message
@@ -4043,6 +4112,7 @@ class CommerceConversation:
             if (
                 refund_turn is None
                 and shopping_action is None
+                and not order_read
                 and not isinstance(intercepted, tuple)
             ):
                 refund_turn = await self._staged_refund_step(
@@ -4150,6 +4220,9 @@ class CommerceConversation:
                 requirement_review: list[
                     Callable[[CommerceView, dict[str, Any]], Awaitable[CommerceView]]
                 ] = []
+                fit_review = FitReview(
+                    self.provider, shopping_only_message(primary_text, policy_question)
+                )
                 registry = create_commerce_tools(
                     self.purchases,
                     owner,
@@ -4164,7 +4237,8 @@ class CommerceConversation:
                     ),
                     # A failed quote must not give the planner permission
                     # to take another action on the visitor's behalf.
-                    user_message=message,
+                    user_message=primary_text,
+                    fit_review=fit_review,
                     shopping_context_reader=lambda: self._shopping_context(owner, session_id),
                     allowed_comparison_skus=(
                         set(shopping_action["sku_ids"])
@@ -4195,7 +4269,7 @@ class CommerceConversation:
                         registry,
                         owner,
                         session_id,
-                        message,
+                        primary_text,
                         required_policy=required_policy,
                         requirement_refresh=requirement_refresh[0] if requirement_refresh else None,
                     )
@@ -4205,10 +4279,12 @@ class CommerceConversation:
                 # discovery → several standard searches → propose → re-search
                 # → summary. The per-request LLM call budget
                 # (CHAT_LLM_CALL_BUDGET) is the harder ceiling above this.
+                if turn_plan:
+                    registry = turn_plan.catalog_tools(registry)
                 planner_message = (
-                    shopping_only_message(message, policy_question)
+                    shopping_only_message(primary_text, policy_question)
                     if policy_question is not None and policy_relation != "required"
-                    else message
+                    else primary_text
                 )
                 agent = AgentService(
                     planner,
@@ -4227,7 +4303,7 @@ class CommerceConversation:
                         "Do not describe this internal handoff, promise a later reply, or say someone else will answer. "
                         "Do not say the policy question is outside your scope, do not apologize for it, and do not "
                         "send the visitor to a human agent because of it; leave the policy question unmentioned."
-                        if policy_question is not None and planner_message == message
+                        if policy_question is not None and planner_message == primary_text
                         else ""
                     )
                     + ("" if self._price_watches_enabled else "\n" + HIDDEN_PRICE_WATCH_POLICY),
@@ -4492,11 +4568,25 @@ class CommerceConversation:
                         }.intersection(result.executed_tools)
                     )
                 )
-                advice = without_data_channels(strip_reasoning(result.response).strip())
+                planner_text = without_data_channels(strip_reasoning(result.response).strip())
+                advice = planner_text
+                if not refund_override and claims_refund_confirmation(planner_text):
+                    # Only the validated server response can invite confirmation.
+                    # This also covers a planner that never called a refund tool.
+                    advice = (
+                        "I can't verify a new refund request. Open Recent orders, select the paid order and choose Request full refund to review it."
+                        if is_english(message)
+                        else "未核实到新的退款申请。请打开「查看最近订单」，选择已付款订单并点击「申请整单退款」核对明细。"
+                    )
+                if recommendation_payload(advice) and not read_only_browse:
+                    advice = ""
                 if view is not None and (read_only_browse or view.stage == "shopping"):
                     from app.services.commerce.catalog_constraints import unverified_measurements
 
-                    if "commerce_update_shopping_context" in result.executed_tools:
+                    if (
+                        fit_review.attempted
+                        or "commerce_update_shopping_context" in result.executed_tools
+                    ):
                         try:
                             shopping_context = await self._shopping_context(owner, session_id)
                         except Exception:
@@ -4515,6 +4605,9 @@ class CommerceConversation:
                             )
                         ),
                         budget_minor=recommendation_budget(shopping_context, message),
+                        bind_catalog=read_only_browse
+                        and bool(advice)
+                        and advice != _FALLBACK_RESPONSE,
                     )
                     if (
                         read_only_browse
@@ -4535,6 +4628,29 @@ class CommerceConversation:
                             if is_english(message)
                             else "当前商品目录未提供这些商品的实测数据，无法证明是否达到你要求的表现。可以继续比较已标明的规格。"
                         )
+                if (
+                    read_only_browse
+                    and view is not None
+                    and (not advice or advice == _FALLBACK_RESPONSE)
+                    and not view.comparison
+                    and not view.bundles
+                ):
+                    # A missing final model response should not hide already
+                    # verified matches. Unknown mappings cannot supply a reason.
+                    verified = [
+                        item
+                        for block in view.blocks
+                        if isinstance(block, CatalogBlock)
+                        for item in block.items
+                        if any(c.status == "matched" for c in item.need_checks)
+                    ]
+                    if verified:
+                        advice = bound_recommendations(
+                            "",
+                            verified,
+                            english=is_english(message),
+                            budget_minor=recommendation_budget(shopping_context, message),
+                        )
                 no_planner_prose = not advice or advice == _FALLBACK_RESPONSE
                 has_requirement_conflicts = view is not None and any(
                     item.requirement_conflicts
@@ -4542,6 +4658,9 @@ class CommerceConversation:
                     if isinstance(block, CatalogBlock)
                     for item in block.items
                 )
+                if read_only_browse and fit_review.unverified and view and not view.comparison:
+                    advice = ""
+                    no_planner_prose = False
                 if reviewed_restored and has_requirement_conflicts:
                     read_only_browse = True
                 if read_only_browse and has_requirement_conflicts:
@@ -4570,9 +4689,17 @@ class CommerceConversation:
                     content = describe_comparison(view.comparison, english=is_english(message))
                     if has_requirement_conflicts:
                         content += "\n\n" + describe_browse(view, english=is_english(message))
-                    if advice:
+                    elif (
+                        advice
+                        and advice == planner_text
+                        and not recommendation_payload(advice)
+                        and len(advice) <= 180
+                        and not re.search(r"\d|[¥￥]", advice)
+                    ):
+                        # Keep a short, non-numeric selection tip. Names, values
+                        # and prices already projected above should appear once.
                         content = advice + "\n\n" + content
-                    if view.stage == "cart":
+                    if view.stage == "cart" and not has_requirement_conflicts:
                         content += "\n\n" + (
                             "Your cart is unchanged." if is_english(message) else "购物车保持不变。"
                         )
@@ -4626,9 +4753,7 @@ class CommerceConversation:
                         content = f"{label}{advice}\n\n{facts}"
                     else:
                         # Tool results are authoritative; model prose cannot replace them.
-                        content = facts or without_data_channels(
-                            strip_reasoning(result.response).strip()
-                        )
+                        content = facts or advice
                 else:
                     # A no-result search is an empty fact, not a useful answer: keep
                     # the model's follow-up clarification while never adding catalog facts.
@@ -4640,7 +4765,7 @@ class CommerceConversation:
                         else ""
                     )
                     content = prefix + (
-                        without_data_channels(strip_reasoning(result.response).strip())
+                        advice
                         or (
                             "This demo reads a separate virtual storefront API. "
                             "Tell me the product, preferences and quantity."
@@ -4684,6 +4809,16 @@ class CommerceConversation:
                             )
                             notice = f"已找到候选商品，暂时无法生成推荐理由。{next_step}"
                         content = notice + "\n\n" + content
+                if read_only_browse and fit_review.unverified and view and not view.comparison:
+                    content = (
+                        (
+                            "These are catalog results. I couldn't verify suitability for the intended user or purpose. Which feature matters most?"
+                            if is_english(message)
+                            else "以下是目录候选，暂时无法核实是否适合你说的对象或用途。你最看重哪项特性？"
+                        )
+                        + "\n\n"
+                        + content
+                    )
                 # "Did not advance" must mean it: an agent that hit a
                 # recoverable refusal (a mint proposal rejected on shape,
                 # re-searched and SUCCEEDED on retry) did advance the turn.
@@ -5022,12 +5157,7 @@ class CommerceConversation:
                             else "暂时无法核实购物车，请先查询当前状态。"
                         )
                 tool_trace = result.tool_trace
-                if "commerce_list_recent_orders" in result.executed_tools:
-                    from app.services.commerce.timeline import recent_order_summary
-
-                    content += "\n\n" + await recent_order_summary(
-                        self.purchases, owner, english=is_english(message), references=recent_orders
-                    )
+                list_orders = list_orders or "commerce_list_recent_orders" in result.executed_tools
                 outcome = refund_outcome or result.outcome
                 planner_mode = planner.mode
                 if (
@@ -5314,6 +5444,30 @@ class CommerceConversation:
                     if is_english(message)
                     else "\n\n目前没有核实具体商品是否符合该条件，不能确认这些候选满足要求。"
                 )
+            # Compose reads last so a later budget / eligibility projection
+            # cannot overwrite their answers or borrow an unrelated order ID.
+            if list_orders or order_read:
+                english = is_english(message)
+                try:
+                    if order_read and order_read.target:
+                        summary = await self._order_status_text(
+                            owner, order_read.target, english=english
+                        )
+                    else:
+                        from app.services.commerce.timeline import recent_order_summary
+
+                        summary = await recent_order_summary(
+                            self.purchases, owner, english=english, references=recent_orders
+                        )
+                except Exception:
+                    logger.warning("Independent order read unavailable", exc_info=True)
+                    recent_orders.clear()
+                    summary = (
+                        "Order lookup is temporarily unavailable. Please try again."
+                        if english
+                        else "订单暂时无法查询，请稍后再试。"
+                    )
+                content += "\n\n" + summary
             # Persist the exact question alongside its visible reply. A
             # catalog shown while an order is unpaid is not a payment prompt.
             prompt = ConfirmationContext()
@@ -5354,6 +5508,7 @@ class CommerceConversation:
                         "commerce_ui": view.model_dump(mode="json") if view else None,
                         **({"recent_orders": recent_orders} if recent_orders else {}),
                         "executed_tools": tool_trace,
+                        **({"turn_tasks": list(turn_plan.steps)} if turn_plan else {}),
                         "agent_outcome": outcome,
                         "commerce_mode": "mock",
                         "planner_mode": planner_mode,

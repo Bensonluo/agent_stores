@@ -38,6 +38,28 @@ _QUANTITY = re.compile(
     r"\b(?:one|two|three|four|five|\d+)\s+(?:items?|units?|pieces?|pairs?|sets?)\b",
     re.I,
 )
+_UNIT_COUNTS = dict(zip("一二三四五六七八九十", range(1, 11), strict=True))
+_UNIT_COUNTS.update({"两": 2, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5})
+
+
+def _variant_quantity(text: str, values: set[str]) -> int | None:
+    """A compact selection must consist of a displayed variant and its count.
+
+    A sentence containing those words can instead describe a search or a
+    correction. Reject extra qualifiers rather than discarding them.
+    """
+    selection = re.sub(r"^(?:我选(?:择|定)?|就选|I choose\s+)", "", text, flags=re.I)
+    for value in values:
+        if not value or not selection.casefold().startswith(value.casefold()):
+            continue
+        rest = selection[len(value) :].strip(" ，,。.!！")
+        if len(rest) > 24 or not _QUANTITY.fullmatch(rest):
+            continue
+        number = re.split(r"\s|[件个副张套盒台支瓶只]", rest.casefold())[0]
+        return int(number) if number.isdecimal() else _UNIT_COUNTS.get(number)
+    return None
+
+
 _RELATIVE = re.compile(
     r"(?:这|那|刚才|上面|之前)(?:一)?(?:款|件|个|种|型号|方案)|就它|"
     r"\b(?:this|that)\s+(?:one|item|option|model|bundle)|\bit\b",
@@ -170,7 +192,8 @@ def require_cart_additions(
             item.sku_id.upper()
             for item in options
             if any(
-                len(value) >= 2 and value.casefold() in text.casefold()
+                (len(value) >= 2 and value.casefold() in text.casefold())
+                or (len(value) == 1 and _variant_quantity(text, {value}) is not None)
                 for value in item.attributes.values()
             )
         }
@@ -203,6 +226,12 @@ def require_cart_additions(
             continue
         if _BROWSING.search(text):
             continue
+        if len(variants) == 1 and additions == variants:
+            chosen = next(item for item in options if item.sku_id.upper() in variants)
+            quantity = _variant_quantity(text, set(chosen.attributes.values()))
+            if quantity and after.get(chosen.sku_id, 0) - before.get(chosen.sku_id, 0) == quantity:
+                authorized.update(variants)
+                continue
         if existing and _CART_EDIT.search(text):
             addressed_cart = _CART_REFERENCE.search(text) or any(
                 line.name

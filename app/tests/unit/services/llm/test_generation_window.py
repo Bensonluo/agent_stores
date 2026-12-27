@@ -110,11 +110,12 @@ async def test_exhausted_generation_returns_an_upstream_error() -> None:
 def test_account_cooldown_is_longer_than_transient_recovery(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import app.services.llm.resilience as resilience
+    import time
+
     from app.services.llm.resilience import CircuitBreaker
 
     timestamp = 10.0
-    monkeypatch.setattr(resilience.time, "monotonic", lambda: timestamp)
+    monkeypatch.setattr(time, "monotonic", lambda: timestamp)
     breaker = CircuitBreaker(failure_threshold=1, recovery_seconds=30)
     breaker.record_failure(permanent=True)
     timestamp += 40.0

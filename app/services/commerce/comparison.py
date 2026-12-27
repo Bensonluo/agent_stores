@@ -4,7 +4,7 @@ from collections.abc import Callable
 from typing import Any
 
 from app.core.exceptions import ValidationError
-from app.models.schemas.commerce import CatalogItem
+from app.models.schemas.commerce import CatalogItem, ProductComparison
 from app.services.dialogue.tools import ToolDefinition, ToolRegistry
 
 
@@ -29,6 +29,55 @@ def is_catalog_field(name: str) -> bool:
         "limit",
         "max_order_quantity",
     }
+
+
+def _project(selected: list[CatalogItem], attribute_keys: list[str]) -> dict[str, Any]:
+    items: list[dict[str, Any]] = []
+    for item in selected:
+        attributes = [
+            {"name": key, "value": item.attributes[key]}
+            for key in attribute_keys
+            if key in item.attributes
+        ]
+        items.append(
+            {
+                "sku_id": item.sku_id,
+                "name": item.name,
+                "unit_price_minor": item.unit_price_minor,
+                "currency": item.currency,
+                "attributes": attributes,
+                "unknown": [
+                    key
+                    for key in attribute_keys
+                    if key not in item.attributes and not is_catalog_field(key)
+                ],
+            }
+        )
+    return {"items": items}
+
+
+def compare_selection(
+    selected: list[CatalogItem], previous: ProductComparison | None
+) -> ProductComparison:
+    """Button selections already identify exact SKUs. Choose axes without a second planner."""
+    ids = {item.sku_id for item in selected}
+    if len(ids) != len(selected) or not 2 <= len(ids) <= 3:
+        raise ValidationError("Choose two or three distinct displayed SKUs")
+    keys = list(dict.fromkeys(k for item in selected for k in item.attributes))
+    axes = [check.attribute for item in selected for check in item.requirement_conflicts]
+    axes.extend(
+        check.attribute
+        for item in selected
+        for check in item.need_checks
+        if check.attribute in keys
+    )
+    if previous and ids == {row.sku_id for row in previous.items}:
+        for row in previous.items:
+            axes.extend(field.name for field in row.attributes)
+            axes.extend(row.unknown)
+    axes.extend(k for k in keys if len({item.attributes.get(k) for item in selected}) > 1)
+    axes.extend(keys)
+    return ProductComparison.model_validate(_project(selected, list(dict.fromkeys(axes))[:6]))
 
 
 def register_comparison_tool(
@@ -70,29 +119,7 @@ def register_comparison_tool(
         if any(sku not in candidates for sku in sku_ids):
             raise ValidationError("Comparison is limited to the currently displayed candidates")
 
-        items: list[dict[str, Any]] = []
-        for sku in sku_ids:
-            item = candidates[sku]
-            attributes = [
-                {"name": key, "value": item.attributes[key]}
-                for key in attribute_keys
-                if key in item.attributes
-            ]
-            items.append(
-                {
-                    "sku_id": item.sku_id,
-                    "name": item.name,
-                    "unit_price_minor": item.unit_price_minor,
-                    "currency": item.currency,
-                    "attributes": attributes,
-                    "unknown": [
-                        key
-                        for key in attribute_keys
-                        if key not in item.attributes and not is_catalog_field(key)
-                    ],
-                }
-            )
-        comparison = {"items": items}
+        comparison = _project([candidates[sku] for sku in sku_ids], attribute_keys)
         on_comparison(comparison)
         # Match the other commerce tools' data boundary: product names and
         # attribute values remain untrusted provider data in the model context.

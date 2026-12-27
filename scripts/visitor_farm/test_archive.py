@@ -135,6 +135,23 @@ async def test_cancelled_run_finalizes_partial_evidence(trial: Trial) -> None:
     assert (skipped / "index.html").exists()
 
 
+async def test_readiness_failure_is_not_a_failed_journey(trial: Trial) -> None:
+    def unavailable(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/ready"
+        return httpx.Response(503, text="fixture-unavailable-detail")
+
+    trial.patch.setattr(trial, "respond", unavailable)
+    path = await trial.start(case("first", QUESTION), case("second", QUESTION), expected=2)
+    report = read(path / "report.json")
+    assert report["run_error"] == {"stage": "ready", "kind": "transport", "code": "http_503"}
+    assert report["error"] == report["failed"] == report["scenarios"] == 0
+    assert report["planned"] == 2 and report["not_run"] == ["first", "second"]
+    assert report["evidence_sources"] == {} and trial.sessions == 0
+    page = (path / "index.html").read_text()
+    assert "就绪检查失败" in page and "fixture-unavailable-detail" not in page
+    assert "未取得记录 2" in page and "0.0%" not in page
+
+
 async def test_evidence_retains_conversation_and_distinguishes_unfinished_turns(
     trial: Trial,
 ) -> None:
@@ -158,6 +175,10 @@ async def test_evidence_retains_conversation_and_distinguishes_unfinished_turns(
     (raw,) = lines(saved / "results.jsonl")
     assert raw["turns"][0]["answer"] == ANSWER and raw["error"] == "http_503"
     report = read(saved / "report.json")
+    assert report["run_kind"] == "fresh" and report["errors_by_kind"] == {"transport": 1}
+    manifest = read(saved / "manifest.json")
+    for key in ("run_kind", "suite_version", "grader_version", "evidence_sources"):
+        assert manifest[key] == report[key]
     assert report["completed_steps"] == 1 and report["expected_steps"] == 2
     (result,) = report["results"]
     assert result["next_step"] == FOLLOWUP and result["status"] == "error"
@@ -199,6 +220,8 @@ async def test_regrade_is_offline_and_replay_uses_snapshot_with_a_new_guest(tria
     assert trial.sessions == 3 and trial.questions[2:] == [QUESTION]
     (new,) = set(archive.ARCHIVE_ROOT.glob("*/report.json")) - prior
     assert read(new.parent / "manifest.json")["source_run"] == original.name
+    assert read(new)["run_kind"] == "fresh_replay"
+    assert read(new)["evidence_sources"] == {"fresh": 1}
     (replayed,) = read(new)["results"]
     assert replayed["before"] == "passed"
     assert replayed["id"] == "chosen" and replayed["turns"][0]["answer"] == trial.reply
@@ -230,7 +253,11 @@ async def test_offline_export_cannot_overwrite_the_original_report(
     assert original.read_bytes() == before
     export = tmp_path / "regraded.json"
     assert await trial.call(*select, str(export)) == 0
+    assert read(export)["run_kind"] == "offline_regrade"
+    assert read(export)["evidence_sources"] == {"archive": 1}
+    assert read(export)["comparison"]["matched"] == 1
     (chosen,) = read(export)["results"]
+    assert chosen["before"] == "passed"
     assert chosen["id"] == "chosen" and chosen["turns"][0]["answer"] == ANSWER
 
 
@@ -265,6 +292,10 @@ async def test_resume_from_archive_writes_only_to_child(trial: Trial) -> None:
     (new,) = set(archive.ARCHIVE_ROOT.glob("*/report.json")) - {saved / "report.json"}
     assert trial.sessions == 5
     assert len(read(new)["results"]) == 5
+    prior_count = read(saved / "report.json")["scenarios"]
+    assert read(new)["run_kind"] == "resume"
+    assert read(new)["evidence_sources"] == {"checkpoint": prior_count, "fresh": 5 - prior_count}
+    assert read(new)["comparison"]["matched"] == prior_count
     assert all((saved / name).read_bytes() == data for name, data in source.items())
 
 

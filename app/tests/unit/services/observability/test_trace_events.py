@@ -16,6 +16,7 @@ from app.services.observability.pipeline_tracer import traced_stage
 from app.services.observability.trace_events import (
     CallbackTraceSink,
     TraceEvent,
+    TraceSequence,
     TraceSink,
     emit_trace,
     trace_sink_active,
@@ -43,6 +44,47 @@ class TestTraceEventModel:
 
 
 class TestTraceSink:
+    async def test_overlapping_tasks_keep_their_parent_and_own_tool_span(self):
+        queue: asyncio.Queue[TraceEvent] = asyncio.Queue()
+        started = asyncio.Event()
+        finish = asyncio.Event()
+
+        async def background() -> None:
+            emit_trace("cs.tool", status="start", tool="sync")
+            started.set()
+            await finish.wait()
+            emit_trace("cs.tool", status="error", tool="sync")
+
+        with trace_sink_active(TraceSink(queue)):
+            emit_trace("cs.agent", status="start")
+            emit_trace("cs.tool", status="start", tool="mint")
+            task = asyncio.create_task(background())
+            await started.wait()
+            emit_trace("cs.tool", status="end", tool="mint")
+            emit_trace("cs.tool", status="start", tool="search")
+            finish.set()
+            await task
+            emit_trace("cs.tool", status="end", tool="search")
+            emit_trace("cs.agent", status="end")
+
+        events = [queue.get_nowait().payload() for _ in range(8)]
+        assert [e["sequence"] for e in events] == list(range(1, 9))
+        assert [e["span_id"] for e in events] == [1, 2, 3, 2, 5, 3, 5, 1]
+        assert [e.get("parent_span_id") for e in events] == [None, 1, 2, 1, 1, 2, 1, None]
+
+    def test_stream_scope_and_missing_start_do_not_reopen_prior_calls(self):
+        first = TraceSequence()
+        second = TraceSequence()
+        start = first.bind(TraceEvent(stage="cs.tool", status="start"))
+        orphan = second.bind(TraceEvent(stage="cs.tool", status="end"))
+        assert orphan.parent_span_id is None
+        assert orphan.sequence == 1
+        end = first.bind(TraceEvent(stage="cs.tool", status="end"))
+        assert start.span_id == end.span_id
+        assert end.sequence == 2
+        late_detail = first.bind(TraceEvent(stage="cs.tool", status="detail"))
+        assert late_detail.span_id != start.span_id
+
     async def test_emit_pushes_event_onto_queue(self):
         queue: asyncio.Queue[TraceEvent] = asyncio.Queue()
         sink = TraceSink(queue)

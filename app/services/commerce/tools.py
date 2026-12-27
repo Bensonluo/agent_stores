@@ -19,7 +19,7 @@ import math
 import re
 import time
 from collections import Counter
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from itertools import product as combinations
 from typing import Any, cast
 
@@ -50,6 +50,7 @@ from app.services.commerce.bundles import (
     require_budget_amounts,
     shopping_budget,
 )
+from app.services.commerce.candidate_request import requested_candidates
 from app.services.commerce.cart_changes import CartEdit, calculate_cart_changes
 from app.services.commerce.catalog_constraints import (
     AttributeConstraints,
@@ -61,13 +62,16 @@ from app.services.commerce.catalog_constraints import (
     explicit_bundle_budget,
     matches_attributes,
     requested_category,
+    resolved_axis_list,
     retained_search_scope,
 )
 from app.services.commerce.comparison import register_comparison_tool
 from app.services.commerce.coverage import CommerceCoverageRecorder
+from app.services.commerce.fit_review import FitReview
 from app.services.commerce.graph_service import CommerceGraphService
 from app.services.commerce.port import CommerceSort, ProviderRejected
 from app.services.commerce.service import PurchaseService
+from app.services.commerce.shopping_needs import assess_candidates, fit_rank
 from app.services.commerce.single_item_action import is_category_goal
 from app.services.commerce.timeline import (
     register_recent_orders_tools,
@@ -251,6 +255,7 @@ def _model_representatives(items: list[CatalogItem], limit: int) -> list[Catalog
             if (
                 old.available_quantity <= 0 < item.available_quantity
                 and not item.requirement_conflicts
+                and fit_rank(item) <= fit_rank(old)
                 and non_color_attributes(old) == non_color_attributes(item)
             ):
                 result[index] = item
@@ -317,7 +322,7 @@ def _bundle_proposals(
         ]
         for need in needs
     ]
-    ranked: dict[tuple[tuple[str, int], ...], int] = {}
+    ranked: dict[tuple[tuple[str, int], ...], tuple[int, ...]] = {}
     for selected in combinations(*pools):
         counts: Counter[str] = Counter()
         for sku, need in zip(selected, needs, strict=True):
@@ -330,7 +335,11 @@ def _bundle_proposals(
             continue
         total = sum(by_sku[sku].unit_price_minor * quantity for sku, quantity in counts.items())
         if budget is None or total <= budget:
-            ranked[tuple(sorted(counts.items()))] = total
+            # Keep the lowest price as tie-breaker inside the visitor's
+            # budget. A cheap but mismatched line should not win on cost alone.
+            scores = [fit_rank(by_sku[sku]) for sku in selected]
+            fit = tuple(sum(axis) for axis in zip(*scores, strict=True))
+            ranked[tuple(sorted(counts.items()))] = (*fit, total)
     best = sorted(ranked, key=lambda counts: ranked[counts])[:3]
     return [
         {
@@ -709,6 +718,7 @@ def create_commerce_tools(
     | None = None,
     search_criteria: dict[str, str] | None = None,
     shopping_history: list[str] | None = None,
+    fit_review: FitReview | None = None,
 ) -> ToolRegistry:
     """Bind one verified principal in a local closure, never a model argument.
 
@@ -721,6 +731,7 @@ def create_commerce_tools(
     if type(owner) is not int or owner <= 0:
         raise ValidationError("A verified visitor identity is required")
     registry = ToolRegistry()
+    candidate_request = requested_candidates(user_message)
     catalog_batches: dict[str, list[CatalogItem]] = {}
     bundle_supplements: dict[tuple[str, tuple[tuple[str, str], ...]], list[CatalogItem]] = {}
     search_requirements: list[tuple[list[CatalogItem], Any]] = []
@@ -1055,12 +1066,23 @@ def create_commerce_tools(
             )
         return bind_scope(result, context)
 
+    def assessed(
+        items: list[CatalogItem],
+        context: Any,
+        literal: Mapping[str, str | tuple[str, ...]] | None = None,
+    ) -> list[CatalogItem]:
+        return assess_candidates(
+            items, context, getattr(requirement_taxonomy, "categories", []), literal
+        )
+
     async def review_existing_view(view: CommerceView, context: dict[str, Any]) -> CommerceView:
         await load_requirement_taxonomy()
         return view.model_copy(
             update={
                 "blocks": [
-                    block.model_copy(update={"items": fallback_checks(block.items, context)})
+                    block.model_copy(
+                        update={"items": assessed(fallback_checks(block.items, context), context)}
+                    )
                     if isinstance(block, CatalogBlock)
                     else block
                     for block in view.blocks
@@ -1176,7 +1198,7 @@ def create_commerce_tools(
                             for item in group
                         }
                     )
-            return [projected[item.sku_id] for item in items]
+            return assessed([projected[item.sku_id] for item in items], context)
 
         for query, items in catalog_batches.items():
             catalog_batches[query] = refresh_scoped(items)
@@ -1302,13 +1324,13 @@ def create_commerce_tools(
         if on_cart_budget_denied is not None:
             on_cart_budget_denied(None)
 
-    def balanced_catalog_candidates() -> list[CatalogItem]:
+    def balanced_catalog_candidates(limit: int) -> list[CatalogItem]:
         """Round-robin provider rankings across distinct search queries."""
 
         selected: list[CatalogItem] = []
         selected_models: set[str] = set()
         depth = 0
-        while len(selected) < _VISIBLE_CANDIDATES_MAX:
+        while len(selected) < limit:
             added = False
             for query, batch in catalog_batches.items():
                 if depth >= len(batch):
@@ -1320,7 +1342,7 @@ def create_commerce_tools(
                 selected.append(item)
                 if grouped_batches.get(query):
                     selected_models.add(item.product_id)
-                if len(selected) == _VISIBLE_CANDIDATES_MAX:
+                if len(selected) == limit:
                     break
             if not added:
                 break
@@ -1524,6 +1546,14 @@ def create_commerce_tools(
         await load_requirement_taxonomy()
         categories = getattr(requirement_taxonomy, "categories", [])
         bundle_needs = catalog_bundle_needs(user_message or "", categories)
+        # The same shortlist goes to the planner, the visitor and subsequent card actions.
+        # Keep bundle coverage and provider cursor semantics independent of this request.
+        visible_limit = _VISIBLE_CANDIDATES_MAX
+        if candidate_request and not bundle_needs:
+            visible_limit = candidate_request.count
+            if page_token is None:
+                page_size = visible_limit
+                group_by_model |= candidate_request.distinct_models
         retained_scope = (
             retained_search_scope(user_message or "", categories, shopping_history or [])
             if not bundle_needs and page_token is None
@@ -1649,6 +1679,25 @@ def create_commerce_tools(
             logger.warning("Shopping context unavailable for candidate checks", exc_info=True)
             context = None
 
+        if category and fit_review and not page_token and not bundle_needs:
+            sample = [
+                item
+                for block in result.blocks
+                if isinstance(block, CatalogBlock)
+                for item in block.items
+            ]
+            suggestion = await fit_review.suggest(category, sample, context)
+            update_needs = registry.get_tool_by_name("commerce_update_shopping_context")
+            if suggestion and update_needs:
+                # Reuse the regular visitor-evidence checks and the same
+                # task-scoped store as a planner-initiated mapping.
+                try:
+                    saved = await update_needs.handler({"needs": [suggestion]})
+                    context = saved["shopping_context"]
+                    fit_review.unverified = False
+                except Exception as exc:
+                    logger.info("Could not retain advisory suitability (%s)", type(exc).__name__)
+
         def check_page(items: list[CatalogItem]) -> list[CatalogItem]:
             if requested:
                 items = [
@@ -1666,8 +1715,8 @@ def create_commerce_tools(
                     checked = continue_checked_page(checked, context)
                 # Never replace the explicit provider ordering with a ranking.
                 by_sku = {item.sku_id: item for item in checked}
-                return [by_sku[item.sku_id] for item in items]
-            return sorted(checked, key=lambda item: bool(item.requirement_conflicts))
+                return assessed([by_sku[item.sku_id] for item in items], context, literal_attrs)
+            return sorted(assessed(checked, context, literal_attrs), key=fit_rank)
 
         result = result.model_copy(
             update={
@@ -1801,20 +1850,21 @@ def create_commerce_tools(
                     ordered = sorted(
                         alt_block.items, key=lambda item: item.product_id in primary_models
                     )
-                    alternatives = _model_representatives(ordered, _VISIBLE_CANDIDATES_MAX)
+                    alternatives = _model_representatives(ordered, visible_limit)
                 else:
                     alternatives = alt_block.items
-                available_slots = max(0, _VISIBLE_CANDIDATES_MAX - len(batch))
+                available_slots = max(0, visible_limit - len(batch))
                 if group_by_model and alternatives and available_slots == 0:
                     # Preserve a few unavailable representatives, reserving
                     # room for an actually purchasable alternative in this
                     # cursorless overview. Ordinary SKU paging is unchanged.
-                    available_slots = min(2, len(alternatives))
+                    available_slots = min(2, len(alternatives), visible_limit)
                     batch = batch[:-available_slots]
                     catalog_batches[query] = list(batch)
                     result.blocks = [
                         b.model_copy(update={"items": batch}) if isinstance(b, CatalogBlock) else b
                         for b in result.blocks
+                        if batch or not isinstance(b, CatalogBlock)
                     ]
                 alternatives = alternatives[:available_slots]
                 if alternatives:
@@ -1882,6 +1932,7 @@ def create_commerce_tools(
                     ],
                     context,
                 )
+                checked = assessed(checked, context, need.attributes)
                 eligible = [
                     item
                     for item in checked
@@ -1903,7 +1954,7 @@ def create_commerce_tools(
                 group_by_model=False,
             )
             if bundle_needs
-            else balanced_catalog_candidates()
+            else balanced_catalog_candidates(visible_limit)
         )
         # A single open need can span several standard categories. The model
         # chooses the categories; this presentation-only round-robin keeps the
@@ -2009,29 +2060,33 @@ def create_commerce_tools(
             raise ValidationError("Choose a SKU from the displayed catalog")
         result = await service.get_product(owner, view.purchase_id, sku)
         await load_requirement_taxonomy()
-        needs = catalog_bundle_needs(
-            user_message or "", getattr(requirement_taxonomy, "categories", [])
-        )
-        if needs and any(
-            not any(need.matches(item) for need in needs)
+        categories = getattr(requirement_taxonomy, "categories", [])
+        needs = catalog_bundle_needs(user_message or "", categories)
+        requested = requested_category(user_message or "", categories)
+        items = [
+            item
             for block in result.blocks
             if isinstance(block, CatalogBlock)
             for item in block.items
-        ):
+        ]
+        if needs and any(not any(need.matches(item) for need in needs) for item in items):
             raise ValidationError("Choose a product matching one of the requested bundle items")
-        requested = requested_category(
-            user_message or "", getattr(requirement_taxonomy, "categories", [])
-        )
         if requested:
             _, required_attributes = constrain_search(requested, user_message or "", None)
             if any(
                 item.category_id not in (None, requested.category_id)
                 or not matches_attributes(item, required_attributes)
-                for block in result.blocks
-                if isinstance(block, CatalogBlock)
-                for item in block.items
+                for item in items
             ):
                 raise ValidationError("Choose a product that matches the visitor's stated target")
+        elif not needs and len({item.category_id for item in items}) == 1:
+            resolved = next((c for c in categories if c.category_id == items[0].category_id), None)
+            if resolved:
+                attrs = resolved_axis_list(resolved, user_message or "")
+                if attrs and not all(matches_attributes(item, attrs) for item in items):
+                    raise ValidationError(
+                        "Choose a product that matches the visitor's stated target"
+                    )
         try:
             context = (
                 await shopping_context_reader() if shopping_context_reader is not None else None
@@ -2044,7 +2099,9 @@ def create_commerce_tools(
         result = result.model_copy(
             update={
                 "blocks": [
-                    block.model_copy(update={"items": fallback_checks(block.items, context)})
+                    block.model_copy(
+                        update={"items": assessed(fallback_checks(block.items, context), context)}
+                    )
                     if isinstance(block, CatalogBlock)
                     else block
                     for block in result.blocks
@@ -2417,7 +2474,10 @@ def create_commerce_tools(
             "of distinct models; to browse variants or paginate, search without it. "
             "Apply the visitor's explicit required specifications using exact catalog attributes "
             "and values from discovery or previously returned products. Do not recommend "
-            "products that contradict required specifications. "
+            "products that contradict required specifications. For a stated audience, purpose "
+            "or preference, first map its evidence with update_shopping_context.needs using "
+            "discovered values. Use a model overview to rank alternatives. Inspect need_checks: "
+            "semantic fit is advisory and unknown fit must never be claimed as a match. "
             "For an unknown brand/product name, possible typo or "
             "reference whose use category is unclear, ask one focused clarification before "
             "searching. For vague, novel or open-ended needs, and whenever a search returns "
@@ -2484,8 +2544,8 @@ def create_commerce_tools(
                     "type": "integer",
                     "minimum": 1,
                     "maximum": _AGENT_PAGE_SIZE_MAX,
-                    "default": 3,
-                    "description": "Candidates per category page; the turn displays at most five total",
+                    "default": _AGENT_PAGE_SIZE_MAX,
+                    "description": "Candidates per category page. Respect the visitor's requested number of alternatives. Display at most five total.",
                 },
                 "page_token": {
                     "type": "string",
@@ -2808,7 +2868,20 @@ def create_commerce_tools(
                 # without an active sink (startup, non-stream paths).
                 started = time.perf_counter()
                 emit_trace("cs.tool", status="start", tool="commerce_graph_upsert", background=True)
-                ok = await commerce_graph.upsert_category(outcome.category)
+                try:
+                    ok = await commerce_graph.upsert_category(outcome.category)
+                except (asyncio.CancelledError, Exception) as exc:
+                    emit_trace(
+                        "cs.tool",
+                        status="error",
+                        ms=(time.perf_counter() - started) * 1000,
+                        tool="commerce_graph_upsert",
+                        background=True,
+                        error_type=type(exc).__name__,
+                    )
+                    if isinstance(exc, asyncio.CancelledError):
+                        raise
+                    return
                 emit_trace(
                     "cs.tool",
                     status="end",

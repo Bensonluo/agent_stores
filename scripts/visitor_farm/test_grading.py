@@ -10,8 +10,8 @@ from pydantic import ValidationError
 from app.services.dialogue.i18n import GENERATION_FAILED
 from app.services.faq.guest_answers import GUEST_FAQ_ANSWERS
 
-from .cases import CORPUS, Journey, load_journeys, signature
-from .grading import grade, summarize
+from .cases import CORPUS, Journey, load_journeys, signature, suite_version
+from .grading import GRADER_VERSION, grade, render, summarize
 from .report import html_report
 from .run import sample
 
@@ -233,6 +233,60 @@ def test_grade_requires_evidence_for_every_step_but_keeps_early_failures() -> No
         summarize([c], [short, short])
     with pytest.raises(ValueError):
         grade(c, {**short, "input": "altered"})
+
+
+def test_suite_tracks_expectation_changes_but_allows_offline_regrading() -> None:
+    original = make_case({"checks": ["products"]})
+    revised = make_case({"checks": ["no_trade"]})
+    other = make_case({}).model_copy(update={"id": "other"})
+    assert signature(original) == signature(revised)
+    assert suite_version([original, other]) == suite_version([other, original])
+    assert suite_version([original]) != suite_version([revised])
+    saved = evidence(original, {})
+    before = summarize([original], [saved])
+    report = summarize([revised], [saved], run_kind="offline_regrade", previous=before)
+    assert report["comparison"]["transitions"] == [
+        {"before": "failed", "after": "passed", "count": 1}
+    ]
+    assert report["comparison"]["previous_suite_version"] == before["suite_version"]
+    assert report["comparison"]["previous_grader_version"] == GRADER_VERSION
+    assert report["evidence_sources"] == {"archive": 1}
+    for text in (render(report), html_report(report)):
+        assert GRADER_VERSION in text and report["suite_version"] in text
+    assert "failed -> passed" in render(report)
+    assert "离线重判（沿用旧答复，未调用模型）" in html_report(report)
+    different = make_case({"say": "Goodbye"})
+    report = summarize([different], [evidence(different, {})], previous=before)
+    assert report["comparison"]["matched"] == 0
+    assert "before" not in report["results"][0]
+
+
+@pytest.mark.parametrize(
+    ("code", "kind"),
+    [
+        ("ExternalServiceError", "provider"),
+        ("http_429", "transport"),
+        ("ReadTimeout", "transport"),
+        ("invalid_receipt", "protocol"),
+        ("STREAM_ERROR", "service"),
+        ("TimeoutError", "unknown"),
+    ],
+)
+def test_runtime_error_signals_do_not_hide_an_earlier_assertion(code: str, kind: str) -> None:
+    c = make_case({"checks": ["products"]}, {})
+    row = {**evidence(c, {}), "error": code}
+    report = summarize([c], [row])
+    assert report["errors_by_kind"] == {kind: 1}
+    assert report["results"][0]["failures"] == ["1:missing_candidates"]
+    assert report["error"] == 1 and report["failed"] == report["review"] == 0
+
+
+def test_fallback_distinguishes_explicit_provider_signal_from_generic_degradation() -> None:
+    c = make_case({})
+    reply = {"answer": GENERATION_FAILED["zh"]}
+    assert grade(c, evidence(c, reply))["error_kind"] == "service"
+    tagged = {**reply, "trace": {"error": "ExternalServiceError"}}
+    assert grade(c, evidence(c, tagged))["error_kind"] == "provider"
 
 
 def test_missing_card_reports_the_root_failure_and_preserves_the_stop_reason() -> None:

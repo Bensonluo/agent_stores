@@ -45,7 +45,11 @@ async def require_review_for_conflicting_additions(
         if isinstance(block, CatalogBlock)
         for item in block.items
         if item.sku_id.upper() in additions
-        and (item.requirement_conditions or item.requirement_conflicts)
+        and (
+            item.requirement_conditions
+            or item.requirement_conflicts
+            or any(check.basis == "literal" for check in item.need_checks)
+        )
     ]
     warnings: list[str] = []
     for item in items[:10]:

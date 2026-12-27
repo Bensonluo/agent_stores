@@ -52,6 +52,7 @@ from app.services.commerce.order_actions import OrderAssistanceAction, blocked_a
 from app.services.commerce.policy_applicability import require_supported_cart
 from app.services.commerce.port import ProviderRejected, ProviderUnknown
 from app.services.commerce.service import PurchaseService
+from app.services.commerce.turn_plan import TurnPlan, split_order_read
 from app.services.dialogue.tools import valid_order_id_token
 from app.services.guest_identity import (
     GuestAuthenticationError,
@@ -59,7 +60,7 @@ from app.services.guest_identity import (
     GuestIdentityUnavailableError,
     GuestPrincipal,
 )
-from app.services.observability.trace_events import TraceEvent
+from app.services.observability.trace_events import TraceEvent, TraceSequence
 from app.services.session_service import SessionService
 
 COOKIE_NAME = "rag_guest_session"
@@ -253,6 +254,7 @@ class GuestChatRequest(BaseModel):
 
 
 class _CommerceOptions(TypedDict, total=False):
+    turn_plan: TurnPlan
     refund_scope: str
     price_watch_only: bool
     capability_overview_only: bool
@@ -269,13 +271,38 @@ class _CommerceOptions(TypedDict, total=False):
     policy_relation: str
 
 
+async def _plan_turn(
+    body: GuestChatRequest,
+    commerce: CommerceConversation,
+    owner: int,
+    pending: Callable[[], Awaitable[bool]],
+) -> TurnPlan:
+    if body.approval_action or body.shopping_action or body.order_action:
+        return TurnPlan(
+            CommerceRouteDecision(route="shopping", confidence=1.0, reason="explicit card action"),
+            body.message,
+        )
+    primary, order_read = split_order_read(body.message)
+    decision = await commerce.route(
+        owner, primary, session_id=body.session_id, support_task_pending=pending
+    )
+    # A pending support task still owns the full message. A subtask cannot
+    # preempt it or turn the support lane into a transaction.
+    if decision.route == "support":
+        return TurnPlan(decision, body.message)
+    return TurnPlan(decision, primary, order_read)
+
+
 def _commerce_options(
     body: GuestChatRequest,
-    decision: CommerceRouteDecision,
+    plan: TurnPlan,
     answer_policy: Callable[[str], Awaitable[tuple[str, list[dict[str, Any]]]]],
 ) -> _CommerceOptions:
     """Forward identical action and policy inputs on HTTP and SSE."""
     options: _CommerceOptions = {}
+    decision = plan.decision
+    if plan.order_read:
+        options["turn_plan"] = plan
     if decision.refund_scope:
         options["refund_scope"] = decision.refund_scope
     if decision.price_watch_only:
@@ -616,18 +643,13 @@ async def chat(
         principal, session_service, body.session_id, body.expected_session_key
     )
     with commerce_errors():
-        routing_decision = (
-            CommerceRouteDecision(route="shopping", confidence=1.0, reason="explicit card action")
-            if body.approval_action or body.shopping_action or body.order_action
-            else await commerce.route(
-                principal.user.id,
-                body.message,
-                session_id=body.session_id,
-                support_task_pending=support_task_pending(
-                    chat_service, coordinator, body.session_id, body.message
-                ),
-            )
+        plan = await _plan_turn(
+            body,
+            commerce,
+            principal.user.id,
+            support_task_pending(chat_service, coordinator, body.session_id, body.message),
         )
+        routing_decision = plan.decision
         if routing_decision.route in {"shopping", "mixed"}:
             await chat_api._enforce_chat_rate_limit(request)
 
@@ -641,7 +663,7 @@ async def chat(
                 body.session_id,
                 body.expected_session_key,
                 body.message,
-                **_commerce_options(body, routing_decision, answer_policy),
+                **_commerce_options(body, plan, answer_policy),
             )
             return chat_api.ChatResponse(
                 content=reply.content,
@@ -706,18 +728,8 @@ async def chat_stream(
         )
         try:
             with commerce_errors():
-                decision = (
-                    CommerceRouteDecision(
-                        route="shopping", confidence=1.0, reason="explicit card action"
-                    )
-                    if body.approval_action or body.shopping_action or body.order_action
-                    else await commerce.route(
-                        principal.user.id,
-                        body.message,
-                        session_id=body.session_id,
-                        support_task_pending=pending_reader,
-                    )
-                )
+                plan = await _plan_turn(body, commerce, principal.user.id, pending_reader)
+                decision = plan.decision
         except HTTPException as exc:
             yield chat_api._sse_trace_frame(
                 TraceEvent(
@@ -770,6 +782,7 @@ async def chat_stream(
                     "confidence": decision.confidence,
                     "router": router_source,
                     "reason": decision.reason,
+                    "tasks": list(plan.steps),
                 },
             )
         )
@@ -843,8 +856,10 @@ async def chat_stream(
             return
 
         events: asyncio.Queue[TraceEvent | None] = asyncio.Queue()
+        sequence = TraceSequence()
 
         def record(event: TraceEvent) -> None:
+            event = sequence.bind(event)
             timeline.append(event)
             events.put_nowait(event)
 
@@ -862,7 +877,7 @@ async def chat_stream(
                     body.expected_session_key,
                     body.message,
                     on_trace=record,
-                    **_commerce_options(body, decision, answer_policy),
+                    **_commerce_options(body, plan, answer_policy),
                 )
             finally:
                 events.put_nowait(None)

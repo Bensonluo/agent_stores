@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 
 from app.models.schemas.commerce import CatalogCategory, CatalogFilters, CatalogItem
+from app.services.commerce.visitor_routing import explicit_order_lookup, read_only_service
 
 _CLAUSES = re.compile(r"[，,;；。!！?？]|(?<!\d)\.|\.(?!\d)")
 _WEAK = re.compile(
@@ -776,6 +777,81 @@ def _independent_axis_clause(category: CatalogCategory, clause: str) -> dict[str
     return dict(matches) if len(matches) == 1 else {}
 
 
+_GENERIC_VARIANT = re.compile(
+    r"(?:的?(?:款式|型号|款|产品|商品|选项|候选)|\s+(?:options?|models?|variants?))$", re.I
+)
+_HEAD_REQUEST = re.compile(
+    r"(?:找|买|选购?|挑选?|推荐|看看|(?:find|show|recommend|choose)\s+(?:me\s+)?(?:an?\s+)?)"
+    r"(?P<head>[^，,。!！?？;；]{2,64})$",
+    re.I,
+)
+_OPTION_PREFIX = re.compile(
+    r"^(?:[一二两三四五几\d]款|(?:one|two|three|four|five|\d)\s+(?:different\s+)?(?:options?|models?)\s+with\s+)",
+    re.I,
+)
+
+
+def resolved_axis_list(category: CatalogCategory, message: str) -> dict[str, str]:
+    """Bind an explicit list *after* a single catalog scope has been established.
+
+    Do not use attribute names to choose a category. A shortened catalog head
+    is allowed, but another object, an incomplete list, or an ambiguous axis
+    prevents binding. A standalone spec remains advisory.
+    """
+    folded = message.casefold()
+    if not any(axis.name.casefold() in folded for axis in category.attributes):
+        return {}
+    clauses = [part.strip() for part in _CLAUSES.split(message) if part.strip()]
+    if len(clauses) > 16 or re.search(
+        r"分别|再加|搭配|组合|一套|\b(?:bundle|respectively|sku-|prd-)", message, re.I
+    ):
+        return {}
+    attrs: dict[str, str] = {}
+    target = False
+    selected = False
+    name = category.name.casefold()
+    for clause in clauses:
+        if not _OTHER_PRODUCT_ACTION.search(clause) and (
+            (_POLICY_TOPIC.search(clause) and _POLICY_QUESTION.search(clause))
+            or read_only_service(clause)
+            or explicit_order_lookup(clause)
+        ):
+            continue
+        if _WEAK.search(clause) or _LIST_NEGATION.search(clause) or _WITHDRAWN.search(clause):
+            return {}
+        if _CAP.search(clause) and re.fullmatch(
+            rf"(?:每{_CLASSIFIER}|单{_CLASSIFIER}|预算|价格|单价)?\s*", _CAP.sub("", clause)
+        ):
+            continue
+        selector = _COMPACT_SELECTOR.match(clause)
+        expression = (
+            _OPTION_PREFIX.sub("", clause[selector.end() :].strip()).strip() if selector else clause
+        )
+        parts = _LIST_SEPARATOR.split(expression)
+        if len(parts) > 8:
+            return {}
+        values = [_independent_axis_clause(category, part) for part in parts]
+        if not values[-1] and _GENERIC_VARIANT.search(parts[-1]):
+            values[-1] = _independent_axis_clause(category, _GENERIC_VARIANT.sub("", parts[-1]))
+        if all(values):
+            for value in values:
+                if attrs.keys() & value.keys():
+                    return {}
+                attrs.update(value)
+            selected |= bool(selector)
+            continue
+        # A separate request may use just the head noun of the selected
+        # category. Never transfer a list across multiple shopping objects.
+        noun = _HEAD_REQUEST.search(clause)
+        if not noun or target or _LIST_SEPARATOR.search(clause):
+            return {}
+        head = noun["head"].strip().casefold()
+        if len(head) < 2 or not (name.startswith(head) or name.endswith(head)):
+            return {}
+        target = True
+    return attrs if (target or selected) and 2 <= len(attrs) <= 8 else {}
+
+
 def _neighboring_axis_clauses(
     category: CatalogCategory, clauses: list[str], index: int, attrs: dict[str, str]
 ) -> dict[str, str]:
@@ -1052,7 +1128,9 @@ def _literal_values(category: CatalogCategory, message: str) -> dict[str, str]:
             if key not in confirmed:
                 attrs[key] = value
                 scoped = True
-    explicit_list = _scoped_requirement_list(category, message)
+    explicit_list = _scoped_requirement_list(category, message) or resolved_axis_list(
+        category, message
+    )
     if explicit_list and all(
         key not in attrs or attrs[key] == value for key, value in explicit_list.items()
     ):
