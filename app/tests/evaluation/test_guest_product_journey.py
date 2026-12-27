@@ -247,6 +247,61 @@ async def test_empty_shopping_prose_in_mixed_request_explains_candidates(
 
 
 @pytest.mark.parametrize("stream", [False, True])
+async def test_bundle_preview_survives_a_comparison_within_the_same_turn(
+    shop: Any, stream: bool
+) -> None:
+    client = shop.browsers.first
+    browser = await _boot(client)
+    async with shop.browsers.case.maker() as db:
+        owner = await db.scalar(
+            select(ChatSession.user_id).where(ChatSession.id == _scope(browser)["session_id"])
+        )
+    current = await shop.service.start(owner)
+    cart = await shop.service.update_cart_lines(
+        owner,
+        current.purchase_id,
+        [CartLineSelection(sku_id="ANC-02", quantity=1)],
+        current.version,
+    )
+    shop.provider.plans.extend(
+        [
+            {"tool": "search_products", "arguments": {"query": "显示器"}},
+            {"tool": "search_products", "arguments": {"query": "键盘"}},
+            {
+                "tool": "build_bundles",
+                "arguments": {
+                    "budget_yuan": 5000,
+                    "options": [
+                        {
+                            "label": "办公组合",
+                            "lines": [
+                                {"sku_id": "MON-01", "quantity": 1},
+                                {"sku_id": "KEY-01", "quantity": 1},
+                            ],
+                        },
+                    ],
+                },
+            },
+            {
+                "tool": "compare_products",
+                "arguments": {"sku_ids": ["MON-01", "KEY-01"], "attribute_keys": ["color"]},
+            },
+            None,
+        ]
+    )
+    reply = await _chat(
+        client, browser, "显示器和键盘各一件，新增预算5000元，先试算", stream=stream
+    )
+    payload, text = _turn_payload(reply, stream=stream)
+    view = _ui(payload)
+    assert view["comparison"] and "商品对比" in text
+    first = view["bundles"][0]
+    assert "方案 1" in text and "加入后购物车共" in text
+    assert all(line["name"] in text.split("商品对比")[0] for line in first["lines"])
+    assert "购物车保持不变" in text and view["version"] == cart.version
+
+
+@pytest.mark.parametrize("stream", [False, True])
 async def test_guest_office_bundle_checkout_and_refund_continuity(
     shop: Any, monkeypatch: Any, stream: bool
 ) -> None:

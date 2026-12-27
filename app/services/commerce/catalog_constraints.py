@@ -852,6 +852,59 @@ def resolved_axis_list(category: CatalogCategory, message: str) -> dict[str, str
     return attrs if (target or selected) and 2 <= len(attrs) <= 8 else {}
 
 
+def recover_empty_category(
+    message: str, query: str, categories: list[CatalogCategory]
+) -> CatalogCategory | None:
+    """Resolve a failed free-text query from one noun and a complete axis list.
+
+    A recipient or a specification can leak into the planner's search text.
+    Only remove that qualifier when it is explicitly grounded. An unknown
+    qualifier might instead be a brand, a model or a different product.
+    """
+    if not query or not 1 <= len(categories) <= 512:
+        return None
+    clauses = _CLAUSES.split(message)
+    if len(clauses) > 16:
+        return None
+    compact = "".join(query.casefold().split())
+    for clause in clauses:
+        clause = clause.strip()
+        noun = _HEAD_REQUEST.search(clause)
+        if not noun or _LIST_SEPARATOR.search(clause):
+            continue
+        prefix = re.fullmatch(
+            r"(?:请)?(?:帮我|我)?(?:(?:给|为)([\u4e00-\u9fff]{1,12}))?|(?:please\s+)?",
+            clause[: noun.start()],
+            re.I,
+        )
+        if not prefix:
+            continue
+        head = noun["head"].strip().casefold()
+        if len(head) < 2 or any(c.name.casefold() == head for c in categories):
+            continue
+        match: CatalogCategory | None = None
+        for category in categories:
+            name = category.name.casefold()
+            if not (name.startswith(head) or name.endswith(head)):
+                continue
+            attrs = resolved_axis_list(category, message)
+            if not attrs:
+                continue
+            if match is not None:
+                return None
+            match = category
+            qualifiers = ("", prefix[1] or "", *attrs.values())
+            if not any(
+                compact == "".join((qualifier + target).casefold().split())
+                for qualifier in qualifiers
+                for target in (head, name)
+            ):
+                return None
+        if match is not None:
+            return match
+    return None
+
+
 def _neighboring_axis_clauses(
     category: CatalogCategory, clauses: list[str], index: int, attrs: dict[str, str]
 ) -> dict[str, str]:

@@ -4580,6 +4580,14 @@ class CommerceConversation:
                     )
                 if recommendation_payload(advice) and not read_only_browse:
                     advice = ""
+                fresh_bundle_preview = bool(
+                    view
+                    and view.bundles
+                    and not view.bundles_stale
+                    and {"commerce_build_bundles", "commerce_search_products"}.intersection(
+                        result.executed_tools
+                    )
+                )
                 if view is not None and (read_only_browse or view.stage == "shopping"):
                     from app.services.commerce.catalog_constraints import unverified_measurements
 
@@ -4596,14 +4604,7 @@ class CommerceConversation:
                         advice,
                         view,
                         english=is_english(message),
-                        built_bundles=(
-                            "commerce_build_bundles" in result.executed_tools
-                            or (
-                                "commerce_search_products" in result.executed_tools
-                                and bool(view.bundles)
-                                and not view.bundles_stale
-                            )
-                        ),
+                        built_bundles=fresh_bundle_preview,
                         budget_minor=recommendation_budget(shopping_context, message),
                         bind_catalog=read_only_browse
                         and bool(advice)
@@ -4689,6 +4690,10 @@ class CommerceConversation:
                     content = describe_comparison(view.comparison, english=is_english(message))
                     if has_requirement_conflicts:
                         content += "\n\n" + describe_browse(view, english=is_english(message))
+                    elif fresh_bundle_preview and advice:
+                        # A comparison can cover only part of a proposed bundle.
+                        # Keep the provider-calculated preview ahead of its details.
+                        content = advice + "\n\n" + content
                     elif (
                         advice
                         and advice == planner_text

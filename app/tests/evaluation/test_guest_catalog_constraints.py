@@ -11,6 +11,7 @@ from app.services.commerce.catalog_constraints import (
     constrain_search,
     existing_catalog_only,
     explicit_price_cap,
+    recover_empty_category,
     requested_category,
     retained_search_scope,
 )
@@ -1126,9 +1127,89 @@ def test_resolved_provider_category_binds_only_complete_independent_axis_lists()
     }
 
 
+def test_empty_search_needs_a_unique_catalog_head_and_grounded_qualifiers() -> None:
+    category = CatalogCategory.model_validate(
+        {
+            "category_id": "dynamic",
+            "name": "创意挂件",
+            "attributes": [
+                {"name": "工艺", "allowed_values": ["拉丝", "烤漆"]},
+                {"name": "尺寸", "allowed_values": ["S", "M", "L"]},
+            ],
+        }
+    )
+    message = "我给同事选挂件，推荐拉丝工艺、L号的款式。查一下最近订单，能退货吗？"
+    for query in ("同事挂件", "同事 创意挂件", "拉丝挂件", "挂件"):
+        assert recover_empty_category(message, query, [category]) == category
+    for query in ("其他挂件", "品牌 挂件", "A123 挂件", "L99 创意挂件", "鞋", ""):
+        assert recover_empty_category(message, query, [category]) is None
+    for invalid in (
+        "推荐拉丝工艺、L号的款式。",
+        "不要选挂件，推荐拉丝工艺、L号的款式。",
+        "选挂件，最好拉丝工艺、L号的款式。",
+        "选挂件，推荐拉丝工艺、L号或M号的款式。",
+        "选挂件，推荐拉丝工艺、L号的款式，再买一双鞋。",
+        "选挂件，推荐拉丝工艺。",
+        "选A123挂件，推荐拉丝工艺、L号的款式。",
+        "选挂件，推荐拉丝工艺、L号的款式，品牌指定北辰。",
+    ):
+        assert recover_empty_category(invalid, "挂件", [category]) is None
+    for other_name in ("挂件", "旅行挂件"):
+        other = category.model_copy(update={"name": other_name, "category_id": "second"})
+        assert recover_empty_category(message, "同事挂件", [category, other]) is None
+
+
+async def test_failed_free_text_search_retries_once_with_grounded_filters(
+    shop: ShopHttp, _catalog: VirtualCatalog, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[tuple[str, CatalogFilters | None]] = []
+
+    async def search(_owner: int, query: str, **options: Any) -> Any:
+        calls.append((query, options.get("filters")))
+        return _catalog.search(query=query, **options)
+
+    monkeypatch.setattr(shop.port, "search_products", search)
+    client = shop.browsers.first
+    browser = await _boot(client)
+    data = (
+        await _chat(
+            client,
+            browser,
+            "我给狗狗选玩具，推荐橡胶材质、M号的款式，每个不超过40元。",
+            shop=shop,
+            plan={
+                "tool": "search_products",
+                "arguments": {
+                    "query": "狗狗玩具",
+                    "min_price": 10,
+                    "attributes": {"品牌": ["恒锐"]},
+                },
+            },
+        )
+    ).json()
+    assert [query for query, _ in calls] == ["狗狗玩具", "宠物玩具"]
+    filters = calls[-1][1]
+    assert filters and filters.min_price_minor == 1000 and filters.max_price_minor == 4000
+    assert filters.attributes == {"品牌": ["恒锐"], "材质": ["橡胶"], "尺码": ["M"]}
+    items = [i for b in _ui(data)["blocks"] if b["type"] == "catalog" for i in b["items"]]
+    assert items and all(
+        item["category_id"] == "pet_toys"
+        and item["attributes"]["品牌"] == "恒锐"
+        and item["attributes"]["材质"] == "橡胶"
+        and item["attributes"]["尺码"] == "M"
+        and 1000 <= item["unit_price_minor"] <= 4000
+        for item in items
+    )
+
+
 @pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("query", ["宠物玩具", "狗狗玩具"])
 async def test_mixed_read_queries_do_not_drop_implicit_target_specifications(
-    shop: ShopHttp, _catalog: VirtualCatalog, monkeypatch: pytest.MonkeyPatch, stream: bool
+    shop: ShopHttp,
+    _catalog: VirtualCatalog,
+    monkeypatch: pytest.MonkeyPatch,
+    stream: bool,
+    query: str,
 ) -> None:
     client = shop.browsers.first
     browser = await _boot(client)
@@ -1161,12 +1242,12 @@ async def test_mixed_read_queries_do_not_drop_implicit_target_specifications(
             {
                 "tool": "search_products",
                 "arguments": {
-                    "query": "宠物玩具",
+                    "query": query,
                     "attributes": {"材质": ["毛绒"], "尺码": ["S"]},
                     "max_price": 100,
                 },
             },
-            {"tool": "search_products", "arguments": {"query": "宠物玩具", "group_by_model": True}},
+            {"tool": "search_products", "arguments": {"query": query, "group_by_model": True}},
             {"tool": "get_product", "arguments": {"sku_id": mismatch.sku_id}},
             None,
         ]

@@ -61,6 +61,7 @@ from app.services.commerce.catalog_constraints import (
     existing_catalog_only,
     explicit_bundle_budget,
     matches_attributes,
+    recover_empty_category,
     requested_category,
     resolved_axis_list,
     retained_search_scope,
@@ -1649,8 +1650,18 @@ def create_commerce_tools(
             }
             if len(ids) == 1:
                 category = next((row for row in categories if row.category_id in ids), None)
+            elif not ids and not bundle_needs and search_batches == 0:
+                # First page only. Permit one extra catalog read for an
+                # unambiguous shortened noun, keeping other search filters.
+                category = recover_empty_category(user_message or "", query, categories)
+            if category is not None:
                 refined, literal_attrs = scoped_filters(category, filters)
-                if refined != filters:
+                retry_alias = not ids and bool(literal_attrs)
+                if retry_alias:
+                    requested = category
+                    query = category.name
+                    normalized_query = query.casefold()
+                if retry_alias or (ids and refined != filters):
                     # A loose alias may only resolve after the first read.
                     # Requery the catalog once, rather than filtering a sample.
                     filters = refined
