@@ -109,7 +109,7 @@ describe('visitor connection recovery', () => {
       : undefined;
     await mount();
     await write('input[aria-label="Message"]', 'Keep this draft');
-    expect(container.textContent).toContain('Retrying automatically (1/6)');
+    expect(container.textContent).toContain('Retrying automatically (1/8)');
     expect(container.querySelector<HTMLButtonElement>('button[aria-label="Send message"]')?.disabled).toBe(true);
     override = undefined;
     await advance(1000);
@@ -126,16 +126,28 @@ describe('visitor connection recovery', () => {
     bootstrapStatus = 200;
     await click('Retry now');
     expect(container.textContent).toContain('This visitor history');
-    await advance(65000);
+    await advance(95000);
     expect(calls('/api/v1/guest/bootstrap')).toHaveLength(2);
+  });
+
+  test('reconnects when a slow restart outlasts the first seven requests', async () => {
+    bootstrapStatus = 502;
+    await mount();
+    await advance(52000);
+    expect(calls('/api/v1/guest/bootstrap')).toHaveLength(7);
+    bootstrapStatus = 200;
+    await advance(45000);
+    expect(calls('/api/v1/guest/bootstrap')).toHaveLength(8);
+    expect(container.textContent).toContain('This visitor history');
+    expect(calls('/api/v1/guest/chat/stream')).toHaveLength(0);
   });
 
   test('an extended outage stops retries and keeps the draft through explicit reconnection', async () => {
     bootstrapStatus = 503;
     await mount();
     await write('input[aria-label="Message"]', 'My pending question');
-    await advance(65000);
-    expect(calls('/api/v1/guest/bootstrap')).toHaveLength(7);
+    await advance(95000);
+    expect(calls('/api/v1/guest/bootstrap')).toHaveLength(9);
     expect(calls('/api/v1/guest/history')).toHaveLength(0);
     bootstrapStatus = 200;
     await click('Retry connection');
@@ -147,7 +159,7 @@ describe('visitor connection recovery', () => {
   test.each([401, 403, 429, 200])('does not automatically retry rejection or malformed HTTP %i', async status => {
     override = url => url.pathname.endsWith('/bootstrap') ? json({}, status) : undefined;
     await mount();
-    await advance(65000);
+    await advance(95000);
     expect(calls('/api/v1/guest/bootstrap')).toHaveLength(1);
     expect(calls('/api/v1/guest/history')).toHaveLength(0);
     expect(container.textContent).toContain(status === 401 ? 'visitor session expired' : 'Retry connection');
@@ -157,7 +169,7 @@ describe('visitor connection recovery', () => {
     bootstrapStatus = 503;
     await mount();
     await act(async () => { root?.unmount(); root = undefined; });
-    await advance(65000);
+    await advance(95000);
     expect(calls('/api/v1/guest/bootstrap')).toHaveLength(1);
   });
 });

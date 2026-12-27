@@ -218,10 +218,10 @@ const FAILURE_TEXT: Record<"en" | "zh", Record<FailureReason, string>> = {
 };
 
 // Retry only visitor setup. A failed chat turn or purchase must never be replayed.
-const guestRetryDelays = [1, 2, 4, 8, 12, 15];
+const guestRetryDelays = [1, 2, 4, 8, 12, 15, 15, 15];
 type GuestRetry = { attempt: number; retryNow: () => void };
 async function connectGuest(signal: AbortSignal, showRetry: (value: GuestRetry | null) => void) {
-  const deadline = Date.now() + 60_000;
+  const deadline = Date.now() + 90_000;
   for (let attempt = 0; ; attempt++) {
     try {
       return await GuestApi.bootstrap(signal);
