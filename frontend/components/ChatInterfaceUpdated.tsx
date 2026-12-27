@@ -217,6 +217,35 @@ const FAILURE_TEXT: Record<"en" | "zh", Record<FailureReason, string>> = {
   },
 };
 
+// Retry only visitor setup. A failed chat turn or purchase must never be replayed.
+const guestRetryDelays = [1, 2, 4, 8, 12, 15];
+type GuestRetry = { attempt: number; retryNow: () => void };
+async function connectGuest(signal: AbortSignal, showRetry: (value: GuestRetry | null) => void) {
+  const deadline = Date.now() + 60_000;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await GuestApi.bootstrap(signal);
+    } catch (error) {
+      if (signal.aborted || attempt >= guestRetryDelays.length || !(error instanceof ChatStreamError) ||
+          !(error.kind === "network" || (error.kind === "http" && [502, 503, 504].includes(error.status ?? 0)))) throw error;
+      const delay = Math.max(guestRetryDelays[attempt], error.retryAfterSeconds ?? 0) * 1000;
+      if (Date.now() + delay > deadline) throw error;
+      await new Promise<void>(resolve => {
+        const resume = () => {
+          window.clearTimeout(timer);
+          signal.removeEventListener("abort", resume);
+          resolve();
+        };
+        const timer = window.setTimeout(resume, delay);
+        signal.addEventListener("abort", resume, { once: true });
+        showRetry({ attempt: attempt + 1, retryNow: resume });
+      });
+      if (signal.aborted || Date.now() > deadline) throw error;
+      showRetry(null);
+    }
+  }
+}
+
 function failureReason(error: unknown): FailureReason {
   if (!error || typeof error !== "object" || !("kind" in error))
     return "unknown";
@@ -362,6 +391,7 @@ export function ChatInterfaceUpdated({
   const [guest, setGuest] = useState<GuestIdentity | null>(null);
   const guestRef = useRef<GuestIdentity | null>(null);
   const [guestLoading, setGuestLoading] = useState(true);
+  const [guestRetry, setGuestRetry] = useState<GuestRetry | null>(null);
   const [guestError, setGuestError] = useState<
     "expired" | "unavailable" | "history" | null
   >(null);
@@ -515,8 +545,9 @@ export function ChatInterfaceUpdated({
     guestRequest.current = controller;
     setGuestLoading(true);
     setGuestError(null);
+    setGuestRetry(null);
     try {
-      const identity = existing ?? await GuestApi.bootstrap(controller.signal);
+      const identity = existing ?? await connectGuest(controller.signal, setGuestRetry);
       if (!mounted.current || controller.signal.aborted) return;
       guestRef.current = identity;
       setGuest(identity);
@@ -722,8 +753,9 @@ export function ChatInterfaceUpdated({
     if (bounds.top < 0 || bounds.bottom > window.innerHeight) result.scrollIntoView?.({ block: "nearest" });
   }, [checkedPurchase, purchaseCheckError, purchaseCheckTarget]);
 
-  // Check API status on component mount
+  // Recheck after a reconnect so a stale offline badge does not linger.
   useEffect(() => {
+    if (guestLoading) return;
     let cancelled = false;
     const checkApiStatus = async () => {
       try {
@@ -740,7 +772,7 @@ export function ChatInterfaceUpdated({
       cancelled = true;
       clearInterval(interval);
     };
-  }, []);
+  }, [guestLoading]);
 
   const processMessage = useCallback(
     async (userQuery: string, isVoice = false, dismissedKey?: string, approvalAction?: ApprovalAction, shoppingAction?: ShoppingAction, orderAction?: OrderAction) => {
@@ -1240,7 +1272,17 @@ export function ChatInterfaceUpdated({
             showExecutionChain ? "flex min-h-0 flex-1 flex-col" : embeddedInStore ? "p-0" : undefined
           }
         >
-          {guestLoading && (
+          {guestLoading && guestRetry && (
+            <div role="status" className="mb-3 text-sm">
+              {isEn
+                ? `Temporarily disconnected. Retrying automatically (${guestRetry.attempt}/${guestRetryDelays.length}).`
+                : `暂时无法连接，正在自动重试（${guestRetry.attempt}/${guestRetryDelays.length}）。`}{" "}
+              <button type="button" className="underline" onClick={guestRetry.retryNow}>
+                {isEn ? "Retry now" : "立即重试"}
+              </button>
+            </div>
+          )}
+          {guestLoading && !guestRetry && (
             <p role="status" className="mb-3 text-sm">
               {isEn
                 ? "Opening your visitor conversation…"
@@ -1263,8 +1305,8 @@ export function ChatInterfaceUpdated({
                   ? "Your visitor session expired. Start again; previous requests will not be resent."
                   : "访客会话已失效。请重新开始，原请求不会自动重发。"
                 : isEn
-                  ? "Your visitor conversation could not be verified. No shared conversation was used."
-                  : "无法核实访客会话，未使用共享会话。"}
+                  ? "Couldn’t open your conversation. Your draft is still here. Please try again."
+                  : "暂时无法打开对话，已保留输入内容，请稍后重试。"}
             </p>
           )}
           {!guest && !guestLoading && (
@@ -1272,9 +1314,11 @@ export function ChatInterfaceUpdated({
               variant="outline"
               className="mb-3"
               disabled={isLoading}
-              onClick={restartGuest}
+              onClick={guestError === "expired" ? restartGuest : () => void startGuest()}
             >
-              {isEn ? "Start a new visitor session" : "重新开始访客会话"}
+              {guestError === "expired"
+                ? (isEn ? "Start a new visitor session" : "重新开始访客会话")
+                : (isEn ? "Retry connection" : "重新连接")}
             </Button>
           )}
 

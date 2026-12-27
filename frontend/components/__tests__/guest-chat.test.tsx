@@ -98,6 +98,70 @@ test('bootstrap failure never falls back to shared session1 or enables a send', 
   expect(container.querySelector<HTMLButtonElement>('button[aria-label="Send message"]')?.disabled).toBe(true);
 });
 
+describe('visitor connection recovery', () => {
+  beforeEach(() => { jest.useFakeTimers(); });
+  afterEach(() => { jest.useRealTimers(); });
+  const advance = async (ms: number) => act(async () => { await jest.advanceTimersByTimeAsync(ms); });
+
+  test.each([502, 503, 504, 'network'])('recovers from %s without sending the draft', async status => {
+    override = url => url.pathname.endsWith('/bootstrap')
+      ? status === 'network' ? Promise.reject(new Error('offline')) : json({}, Number(status))
+      : undefined;
+    await mount();
+    await write('input[aria-label="Message"]', 'Keep this draft');
+    expect(container.textContent).toContain('Retrying automatically (1/6)');
+    expect(container.querySelector<HTMLButtonElement>('button[aria-label="Send message"]')?.disabled).toBe(true);
+    override = undefined;
+    await advance(1000);
+    expect(calls('/api/v1/guest/bootstrap')).toHaveLength(2);
+    expect(container.textContent).toContain('This visitor history');
+    expect(container.querySelector<HTMLInputElement>('input[aria-label="Message"]')?.value).toBe('Keep this draft');
+    expect(container.querySelector<HTMLButtonElement>('button[aria-label="Send message"]')?.disabled).toBe(false);
+    expect(calls('/api/v1/guest/chat/stream')).toHaveLength(0);
+  });
+
+  test('manual retry brings the scheduled attempt forward without adding another request', async () => {
+    bootstrapStatus = 502;
+    await mount();
+    bootstrapStatus = 200;
+    await click('Retry now');
+    expect(container.textContent).toContain('This visitor history');
+    await advance(65000);
+    expect(calls('/api/v1/guest/bootstrap')).toHaveLength(2);
+  });
+
+  test('an extended outage stops retries and keeps the draft through explicit reconnection', async () => {
+    bootstrapStatus = 503;
+    await mount();
+    await write('input[aria-label="Message"]', 'My pending question');
+    await advance(65000);
+    expect(calls('/api/v1/guest/bootstrap')).toHaveLength(7);
+    expect(calls('/api/v1/guest/history')).toHaveLength(0);
+    bootstrapStatus = 200;
+    await click('Retry connection');
+    expect(container.textContent).toContain('This visitor history');
+    expect(container.querySelector<HTMLInputElement>('input[aria-label="Message"]')?.value).toBe('My pending question');
+    expect(calls('/api/v1/guest/chat/stream')).toHaveLength(0);
+  });
+
+  test.each([401, 403, 429, 200])('does not automatically retry rejection or malformed HTTP %i', async status => {
+    override = url => url.pathname.endsWith('/bootstrap') ? json({}, status) : undefined;
+    await mount();
+    await advance(65000);
+    expect(calls('/api/v1/guest/bootstrap')).toHaveLength(1);
+    expect(calls('/api/v1/guest/history')).toHaveLength(0);
+    expect(container.textContent).toContain(status === 401 ? 'visitor session expired' : 'Retry connection');
+  });
+
+  test('unmount cancels a pending bootstrap retry', async () => {
+    bootstrapStatus = 503;
+    await mount();
+    await act(async () => { root?.unmount(); root = undefined; });
+    await advance(65000);
+    expect(calls('/api/v1/guest/bootstrap')).toHaveLength(1);
+  });
+});
+
 test('concurrent StrictMode chat mounts share only one in-flight visitor allocation', async () => {
   let finish!: (value: Response) => void;
   override = url => url.pathname.endsWith('/bootstrap') ? new Promise(resolve => { finish = resolve; }) : undefined;

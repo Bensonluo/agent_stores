@@ -108,7 +108,9 @@ async def _first_sku(client: Client, query: str = "显示器") -> str:
 
 
 def _block(view: dict[str, Any], kind: str) -> dict[str, Any]:
-    return next(block for block in view["blocks"] if block["type"] == kind)
+    block = next(block for block in view["blocks"] if block["type"] == kind)
+    assert isinstance(block, dict)
+    return block
 
 
 async def _receipt_kinds(shop: ShopHttp) -> dict[str, int]:

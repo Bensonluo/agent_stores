@@ -61,7 +61,9 @@ class OwnershipAPI:
         snapshot = await self.service.graph.aget_state(
             {"configurable": {"thread_id": str(session_id)}}
         )
-        return deepcopy(snapshot.values)
+        values = snapshot.values
+        assert isinstance(values, dict)
+        return deepcopy(values)
 
 
 @pytest.fixture
