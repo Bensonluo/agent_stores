@@ -61,13 +61,15 @@ function Bi({
   );
 }
 
+type EntryKind = "chat" | "shop" | "support";
+
 export function StoreLanding() {
   const { setLocale } = useLanguage();
   // The chat island lifts its health-probe verdict here; the header badge
   // renders the real state instead of a hardcoded "online".
   const [chatStatus, setChatStatus] = useState<ChatApiStatus>("checking");
-  const [entryRequest, setEntryRequest] = useState<{kind: "shop" | "support"; id: number}>();
-  const requestEntry = (kind: "shop" | "support", event: MouseEvent<HTMLAnchorElement>) => {
+  const [entryRequest, setEntryRequest] = useState<{kind: EntryKind; id: number}>();
+  const requestEntry = (kind: EntryKind, event: MouseEvent<HTMLAnchorElement>) => {
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     event.preventDefault();
     setEntryRequest((previous) => ({ kind, id: (previous?.id ?? 0) + 1 }));
@@ -100,7 +102,7 @@ export function StoreLanding() {
                 >
                   {locale === "zh" ? copy.toggle.toEn : copy.toggle.toZh}
                 </button>
-                <a href="#demo" className={styles.ctaLink}>
+                <a className={styles.ctaLink} href="#chat-start" onClick={event => requestEntry("chat", event)}>
                   {copy.nav.demo}
                 </a>
                 <a href="#trust" className={styles.hideM}>
@@ -248,7 +250,7 @@ export function StoreLanding() {
               </div>
             </div>
             <div className={styles.footR}>
-              <Bi>{(copy) => <a href="#demo">{copy.footer.demo}</a>}</Bi>
+              <Bi>{(copy) => <a href="#chat-start" onClick={event => requestEntry("chat", event)}>{copy.footer.demo}</a>}</Bi>
               <Bi>
                 {(copy) => (
                   <a href="https://github.com/Bensonluo/agent_stores">

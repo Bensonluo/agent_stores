@@ -341,7 +341,7 @@ export function ChatInterfaceUpdated({
   showExecutionChain?: boolean;
   /** The public storefront supplies its own title and connection status. */
   embeddedInStore?: boolean;
-  entryRequest?: { kind: "shop" | "support"; id: number };
+  entryRequest?: { kind: "chat" | "shop" | "support"; id: number };
   /** Reports the live health-probe result upward — the landing header's
    * status line renders the real state instead of a hardcoded "online". */
   onApiStatusChange?: (status: ChatApiStatus) => void;
@@ -358,7 +358,7 @@ export function ChatInterfaceUpdated({
       isWelcome: true,
     },
   ]);
-  const { input, setInput, chooseExample, draftPreserved } = useChatDraft();
+  const { input, setInput, chooseExample, clearSupportPrefill, draftPreserved } = useChatDraft();
   const inputRef = useRef<HTMLInputElement>(null);
   const handledEntry = useRef<number | undefined>(undefined);
   useEffect(() => {
@@ -366,10 +366,12 @@ export function ChatInterfaceUpdated({
     handledEntry.current = entryRequest.id;
     if (entryRequest.kind === "support") {
       const example = EXAMPLES[2];
-      chooseExample(isEn ? example.en : example.zh);
+      chooseExample(isEn ? example.en : example.zh, "support-entry");
+    } else if (entryRequest.kind === "shop") {
+      clearSupportPrefill();
     }
     inputRef.current?.focus({ preventScroll: true });
-  }, [entryRequest, isEn, chooseExample]);
+  }, [entryRequest, isEn, chooseExample, clearSupportPrefill]);
   const [isLoading, setIsLoading] = useState(false);
   const [waitingLonger, setWaitingLonger] = useState(false);
   useEffect(() => {
@@ -390,6 +392,14 @@ export function ChatInterfaceUpdated({
   const [voiceDraftNotice, setVoiceDraftNotice] = useState(false);
   const [guest, setGuest] = useState<GuestIdentity | null>(null);
   const guestRef = useRef<GuestIdentity | null>(null);
+  // Keep the scope, not a snapshot of the text: the visitor can keep editing
+  // while a refresh or a subsequent connection retry is in flight.
+  const refreshDraftOwner = useRef<GuestIdentity | null>(null);
+  const clearGuestDraft = useCallback(() => {
+    refreshDraftOwner.current = null;
+    setInput("");
+    setVoiceDraftNotice(false);
+  }, [setInput]);
   const [guestLoading, setGuestLoading] = useState(true);
   const [guestRetry, setGuestRetry] = useState<GuestRetry | null>(null);
   const [guestError, setGuestError] = useState<
@@ -549,6 +559,13 @@ export function ChatInterfaceUpdated({
     try {
       const identity = existing ?? await connectGuest(controller.signal, setGuestRetry);
       if (!mounted.current || controller.signal.aborted) return;
+      const previous = refreshDraftOwner.current;
+      if (previous && (
+        previous.visitor_id !== identity.visitor_id ||
+        previous.session.id !== identity.session.id ||
+        previous.session.session_key !== identity.session.session_key
+      )) clearGuestDraft();
+      refreshDraftOwner.current = null;
       guestRef.current = identity;
       setGuest(identity);
       setGuestLoading(false);
@@ -614,6 +631,7 @@ export function ChatInterfaceUpdated({
     } catch (error) {
       if (!mounted.current || controller.signal.aborted || conversationStarted.current) return;
       if (failureReason(error) === "authentication") {
+        clearGuestDraft();
         guestRef.current = null;
         setGuest(null);
         setGuestError("expired");
@@ -628,7 +646,7 @@ export function ChatInterfaceUpdated({
         if (mounted.current) setGuestLoading(false);
       }
     }
-  }, []);
+  }, [clearGuestDraft]);
   useEffect(() => {
     const onExpired = (event: Event) => {
       const old = (event as CustomEvent<GuestScope>).detail;
@@ -651,7 +669,7 @@ export function ChatInterfaceUpdated({
       setTurnStatusKey(null);
       dispatchTrace({ type: "reset" });
       setSelectedTurn(null);
-      setInput("");
+      clearGuestDraft();
       resetMessages();
       setApprovals([]);
       setShopping(null);
@@ -669,10 +687,12 @@ export function ChatInterfaceUpdated({
     return () => {
       window.removeEventListener(GUEST_EXPIRED, onExpired);
     };
-  }, [startGuest, setInput]);
+  }, [startGuest, clearGuestDraft]);
 
   const restartGuest = () => {
     if (activeRequest.current || guestRequest.current) return;
+    if (guestRef.current) refreshDraftOwner.current = guestRef.current;
+    else clearGuestDraft();
     guestRef.current = null;
     setGuest(null);
     conversationStarted.current = false;
@@ -683,7 +703,6 @@ export function ChatInterfaceUpdated({
     setTurnStatusKey(null);
     dispatchTrace({ type: "reset" });
     setSelectedTurn(null);
-    setInput("");
     setApprovals([]);
     setShopping(null);
     purchaseCheck.current?.abort();
@@ -842,6 +861,13 @@ export function ChatInterfaceUpdated({
       }
 
       const markUnverified = () => {
+        // An interrupted deferral only concerns the clicked card. Leave
+        // another cart usable while the visitor checks this purchase.
+        if (dismissedKey && orderAction) {
+          setShopping(previous => previous?.view.purchase_id === orderAction.purchase_id
+            ? { ...previous, stale: true } : previous);
+          return;
+        }
         setShopping(previous => previous ? { ...previous, stale: true } : previous);
         setApprovals(previous => previous.map(entry => entry.status === "active"
           ? { ...entry, status: "pending" as ApprovalCardStatus } : entry));
@@ -868,6 +894,10 @@ export function ChatInterfaceUpdated({
             completion = receipt;
             const incomingId = receipt.shopping?.purchase_id ?? receipt.approval?.purchase_id;
             const incomingVersion = receipt.shopping?.version ?? receipt.approval?.purchase_version;
+            if (dismissedKey && orderAction && incomingId !== orderAction.purchase_id) {
+              markUnverified();
+              return;
+            }
             const previousShopping = shoppingRef.current;
             const historicalOrder = !!receipt.shopping && !!previousShopping &&
               previousShopping.view.purchase_id !== receipt.shopping.purchase_id &&
@@ -877,6 +907,11 @@ export function ChatInterfaceUpdated({
               const knownVersion = purchaseVersions.current.get(incomingId);
               if (knownVersion !== undefined && incomingVersion < knownVersion) return;
               purchaseVersions.current.set(incomingId, incomingVersion);
+            }
+            if (dismissedKey && receipt.shopping) {
+              setApprovals(previous => previous.map(entry =>
+                entry.key === dismissedKey && entry.status === "pending"
+                  ? { ...entry, status: "dismissed" as ApprovalCardStatus } : entry));
             }
             if (receipt.approval) {
               setApprovalNow(Date.now());
@@ -1030,7 +1065,7 @@ export function ChatInterfaceUpdated({
       setApprovals((previous) =>
         previous.map((entry) =>
           entry.key === approvalKey(approval) && entry.status === "active"
-            ? { ...entry, status: "dismissed" as ApprovalCardStatus }
+            ? { ...entry, status: "pending" as ApprovalCardStatus }
             : entry,
         ),
       );
@@ -1041,7 +1076,11 @@ export function ChatInterfaceUpdated({
         : isEn
           ? "Not placing this order now."
           : "暂不下单。";
-      void processMessage(phrase, false, approvalKey(approval));
+      void processMessage(phrase, false, approvalKey(approval), undefined, undefined, {
+        action: approval.action === "confirm_payment" ? "defer_payment" : "defer_checkout",
+        purchase_id: approval.purchase_id,
+        purchase_version: approval.purchase_version,
+      });
     },
     [isEn, processMessage],
   );
@@ -1622,6 +1661,14 @@ export function ChatInterfaceUpdated({
                       void processMessage(isEn ? "Review this item." : "试算这款商品。", false, undefined, undefined, {
                         action: "preview_single", purchase_id: shopping.view.purchase_id,
                         version: shopping.view.version, message_id: shopping.messageId, sku_id: sku, quantity,
+                      });
+                    }}
+                    onRestoreCandidates={() => {
+                      if (!shopping || shopping.stale || shopping.messageId !== message.messageId ||
+                          shopping.view.version === null || shopping.messageId === null || !shopping.view.purchase_id) return;
+                      void processMessage(isEn ? "Back to candidates." : "返回候选列表。", false, undefined, undefined, {
+                        action: "restore_candidates", purchase_id: shopping.view.purchase_id,
+                        version: shopping.view.version, message_id: shopping.messageId,
                       });
                     }}
                     onCompare={(skus) => {

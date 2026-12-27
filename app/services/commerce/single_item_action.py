@@ -160,16 +160,33 @@ async def latest_shopping_snapshot(
     return None, None
 
 
-async def validate_displayed_items(
+def candidate_page_origin(
+    current: CommerceView, action: dict[str, Any], selected_count: int
+) -> int | None:
+    """Retain a single page reference only while narrowing the same purchase."""
+    if current.stage not in {"shopping", "cart", "quoted"} or current.purchase_id != action.get(
+        "purchase_id"
+    ):
+        return None
+    if current.candidate_page_message_id is not None:
+        return current.candidate_page_message_id
+    shown = {
+        item.sku_id
+        for block in current.blocks
+        if isinstance(block, CatalogBlock)
+        for item in block.items
+    }
+    return action.get("message_id") if len(shown) > selected_count else None
+
+
+async def validate_shopping_snapshot(
     conversation: "CommerceConversation",
-    owner: int,
     session_id: int,
     current: CommerceView | None,
     action: dict[str, Any],
-    skus: list[str],
     *,
     allow_unpaid: bool = False,
-) -> list[CatalogItem]:
+) -> CommerceView:
     if current is None or (
         current.stage not in {"shopping", "cart", "quoted"}
         and not (allow_unpaid and current.stage == "awaiting_payment")
@@ -185,6 +202,44 @@ async def validate_displayed_items(
         or current.version != action.get("version")
     ):
         raise ConflictError("商品或购物车已变化，请重新查看。")
+    return previous
+
+
+async def restore_candidates(
+    conversation: "CommerceConversation",
+    owner: int,
+    session_id: int,
+    current: CommerceView | None,
+    action: dict[str, Any],
+) -> CommerceView:
+    """Only the active message can refer back to a page. Never accept a client list."""
+    latest = await validate_shopping_snapshot(conversation, session_id, current, action)
+    origin = latest.candidate_page_message_id
+    if origin is None:
+        raise ConflictError("没有可返回的候选列表，请重新搜索。")
+    restored = await conversation.contextual_view(
+        session_id, current, owner=owner, candidate_page_id=origin
+    )
+    if restored is None:
+        raise ConflictError("原候选列表暂不可用或需求已变化，请重新搜索。")
+    return restored.model_copy(
+        update={"candidate_page_message_id": None, "replacement_preview": None}
+    )
+
+
+async def validate_displayed_items(
+    conversation: "CommerceConversation",
+    owner: int,
+    session_id: int,
+    current: CommerceView | None,
+    action: dict[str, Any],
+    skus: list[str],
+    *,
+    allow_unpaid: bool = False,
+) -> list[CatalogItem]:
+    previous = await validate_shopping_snapshot(
+        conversation, session_id, current, action, allow_unpaid=allow_unpaid
+    )
     shown = {
         item.sku_id: item
         for block in previous.blocks
@@ -258,6 +313,7 @@ async def preview_single_item(
                 *[block for block in current.blocks if not isinstance(block, CatalogBlock)],
             ],
             "bundles": options,
+            "candidate_page_message_id": candidate_page_origin(current, action, 1),
             "bundles_context": context,
             "bundles_stale": False,
             "comparison": None,

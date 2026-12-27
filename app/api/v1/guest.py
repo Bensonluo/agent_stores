@@ -144,6 +144,15 @@ class GuestShoppingAction(BaseModel):
     quantity: int = Field(ge=1, le=50, strict=True)
 
 
+class GuestRestoreCandidatesAction(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    action: Literal["restore_candidates"]
+    purchase_id: SessionKey
+    version: int = Field(ge=0, strict=True)
+    message_id: int = Field(gt=0, strict=True)
+
+
 class GuestCompareAction(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -226,6 +235,7 @@ class GuestChatRequest(BaseModel):
     approval_action: GuestApprovalAction | None = None
     shopping_action: (
         GuestShoppingAction
+        | GuestRestoreCandidatesAction
         | GuestCompareAction
         | GuestReplacementPreviewAction
         | GuestReplacementApplyAction

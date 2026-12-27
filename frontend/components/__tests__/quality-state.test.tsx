@@ -259,6 +259,36 @@ test("the storefront support entry opens an editable policy question and preserv
   expect(stream).not.toHaveBeenCalled();
 });
 
+test("switching to shopping clears only untouched support entry prompts", async () => {
+  localStorage.setItem("portfolio-locale", "en");
+  const stream = jest.spyOn(ApiClient, "streamChat");
+  const enter = (kind: "shop" | "support" | "chat", id: number) => act(async () => {
+    root!.render(<App><ChatInterfaceUpdated embeddedInStore entryRequest={{ kind, id }} /></App>);
+  });
+  await mount(<ChatInterfaceUpdated embeddedInStore entryRequest={{ kind: "support", id: 1 }} />);
+  const input = container.querySelector<HTMLInputElement>('[aria-label="Message"]')!;
+  const question = input.value;
+  expect(question).toContain("return shipping");
+  await enter("chat", 2);
+  expect(input.value).toBe(question);
+  await changeLocale();
+  await enter("shop", 3);
+  expect(input.value).toBe("");
+  expect(document.activeElement).toBe(input);
+
+  await enter("support", 4);
+  const original = input.value;
+  for (const text of [original + "?", original]) {
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, text);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  }
+  await enter("shop", 5);
+  expect(input.value).toBe(original);
+  expect(stream).not.toHaveBeenCalled();
+});
+
 test("late history does not overwrite a newly started conversation", async () => {
   let resolveHistory: (value: ChatHistoryResponse) => void = () => {};
   const pendingHistory = new Promise<ChatHistoryResponse>((resolve) => {

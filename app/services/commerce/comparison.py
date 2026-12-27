@@ -56,6 +56,21 @@ def _project(selected: list[CatalogItem], attribute_keys: list[str]) -> dict[str
     return {"items": items}
 
 
+_IDENTITY_FIELDS = {"品牌", "系列", "型号", "brand", "series", "model"}
+
+
+def differing_specs(comparison: ProductComparison) -> list[str]:
+    """Compare only attributes known for every selected SKU, in comparison order."""
+    rows = [{field.name: field.value for field in item.attributes} for item in comparison.items]
+    return [
+        key
+        for key in rows[0]
+        if key.strip().casefold() not in _IDENTITY_FIELDS
+        and all(row.get(key, "").strip() for row in rows)
+        and len({row[key].strip() for row in rows}) > 1
+    ]
+
+
 def compare_selection(
     selected: list[CatalogItem], previous: ProductComparison | None
 ) -> ProductComparison:
@@ -64,6 +79,7 @@ def compare_selection(
     if len(ids) != len(selected) or not 2 <= len(ids) <= 3:
         raise ValidationError("Choose two or three distinct displayed SKUs")
     keys = list(dict.fromkeys(k for item in selected for k in item.attributes))
+    keys.sort(key=lambda key: key.strip().casefold() in _IDENTITY_FIELDS)
     axes = [check.attribute for item in selected for check in item.requirement_conflicts]
     axes.extend(
         check.attribute

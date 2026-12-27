@@ -10,6 +10,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from app.core.exceptions import ConflictError, ValidationError
 from app.models.schemas.commerce import CommerceView, StatusBlock
 from app.models.schemas.session_key import SessionKey
 from app.services.chat.citations import normalize_citations
@@ -22,14 +23,21 @@ class OrderAssistanceAction(BaseModel):
     """A click on one displayed order, never an instruction to issue a refund."""
 
     model_config = ConfigDict(extra="forbid")
-    action: Literal["view_return_policy", "request_full_refund", "refresh_quote"]
+    action: Literal[
+        "view_return_policy",
+        "request_full_refund",
+        "refresh_quote",
+        "defer_checkout",
+        "defer_payment",
+    ]
     purchase_id: SessionKey
     purchase_version: int | None = Field(default=None, ge=0, strict=True)
 
     @model_validator(mode="after")
     def check_version(self) -> "OrderAssistanceAction":
-        if (self.action == "refresh_quote") != (self.purchase_version is not None):
-            raise ValueError("A purchase version is required only when refreshing a quote")
+        versioned = self.action in {"refresh_quote", "defer_checkout", "defer_payment"}
+        if versioned != (self.purchase_version is not None):
+            raise ValueError("A purchase version is required only for quote or deferral actions")
         return self
 
 
@@ -59,6 +67,33 @@ def blocked_approval_view(
     return view.model_copy(update={"approval": None, "blocks": blocks})
 
 
+async def defer_quote(
+    service: PurchaseService, owner: int, purchase_id: str, version: int, *, english: bool
+) -> PreparedOrderAssistance:
+    """Use the original version in the atomic withdrawal, even after a tab switch."""
+    try:
+        view = await service.defer_checkout(owner, purchase_id, version)
+    except (ConflictError, ValidationError):
+        view = await service.status(owner, purchase_id)
+        if view.stage in {"cart", "quoted"} and not await service.is_active_purchase(
+            owner, purchase_id
+        ):
+            view = blocked_approval_view(view, "inactive_purchase")
+        return PreparedOrderAssistance(
+            view,
+            "This purchase has changed. No quote was withdrawn. Check the current status."
+            if english
+            else "购买状态已变化，本次未撤销报价，请先核对当前状态。",
+        )
+    return PreparedOrderAssistance(
+        view,
+        "Your cart is saved. You can check out again when ready."
+        if english
+        else "已暂不下单，购物车仍保留。准备好后可重新结算。",
+        performed=True,
+    )
+
+
 async def prepare_order_assistance(
     service: PurchaseService,
     owner: int,
@@ -72,8 +107,30 @@ async def prepare_order_assistance(
 
     Missing, foreign and ineligible orders never fall back to another order.
     This function does not stage or execute refunds, and does not mutate a cart.
-    A refresh action can create a quote, but cannot create or pay an order.
+    Quote actions can refresh or withdraw a quote. No action creates or pays an order.
     """
+    if action.action == "defer_checkout":
+        assert action.purchase_version is not None
+        return await defer_quote(
+            service, owner, action.purchase_id, action.purchase_version, english=english
+        )
+    if action.action == "defer_payment":
+        # An unpaid order can be independent of the visitor's current cart.
+        # Closing its card is a status read, never a request to cancel the order.
+        view = await service.status(owner, action.purchase_id)
+        if view.stage != "awaiting_payment" or view.version != action.purchase_version:
+            return PreparedOrderAssistance(
+                view,
+                "This order has changed. Check its current status."
+                if english
+                else "订单状态已变化，请先核对当前状态。",
+            )
+        return PreparedOrderAssistance(
+            view.model_copy(update={"approval": None}),
+            "This order is still unpaid. View the order again to resume payment."
+            if english
+            else "这笔订单尚未付款。需要继续支付时，请点击「查看这笔订单」。",
+        )
     if action.action == "refresh_quote":
         view = await service.status(owner, action.purchase_id)
         if view.stage not in {"cart", "quoted"} or view.version != action.purchase_version:

@@ -11,7 +11,11 @@ from app.models.schemas.commerce import (
     CommerceView,
     ReplacementPreview,
 )
-from app.services.commerce.bundles import BudgetError, build_bundle_options, shopping_budget
+from app.services.commerce.bundles import (
+    build_bundle_options,
+    require_budget_amounts,
+    shopping_budget,
+)
 from app.services.commerce.cart_changes import CartEdit, calculate_cart_changes
 from app.services.commerce.single_item_action import (
     carry_requirement_conflicts,
@@ -160,18 +164,21 @@ async def preview_replacement(
         budget is None
         and previous
         and previous.bundles
+        and not previous.bundles_stale
         and _same_shopping_needs(previous.bundles_context, context)
     ):
         budget = previous.bundles[0].budget_minor
-    scope = "cart" if budget is not None and captured_scope == "cart" else "unknown"
+    scope = captured_scope if budget is not None else "unknown"
+    # Match the cart edit tool: new items cost their full price. The removed
+    # line affects the cart total, but does not discount the new SKU.
+    added_minor = new_item.unit_price_minor * quantity
+    subject = added_minor if scope == "added" else changes.after_minor
     preview = CartPreview(
         before_minor=changes.before_minor,
         delta_minor=changes.delta_minor,
         after_minor=changes.after_minor,
         scope=scope,
-        remaining_minor=budget - changes.after_minor
-        if budget is not None and scope == "cart"
-        else None,
+        remaining_minor=budget - subject if budget is not None and scope != "unknown" else None,
         orderable=True,
         changes=[
             CartPreviewLine(
@@ -191,15 +198,114 @@ async def preview_replacement(
                 old_name=old_item.name,
                 new_name=new_item.name,
                 quantity=quantity,
-                budget_minor=budget if scope == "cart" else None,
+                budget_minor=budget,
                 preview=preview,
             ),
             "blocks": [
                 CatalogBlock(items=[new_item], total_estimate=1),
                 *[block for block in current.blocks if not isinstance(block, CatalogBlock)],
             ],
+            # This snapshot replaces a cart line. An add-only option would
+            # quote a second, different total for the very same selection.
+            "bundles": [],
+            "bundles_stale": False,
+            "comparison": None,
             "bundles_context": context,
         }
+    )
+
+
+async def reprice_replacement(
+    conversation: "CommerceConversation",
+    owner: int,
+    session_id: int,
+    view: CommerceView,
+    context: dict[str, Any],
+) -> CommerceView | None:
+    """Keep the active cart operation when only its budget changed."""
+    from app.services.commerce.conversation import _same_shopping_needs
+
+    message_id, prior = await latest_shopping_snapshot(conversation, session_id)
+    if (
+        not prior
+        or not prior.replacement_preview
+        or not prior.bundles_context
+        or prior.purchase_id != view.purchase_id
+        or prior.version != view.version
+        or prior.stage != view.stage
+        or view.comparison
+    ):
+        return None
+    old = prior.replacement_preview
+    budget, scope = shopping_budget(context)
+    if budget is None or (budget, scope) == (old.budget_minor, old.preview.scope):
+        return None
+
+    def without_budget(source: dict[str, Any]) -> dict[str, Any]:
+        # Rephrasing a planner's inferred goal is not a visitor change.
+        # Retain explicit goals, preferences, policy and all fit checks.
+        fields = {
+            k: v
+            for k, v in source.get("fields", {}).items()
+            if k not in {"budget", "budget_scope"}
+            and not (k == "goal" and v.get("source") == "inferred")
+        }
+        return {**source, "fields": fields, "budget_minor": None}
+
+    if not _same_shopping_needs(without_budget(prior.bundles_context), without_budget(context)):
+        return None
+    if view.bundles:
+        # The planner can describe the replacement SKU or the resulting
+        # basket. Neither authorizes adding that basket a second time.
+        cart = next((b.cart for b in view.blocks if isinstance(b, CartBlock)), None)
+        if not cart or any(option.missing for option in view.bundles):
+            return None
+        before = {line.sku_id: line.quantity for line in cart.lines}
+        after = dict(before)
+        for change in old.preview.changes:
+            if change.before_qty != before.get(change.sku_id, 0):
+                return None
+            if change.after_qty:
+                after[change.sku_id] = change.after_qty
+            else:
+                after.pop(change.sku_id, None)
+        target = {old.new_sku_id: old.quantity}
+        plans = [{line.sku_id: line.quantity for line in option.lines} for option in view.bundles]
+        if not any(plan in (target, after) for plan in plans):
+            return None
+        if any(
+            plan.get(old.new_sku_id) not in (old.quantity, after.get(old.new_sku_id))
+            or any(
+                sku != old.new_sku_id and qty not in (before.get(sku), after.get(sku))
+                for sku, qty in plan.items()
+            )
+            for plan in plans
+        ):
+            return None
+    else:
+        # A detail lookup may return sibling variants. Keep the exact selected
+        # SKU if still present, never substitute even a same-price sibling.
+        items = [
+            item for block in view.blocks if isinstance(block, CatalogBlock) for item in block.items
+        ][:5]
+        if items and (
+            not any(item.sku_id == old.new_sku_id for item in items)
+            or len({item.product_id for item in items}) > 1
+        ):
+            return None
+    return await preview_replacement(
+        conversation,
+        owner,
+        session_id,
+        view,
+        {
+            "message_id": message_id,
+            "purchase_id": prior.purchase_id,
+            "version": prior.version,
+            "old_sku_id": old.old_sku_id,
+            "new_sku_id": old.new_sku_id,
+            "quantity": old.quantity,
+        },
     )
 
 
@@ -225,11 +331,19 @@ async def apply_replacement(
         or previous.replacement_preview is None
     ):
         raise ConflictError("替换方案或购物车已变化，请重新核算。")
-    if not _same_shopping_needs(
-        previous.bundles_context, await conversation._shopping_context(owner, session_id)
-    ):
+    context = await conversation._shopping_context(owner, session_id)
+    budget, scope = shopping_budget(context)
+    if not _same_shopping_needs(previous.bundles_context, context) or shopping_budget(
+        previous.bundles_context
+    ) != (budget, scope):
         raise ConflictError("选购需求已变化，请重新核算。")
     proposal = previous.replacement_preview
+    # A saved combination can supply an amount absent from the task fields.
+    # A legacy preview that dropped a known budget must be recalculated.
+    if budget is None:
+        budget = proposal.budget_minor
+    if budget is not None and (proposal.budget_minor != budget or proposal.preview.scope != scope):
+        raise ConflictError("替换预算已变化，请重新核算。")
     cart = next((block.cart for block in current.blocks if isinstance(block, CartBlock)), None)
     old_item = await conversation.purchases.port.get_product(owner, proposal.old_sku_id)
     new_item = await conversation.purchases.port.get_product(owner, proposal.new_sku_id)
@@ -243,11 +357,9 @@ async def apply_replacement(
         ),
         None,
     )
-    # Older previews may not contain a catalog snapshot. Where one exists,
-    # retain the customer's confirmation of the displayed specifications.
-    if shown_item and any(
-        new_item.attributes.get(key) != value for key, value in shown_item.attributes.items()
-    ):
+    if shown_item is None or shown_item.unit_price_minor != new_item.unit_price_minor:
+        raise ConflictError("替换商品价格无法核实，请重新核算。")
+    if any(new_item.attributes.get(key) != value for key, value in shown_item.attributes.items()):
         raise ConflictError("替换商品规格已变化，请重新核算。")
     changes = calculate_cart_changes(
         cart,
@@ -265,8 +377,10 @@ async def apply_replacement(
         proposal.preview.after_minor,
     ):
         raise ConflictError("商品价格或购物车已变化，请重新核算。")
-    if proposal.preview.remaining_minor is not None and proposal.preview.remaining_minor < 0:
-        raise BudgetError()
+    if budget is not None:
+        require_budget_amounts(
+            budget, scope, new_item.unit_price_minor * proposal.quantity, changes.after_minor
+        )
     return await conversation.purchases.update_cart_lines(
         owner, current.purchase_id, changes.lines, current.version
     )

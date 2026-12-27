@@ -3,7 +3,12 @@
 from typing import Any
 
 from app.models.schemas.commerce import CatalogItem
-from app.services.commerce.comparison import register_comparison_tool
+from app.services.commerce.comparison import (
+    compare_selection,
+    differing_specs,
+    register_comparison_tool,
+)
+from app.services.commerce.conversation import describe_comparison
 from app.services.dialogue.tools import ToolRegistry
 
 
@@ -18,6 +23,20 @@ def item(sku: str, price: int, attributes: dict[str, str]) -> CatalogItem:
         available_quantity=3,
         max_order_quantity=2,
     )
+
+
+def test_difference_summary_distinguishes_unknowns_from_proven_differences():
+    first = item("A", 10000, {"品牌": "A", "规格": "M", "材质": "棉", "颜色": "蓝"})
+    second = item("B", 10000, {"品牌": "B", "规格": "L", "材质": "棉"})
+    third = item("C", 12990, {"品牌": "C", "规格": "L", "材质": "棉", "颜色": "绿"})
+    pair = compare_selection([first, second], None)
+    assert "单价相同。规格不同。" in describe_comparison(pair)
+    assert "Same unit price." in describe_comparison(pair, english=True)
+    trio = compare_selection([second, third, first], None)
+    assert differing_specs(trio) == ["规格"]
+    assert "相差 ¥29.90。规格不同。" in describe_comparison(trio)
+    assert "颜色: 未提供" in describe_comparison(trio)
+    assert "¥29.90" in describe_comparison(trio, english=True)
 
 
 async def test_comparison_uses_provider_values_and_marks_missing_attributes():

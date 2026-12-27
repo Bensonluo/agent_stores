@@ -52,6 +52,14 @@ async def test_policy_click_is_read_only_and_handles_missing_evidence(shop):
         )
 
 
+@pytest.mark.parametrize("action", ["defer_checkout", "defer_payment", "refresh_quote"])
+def test_versioned_actions_require_the_displayed_purchase_version(action):
+    with pytest.raises(ValidationError):
+        OrderAssistanceAction.model_validate(
+            {"action": action, "purchase_id": "11111111-1111-4111-8111-111111111111"}
+        )
+
+
 def test_order_assistance_does_not_accept_ambiguous_or_extra_actions():
     with pytest.raises(ValidationError):
         OrderAssistanceAction.model_validate(

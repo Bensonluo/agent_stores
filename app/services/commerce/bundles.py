@@ -31,8 +31,39 @@ def _amount(minor: int) -> str:
     return f"¥{minor // 100}" + (f".{minor % 100:02d}" if minor % 100 else "")
 
 
-def _bundle_summary(option: BundleOption, index: int, english: bool) -> str:
-    items = " + ".join(f"{line.name} × {line.quantity}" for line in option.lines)
+def _variant_names(options: list[BundleOption]) -> dict[str, str]:
+    """Disambiguate same-name variants without adding noise to other options."""
+    groups: dict[str, dict[str, BundleLine]] = {}
+    for option in options:
+        for line in option.lines:
+            groups.setdefault(line.name, {})[line.sku_id] = line
+    names: dict[str, str] = {}
+    for name, variants in groups.items():
+        if len(variants) < 2:
+            continue
+        # Use at most two shared, differing facts. Missing data never becomes
+        # a made-up distinction; keep the SKU if the short labels still tie.
+        keys = [
+            key
+            for key in list(next(iter(variants.values())).attributes)[:17]
+            if len(key) <= 24
+            and all(0 < len(row.attributes.get(key, "").strip()) <= 32 for row in variants.values())
+            and len({row.attributes[key].strip() for row in variants.values()}) > 1
+        ][:2]
+        details = {
+            sku: " / ".join(f"{key} {line.attributes[key].strip()}" for key in keys)
+            for sku, line in variants.items()
+        }
+        for sku, detail in details.items():
+            distinct = detail and list(details.values()).count(detail) == 1
+            names[sku] = f"{name} ({detail})" if distinct else f"{name} [{sku}]"
+    return names
+
+
+def _bundle_summary(option: BundleOption, index: int, english: bool, names: dict[str, str]) -> str:
+    items = " + ".join(
+        f"{names.get(line.sku_id, line.name)} × {line.quantity}" for line in option.lines
+    )
     prefix = f"Option {index}" if english else f"方案 {index}"
     parts = [f"{prefix} · {items} = {_amount(option.total_minor)}"]
     preview = option.cart_preview
@@ -73,8 +104,9 @@ def checked_advice(
     if view is None:
         return "" if recommendation_payload(advice) else advice
     if built_bundles and view.bundles and not view.bundles_stale:
+        names = _variant_names(view.bundles)
         return "\n\n".join(
-            _bundle_summary(option, i, english) for i, option in enumerate(view.bundles, 1)
+            _bundle_summary(option, i, english, names) for i, option in enumerate(view.bundles, 1)
         )
     items = [
         item for block in view.blocks if isinstance(block, CatalogBlock) for item in block.items
@@ -345,11 +377,6 @@ def build_bundle_options(
                     if changes.before.get(sku, 0) != changes.after.get(sku, 0)
                 ],
             )
-        if label_english is not None:
-            index = len(options) + 1
-            prefix = f"Option {index}" if label_english else f"方案 {index}"
-            names = " + ".join(line.name for line in lines)
-            label = f"{prefix} · {names}" if len(names) + len(prefix) + 3 <= 80 else prefix
         options.append(
             BundleOption(
                 label=label.strip(),
@@ -361,4 +388,10 @@ def build_bundle_options(
                 cart_preview=preview,
             )
         )
+    if label_english is not None:
+        variants = _variant_names(options)
+        for index, option in enumerate(options, 1):
+            prefix = f"Option {index}" if label_english else f"方案 {index}"
+            names = " + ".join(variants.get(line.sku_id, line.name) for line in option.lines)
+            option.label = f"{prefix} · {names}" if len(names) + len(prefix) + 3 <= 80 else prefix
     return options

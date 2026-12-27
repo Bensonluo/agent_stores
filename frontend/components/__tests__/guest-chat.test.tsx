@@ -278,10 +278,13 @@ test('a chat budget rejection names the server-stated wait instead of vague advi
   expect(container.textContent).not.toContain('Wait before sending another request');
 });
 
+const changedConversation = () =>
+  ({ ok: false, status: 409, headers: { get: () => 'application/json' } } as unknown as Response);
+
 test('a changed-conversation rejection offers a refresh that re-syncs server state', async () => {
   historyRows = [];
   override = url => url.pathname.endsWith('/chat/stream')
-    ? ({ ok: false, status: 409, headers: { get: () => 'application/json' } } as unknown as Response)
+    ? changedConversation()
     : undefined;
   await mount(); await send('继续买');
   expect(container.textContent).toContain('changed while you were away');
@@ -292,6 +295,46 @@ test('a changed-conversation rejection offers a refresh that re-syncs server sta
   expect(calls('/api/v1/guest/bootstrap')).toHaveLength(2);
   expect(calls('/api/v1/guest/history')).toHaveLength(2);
   expect(container.textContent).toContain('Server state after refresh');
+});
+
+test.each(['conflict', 'busy'])('%s refresh keeps the latest draft without sending it', async reason => {
+  override = url => url.pathname.endsWith('/chat/stream')
+    ? reason === 'busy' ? streamText('[CONVERSATION_BUSY]') : changedConversation()
+    : undefined;
+  await mount();
+  await send('Check my cart');
+  const input = container.querySelector<HTMLInputElement>('input[aria-label="Message"]')!;
+  await write('input[aria-label="Message"]', 'My next question');
+  let finish!: (value: Response) => void;
+  override = url => url.pathname.endsWith('/bootstrap') ? new Promise(resolve => { finish = resolve; }) : undefined;
+  await click('Refresh conversation');
+  const pendingDraft = input.value;
+  await write('input[aria-label="Message"]', 'My edited question');
+  const disabled = container.querySelector<HTMLButtonElement>('button[aria-label="Send message"]')!.disabled;
+  await act(async () => finish(json({ ...visitor, expires_at: '2099-01-02T00:00:00Z' })));
+  expect(pendingDraft).toBe('My next question');
+  expect(disabled).toBe(true);
+  expect(input.value).toBe('My edited question');
+  expect(container.querySelector<HTMLButtonElement>('button[aria-label="Send message"]')!.disabled).toBe(false);
+  expect(calls('/api/v1/guest/chat/stream')).toHaveLength(1);
+});
+
+test.each(['visitor', 'session', 'key', 'same', 'expired'])('a failed refresh retains the draft only for the same conversation (%s)', async change => {
+  override = url => url.pathname.endsWith('/chat/stream') ? changedConversation() : undefined;
+  await mount();
+  await send('Check my cart');
+  await write('input[aria-label="Message"]', 'Only for this conversation');
+  bootstrapStatus = 500;
+  await click('Refresh conversation');
+  const input = container.querySelector<HTMLInputElement>('input[aria-label="Message"]')!;
+  expect(input.value).toBe('Only for this conversation');
+  if (change === 'visitor') currentVisitor.visitor_id = scope.session_key;
+  if (change === 'session') currentVisitor.session.id += 1;
+  if (change === 'key') currentVisitor.session.session_key = visitor.visitor_id;
+  bootstrapStatus = change === 'expired' ? 401 : 200;
+  await click('Retry connection');
+  expect(input.value).toBe(change === 'same' ? 'Only for this conversation' : '');
+  expect(calls('/api/v1/guest/chat/stream')).toHaveLength(1);
 });
 
 test('a reply without a server completion stays unconfirmed instead of claiming receipt', async () => {

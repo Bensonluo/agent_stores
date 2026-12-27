@@ -62,6 +62,7 @@ from app.services.commerce.capabilities import (
     public_capability_overview,
 )
 from app.services.commerce.catalog_advice import bound_recommendations, recommendation_payload
+from app.services.commerce.catalog_domains import DOMAIN_FRAME
 from app.services.commerce.confirmation_context import ConfirmationContext, approval_reference
 from app.services.commerce.fit_review import FitReview
 from app.services.commerce.notification import NotificationDispatcher
@@ -163,30 +164,7 @@ def _shopping_action_error(exc: Exception, *, english: bool) -> str:
     return "The selection is no longer available or does not meet the current requirements. Review the items and try again."
 
 
-# The fixed domain frame for dynamic category minting: curated domains plus
-# the general fallback. Grows only through code releases, never at runtime;
-# a unit test pins it to the provider taxonomy's actual domains.
-_DOMAIN_FRAME: tuple[tuple[str, str], ...] = (
-    ("food", "食品生鲜酒水"),
-    ("digital", "数码电子"),
-    ("appliances", "家用电器"),
-    ("office_electronics", "办公设备与电脑配件"),
-    ("beauty", "美妆个护"),
-    ("apparel", "服饰"),
-    ("shoes_bags", "鞋靴箱包"),
-    ("accessories", "配饰钟表眼镜"),
-    ("mother_baby", "母婴童品"),
-    ("home_daily", "家居日用与清洁"),
-    ("home_textile", "家纺床品"),
-    ("kitchen", "厨房餐具"),
-    ("furniture", "家具"),
-    ("sports", "运动户外健身"),
-    ("entertainment", "图书文娱乐器潮玩"),
-    ("pets", "宠物用品"),
-    ("auto", "汽车用品"),
-    ("health", "健康器械保健"),
-    ("general", "其他日常好物（兜底域，仅在以上都不贴合时使用）"),
-)
+_DOMAIN_FRAME = DOMAIN_FRAME
 
 
 def domain_frame_note() -> str:
@@ -998,7 +976,26 @@ def _money(amount_minor: int) -> str:
 
 def describe_comparison(comparison: ProductComparison, *, english: bool = False) -> str:
     """Render only the provider facts returned by this turn's comparison."""
-    lines = ["Product comparison:" if english else "商品对比："]
+    from app.services.commerce.comparison import differing_specs
+
+    prices = [item.unit_price_minor for item in comparison.items]
+    gap = max(prices) - min(prices)
+    if gap:
+        summary = (
+            f"Price difference (highest to lowest) {_money(gap)}."
+            if english
+            else f"最高与最低单价相差 {_money(gap)}。"
+        )
+    else:
+        summary = "Same unit price." if english else "单价相同。"
+    differences = differing_specs(comparison)
+    if differences:
+        summary += (
+            f" Differences in {', '.join(differences)}."
+            if english
+            else f"{'、'.join(differences)}不同。"
+        )
+    lines = [("Product comparison: " if english else "商品对比：") + summary]
     for item in comparison.items:
         fields = [f"{field.name}: {field.value}" for field in item.attributes]
         fields.extend(f"{name}: {'not provided' if english else '未提供'}" for name in item.unknown)
@@ -1854,27 +1851,30 @@ class CommerceConversation:
         return (await self.route(owner, message)).route == "shopping"
 
     async def contextual_view(
-        self, session_id: int, current: CommerceView | None, *, owner: int
+        self,
+        session_id: int,
+        current: CommerceView | None,
+        *,
+        owner: int,
+        candidate_page_id: int | None = None,
     ) -> CommerceView | None:
         """Preserve the candidate page actually shown in this chat for LLM context.
 
         Stored UI supplies only candidate IDs/order. Live domain facts still
         supply price, stock and version, and writes revalidate them again.
+        A specific page must match or return None. Implicit context may
+        instead fall back to the current purchase without product details.
         """
         if current is None:
             return None
+        fallback = current if candidate_page_id is None else None
+        query = select(Message).where(
+            Message.session_id == session_id, Message.role == MessageRole.ASSISTANT
+        )
+        if candidate_page_id is not None:
+            query = query.where(Message.id == candidate_page_id)
         async with self.coordinator.sessions() as db:
-            rows = (
-                await db.scalars(
-                    select(Message)
-                    .where(
-                        Message.session_id == session_id,
-                        Message.role == MessageRole.ASSISTANT,
-                    )
-                    .order_by(Message.id.desc())
-                    .limit(100)
-                )
-            ).all()
+            rows = (await db.scalars(query.order_by(Message.id.desc()).limit(100))).all()
         for row in rows:
             payload = (row.message_metadata or {}).get("commerce_ui")
             if not isinstance(payload, dict):
@@ -1893,19 +1893,24 @@ class CommerceConversation:
             # Once ordered or while an operation is unresolved, never revive
             # candidate controls from an earlier turn.
             if current.stage not in {"shopping", "cart", "quoted"}:
-                return current
+                return fallback
             live = {}
             try:
                 from app.services.commerce.single_item_action import carry_requirement_conflicts
 
                 context = await self._shopping_context(owner, session_id)
+                same_needs = _same_shopping_needs(previous.shopping_context, context)
+                if candidate_page_id is not None and not same_needs:
+                    return None
                 for item in [item for block in catalogs for item in block.items][:5]:
                     refreshed = await self.purchases.port.get_product(owner, item.sku_id)
+                    if refreshed.sku_id != item.sku_id:
+                        return fallback
                     live[item.sku_id] = carry_requirement_conflicts(item, refreshed, context)
             except Exception:
                 # Do not renumber stale selections: ask the planner to clarify.
                 logger.warning("Could not refresh shown candidates", exc_info=True)
-                return current
+                return fallback
             filtered = [
                 catalog.model_copy(
                     update={
@@ -2023,12 +2028,15 @@ class CommerceConversation:
                         *[b for b in current.blocks if not isinstance(b, CatalogBlock)],
                     ],
                     "comparison": comparison,
+                    "candidate_page_message_id": previous.candidate_page_message_id
+                    if same_needs
+                    else None,
                     "bundles": bundles,
                     "bundles_context": previous.bundles_context,
                     "bundles_stale": bundles_stale,
                 }
             )
-        return current
+        return fallback
 
     async def _bounded_history(self, session_id: int) -> list[LLMMessage]:
         async with self.coordinator.sessions() as db:
@@ -2924,6 +2932,14 @@ class CommerceConversation:
                 message = "View return policy" if english else "查看退货政策"
             elif order_action.action == "refresh_quote":
                 message = "Refresh this purchase's quote" if english else "重新核算这笔购买的报价"
+            elif order_action.action == "defer_checkout":
+                message = "Not placing this order now." if english else "暂不下单。"
+            elif order_action.action == "defer_payment":
+                message = (
+                    "Pay later. Check this order."
+                    if english
+                    else "暂不支付，请查看这笔未付款订单的当前状态。"
+                )
             else:
                 message = "Request full-order refund" if english else "申请整单退款"
         async with self.coordinator.hold(session_id):
@@ -3564,40 +3580,55 @@ class CommerceConversation:
                 and current.stage == "quoted"
                 and defers_checkout(message)
             ):
+                from app.services.commerce.order_actions import defer_quote
+
+                deferred = await defer_quote(
+                    self.purchases,
+                    owner,
+                    current.purchase_id,
+                    current.version,
+                    english=is_english(message),
+                )
+                _, remainder = checkout_deferral(message)
+                content = deferred.content
+                if deferred.performed and remainder and policy_question is None:
+                    content += (
+                        " Please ask the remaining question again."
+                        if is_english(message)
+                        else "其他问题请再单独说一次。"
+                    )
+                refund_turn = _ServerReply(
+                    deferred.view,
+                    content,
+                    [],
+                    "checkout_deferred" if deferred.performed else "checkout_defer_stale",
+                )
+            elif (
+                shopping_action is not None
+                and shopping_action.get("action") == "restore_candidates"
+            ):
+                from app.services.commerce.single_item_action import restore_candidates
+
                 try:
-                    deferred = await self.purchases.defer_checkout(
-                        owner, current.purchase_id, current.version
+                    restored = await restore_candidates(
+                        self, owner, session_id, current, shopping_action
                     )
                     refund_turn = _ServerReply(
-                        deferred,
-                        "Checkout has been deferred. Your cart is saved; request checkout again when you are ready."
+                        restored,
+                        "Here are your earlier candidates with current prices and availability. Your cart is unchanged."
                         if is_english(message)
-                        else "已暂不下单，购物车仍保留；准备好后可重新结算。",
+                        else "已返回原候选列表，并更新价格和库存。购物车未变化。",
                         [],
-                        "checkout_deferred",
+                        "candidates_restored",
                     )
-                    _, remainder = checkout_deferral(message)
-                    if remainder and policy_question is None:
-                        refund_turn = _ServerReply(
-                            deferred,
-                            refund_turn.content
-                            + (
-                                " Please ask the remaining question again."
-                                if is_english(message)
-                                else "其他问题请再单独说一次。"
-                            ),
-                            [],
-                            "checkout_deferred",
-                        )
-                except (ConflictError, ValidationError):
-                    latest = await self.purchases.status(owner, current.purchase_id)
+                except (ConflictError, ValidationError) as exc:
                     refund_turn = _ServerReply(
-                        latest,
-                        "The purchase has changed. Please check its current status."
+                        current,
+                        "The original selection is unavailable or has changed. Search again."
                         if is_english(message)
-                        else "购买状态已变化，请先核对当前状态。",
+                        else str(exc),
                         [],
-                        "checkout_defer_stale",
+                        "candidate_page_stale",
                     )
             elif shopping_action is not None and shopping_action.get("action") == "preview_single":
                 from app.services.commerce.single_item_action import preview_single_item
@@ -3733,7 +3764,10 @@ class CommerceConversation:
                         )
             elif shopping_action is not None and shopping_action.get("action") == "compare_items":
                 from app.services.commerce.comparison import compare_selection
-                from app.services.commerce.single_item_action import validate_displayed_items
+                from app.services.commerce.single_item_action import (
+                    candidate_page_origin,
+                    validate_displayed_items,
+                )
 
                 if on_trace is not None:
                     on_trace(
@@ -3761,6 +3795,9 @@ class CommerceConversation:
                                 *[b for b in current.blocks if not isinstance(b, CatalogBlock)],
                             ],
                             "comparison": comparison,
+                            "candidate_page_message_id": candidate_page_origin(
+                                current, shopping_action, len(selected)
+                            ),
                             "bundles": [],
                         }
                     )
@@ -5221,6 +5258,35 @@ class CommerceConversation:
                 shopping_context = await self._shopping_context(owner, session_id)
                 if view is None and shopping_context.get("fields") and planner_mode == "provider":
                     view = await self.purchases.start(owner)
+                if (
+                    planner_mode == "provider"
+                    and view
+                    and view.stage in {"cart", "quoted"}
+                    and "commerce_update_shopping_context" in result.executed_tools
+                    and not transaction_tools.intersection(result.executed_tools)
+                    and not list_orders
+                    and not refund_override
+                ):
+                    from app.services.commerce.replace_item_action import reprice_replacement
+
+                    try:
+                        revised = await reprice_replacement(
+                            self, owner, session_id, view, shopping_context
+                        )
+                    except (ValidationError, ConflictError) as exc:
+                        view = view.model_copy(update={"bundles": [], "replacement_preview": None})
+                        content = _shopping_action_error(exc, english=is_english(message))
+                        read_only_browse = False
+                    else:
+                        if revised and revised.replacement_preview:
+                            view = revised
+                            read_only_browse = False
+                            total = _money(revised.replacement_preview.preview.after_minor)
+                            content = (
+                                f"Updated replacement preview. Estimated cart total after replacement is {total}. The cart has not changed."
+                                if is_english(message)
+                                else f"已按新预算重新试算，替换后购物车预计为 {total}。尚未替换，请核对方案。"
+                            )
                 if view is not None:
                     from app.services.commerce.single_item_action import carry_requirement_conflicts
 

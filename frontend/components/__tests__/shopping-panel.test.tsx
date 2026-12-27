@@ -205,6 +205,33 @@ test('marks provider-identified dynamically generated categories only', () => {
   act(() => root.unmount());
 });
 
+test.each([false, true])('empty and out-of-range quantities explain the limit and recover, english=%s', isEn => {
+  const view = parseShoppingView(raw)!;
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  const preview = jest.fn();
+  act(() => root.render(<ShoppingPanel view={view} isEn={isEn} stale={false} busy={false} onChoose={() => {}} onRefresh={() => {}} onPreview={preview} />));
+  const card = container.querySelector('[data-shopping-item="A"]')!;
+  const input = card.querySelector<HTMLInputElement>('input[type="number"]')!;
+  const change = (value: string) => act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    return undefined;
+  });
+  for (const value of ['', '0', '-1', '1.5', '3']) {
+    change(value);
+    expect(input.value).toBe(value);
+    expect(card.querySelector('button')!.disabled).toBe(true);
+    expect(input.getAttribute('aria-describedby')).toEqual(card.querySelector('[role="status"]')!.id);
+    expect(card.textContent).toContain(isEn ? '1 to 2' : '1 到 2');
+  }
+  change('2');
+  expect(input.hasAttribute('aria-describedby')).toBe(false);
+  act(() => card.querySelector('button')!.click());
+  expect(preview).toHaveBeenCalledWith('A', 2);
+  act(() => root.unmount());
+});
+
 test('single item preview uses the chosen quantity and cannot run on a stale result', () => {
   const view = parseShoppingView(raw)!;
   const container = document.createElement('div');
@@ -221,6 +248,28 @@ test('single item preview uses the chosen quantity and cannot run on a stale res
   expect(preview).toHaveBeenCalledWith('A', 2);
   act(() => root.render(<ShoppingPanel view={view} isEn={false} stale busy={false} onChoose={() => {}} onRefresh={() => {}} onPreview={preview} />));
   expect(Array.from(container.querySelectorAll('button')).find(el => el.textContent === '试算这款')!.disabled).toBe(true);
+  act(() => root.unmount());
+});
+
+test.each([false, true])('a narrowed preview offers an active way back, english=%s', isEn => {
+  const view = parseShoppingView({ ...raw, candidate_page_message_id: 11,
+    blocks: [{ type: 'catalog', items: raw.blocks[0].items.slice(0, 1) }] })!;
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  const restore = jest.fn();
+  const render = (stale: boolean) => act(() => root.render(
+    <ShoppingPanel view={view} isEn={isEn} stale={stale} busy={false} onChoose={() => {}} onRefresh={() => {}}
+      onCompare={jest.fn()} onRestoreCandidates={restore} />
+  ));
+  const back = () => Array.from(container.querySelectorAll('button')).find(button =>
+    button.textContent === (isEn ? 'Back to candidates' : '返回候选列表'));
+  render(false);
+  expect(container.textContent).toContain(isEn ? 'Item estimate' : '单品试算');
+  expect(container.textContent).not.toContain(isEn ? 'Compare selected items' : '比较所选商品');
+  act(() => back()!.click());
+  expect(restore).toHaveBeenCalledTimes(1);
+  render(true);
+  expect(back()).toBeUndefined();
   act(() => root.unmount());
 });
 
@@ -300,6 +349,44 @@ test('replacement preview and application are explicit and stale snapshots canno
   expect(apply).toHaveBeenCalledTimes(1);
   act(() => root.render(<ShoppingPanel view={result} isEn={false} stale busy={false} onChoose={() => {}} onRefresh={() => {}} onPreviewReplacement={preview} onApplyReplacement={apply} />));
   expect(Array.from(container.querySelectorAll('button')).find(el => el.textContent === '确认替换')!.disabled).toBe(true);
+  act(() => root.unmount());
+});
+
+test.each([false, true])('replacement budgets use full new line cost and preserve the cart, english=%s', isEn => {
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  const apply = jest.fn();
+  const cart = { type: 'cart', cart: { lines: [
+    { sku_id: 'OLD', name: '旧商品', quantity: 2, subtotal_minor: 30000 },
+    { sku_id: 'KEEP', name: '保留商品', quantity: 1, subtotal_minor: 40000 },
+  ] } };
+  const render = (scope: string, budget: number | null, remaining: number | null, current = budget, items = raw.blocks[0].items) => {
+    const view = parseShoppingView({ ...raw, stage: 'cart', blocks: [{ type: 'catalog', items }, cart],
+      shopping_context: { ...raw.shopping_context, budget_minor: current },
+      replacement_preview: {
+        old_sku_id: 'OLD', new_sku_id: 'A', old_name: '旧商品', new_name: '耳机 A', quantity: 2, budget_minor: budget,
+        preview: { before_minor: 70000, delta_minor: 20000, after_minor: 90000, scope, remaining_minor: remaining,
+          orderable: true, changes: [{ sku_id: 'OLD', before_qty: 2, after_qty: 0 }, { sku_id: 'A', before_qty: 0, after_qty: 2 }] },
+      },
+    })!;
+    act(() => root.render(<ShoppingPanel view={view} isEn={isEn} stale={false} busy={false} onChoose={() => {}} onRefresh={() => {}} onApplyReplacement={apply} />));
+    return container.querySelector<HTMLButtonElement>('[data-replacement-preview] button');
+  };
+  const text = () => container.querySelector('[data-replacement-preview]')?.textContent;
+  expect(render('added', 30000, -20000)?.disabled).toBe(true);
+  expect(text()).toContain(isEn ? 'New items over budget: ¥200.00' : '新增商品超出预算：¥200.00');
+  expect(text()).toContain(isEn ? 'Replacement items: ¥500.00' : '替代商品合计：¥500.00');
+  expect(render('added', 50000, 0)?.disabled).toBe(false);
+  expect(render('cart', 50000, -40000)?.disabled).toBe(true);
+  expect(text()).toContain(isEn ? 'Cart over budget: ¥400.00' : '整车超出预算：¥400.00');
+  expect(render('unknown', 50000, null)?.disabled).toBe(true);
+  expect(text()).toContain(isEn ? 'whether the budget applies' : '预算只包含新增商品');
+  expect(render('unknown', 30000, null)?.disabled).toBe(true);
+  expect(render('unknown', 90000, null)?.disabled).toBe(false);
+  expect(render('unknown', null, null, 50000)?.disabled).toBe(true);
+  expect(render('unknown', 90000, null, 90000, [])?.disabled).toBe(true);
+  expect(render('added', 50000, 30000)).toBeNull();
+  expect(apply).not.toHaveBeenCalled();
   act(() => root.unmount());
 });
 
@@ -583,6 +670,20 @@ test('an available but over-budget combination requires a budget or product chan
   expect(container.textContent).toContain('请先调整预算或商品');
   act(() => add.click());
   expect(choose).not.toHaveBeenCalled();
+  act(() => root.unmount());
+});
+
+test.each([false, true])('an empty cart gives the same remaining budget under either scope, english=%s', isEn => {
+  const view = parseShoppingView({ ...raw, bundles: [{ ...raw.bundles[0], cart_preview: {
+    before_minor: 0, delta_minor: 25000, after_minor: 25000, scope: 'unknown',
+    remaining_minor: null, orderable: true, changes: [{ sku_id: 'A', before_qty: 0, after_qty: 1 }],
+  } }] })!;
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  act(() => root.render(<ShoppingPanel view={view} isEn={isEn} stale={false} busy={false} onChoose={() => {}} onRefresh={() => {}} />));
+  const cart = container.querySelector('[data-cart-preview]')!;
+  expect(cart.textContent).toContain(isEn ? 'Budget remaining: ¥150.00' : '预算剩余：¥150.00');
+  expect(cart.textContent).not.toContain(isEn ? 'Not yet confirmed' : '待确认');
   act(() => root.unmount());
 });
 

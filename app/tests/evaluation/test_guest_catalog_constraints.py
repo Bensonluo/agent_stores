@@ -3,20 +3,36 @@
 from typing import Any
 
 import pytest
+from sqlalchemy import select
 
 from app.commerce_provider.catalog import VirtualCatalog
-from app.models.schemas.commerce import CatalogCategory, CatalogFilters, CatalogTaxonomy
+from app.models.database.session import ChatSession
+from app.models.schemas.commerce import (
+    CartLineSelection,
+    CatalogCategory,
+    CatalogFilters,
+    CatalogTaxonomy,
+)
+from app.services.commerce.budget_candidates import recommendation_budget
 from app.services.commerce.catalog_constraints import (
     catalog_bundle_needs,
     constrain_search,
     existing_catalog_only,
+    explicit_bundle_budget,
     explicit_price_cap,
     recover_empty_category,
     requested_category,
     retained_search_scope,
 )
 from app.services.llm.base import LLMResponse
-from app.tests.evaluation.test_guest_commerce_flow import ShopHttp, _boot, _chat, _turn_payload, _ui
+from app.tests.evaluation.test_guest_commerce_flow import (
+    ShopHttp,
+    _boot,
+    _chat,
+    _scope,
+    _turn_payload,
+    _ui,
+)
 from app.tests.evaluation.test_guest_commerce_flow import case as case
 from app.tests.evaluation.test_guest_commerce_flow import shop as shop
 from app.tests.evaluation.test_guest_commerce_flow import visitors as visitors
@@ -468,6 +484,172 @@ def test_incomplete_bundle_scope_stays_with_the_planner(invalid_tail: str) -> No
     categories = VirtualCatalog().taxonomy().categories
     message = "我要一个800ml玻璃保鲜盒，配一份单人份餐具，组合预算150元内。" + invalid_tail
     assert not catalog_bundle_needs(message, categories)
+
+
+@pytest.mark.parametrize(
+    ("message", "count"),
+    [
+        ("请帮我搭配一套机械键盘和鼠标，各一件，总预算500元，先看看。", 1),
+        ("机械键盘、鼠标各两件，新增预算共 500 元以内。", 2),
+        (
+            "保留购物车现有商品。再帮我搭配一套办公键盘和鼠标各一件，新增预算共500元以内。先试算，不要加购。",
+            1,
+        ),
+        ("机械键盘和鼠标各要2个，整车预算500元。", 2),
+    ],
+)
+def test_shared_quantities_bind_every_requested_product(message: str, count: int) -> None:
+    needs = catalog_bundle_needs(message, VirtualCatalog().taxonomy().categories)
+    assert [(n.category_id, n.quantity) for n in needs] == [("keyboard", count), ("mouse", count)]
+    assert explicit_bundle_budget(message) == 50000
+
+
+def test_shared_quantity_uses_the_category_vocabulary() -> None:
+    rows = [
+        CatalogCategory(category_id=str(i), name=name)
+        for i, name in enumerate(["镜筒", "遮光罩", "转接环"])
+    ]
+    assert [n.quantity for n in catalog_bundle_needs("镜筒、遮光罩和转接环各两件", rows)] == [
+        2,
+        2,
+        2,
+    ]
+    rows.append(CatalogCategory(category_id="other", name="镜筒"))
+    assert not catalog_bundle_needs("镜筒和遮光罩各一件", rows)
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "推荐机械键盘和鼠标各两款，总预算500元",
+        "不要机械键盘和鼠标各一件，组合预算500元",
+        "机械键盘或者鼠标各一件，组合预算500元",
+        "机械键盘和鼠标各六件，总预算500元",
+        "机械键盘和鼠标各一件，再加点别的，组合预算500元",
+        "机械键盘和不存在的物品各一件，组合预算500元",
+        "一件耳机，机械键盘和鼠标各一件，组合预算500元",
+        "机械键盘和鼠标各一件，缺一不可，三件总价500元",
+        "比较机械键盘和鼠标各一件的价格，组合预算500元",
+        "未知品牌键盘和鼠标各一件，总预算500元",
+    ],
+)
+def test_shared_quantity_does_not_invent_an_order_list(message: str) -> None:
+    assert not catalog_bundle_needs(message, VirtualCatalog().taxonomy().categories)
+
+
+@pytest.mark.parametrize("stream", [False, True])
+async def test_paired_preview_recovers_missing_lookup(
+    shop: ShopHttp, _catalog: VirtualCatalog, stream: bool
+) -> None:
+    client = shop.browsers.first
+    browser = await _boot(client)
+    shop.provider.plans.extend(
+        [{"tool": "search_products", "arguments": {"query": "办公套装"}}, None]
+    )
+    response = await _chat(
+        client,
+        browser,
+        "帮我搭配一套办公键盘和鼠标各一件，新增预算共 500 元以内。先试算，不要加购。",
+        stream=stream,
+    )
+    data, text = _turn_payload(response, stream=stream)
+    view = _ui(data)
+    assert view["stage"] == "shopping" and view["bundles"]
+    assert "方案 1" in text
+    for bundle in view["bundles"]:
+        assert bundle["cart_preview"]["scope"] == "added"
+        assert bundle["budget_minor"] == 50000 and bundle["total_minor"] <= 50000
+        assert len(bundle["lines"]) == 2
+        assert all(line["quantity"] == 1 for line in bundle["lines"])
+        assert {line["name"].split()[-1] for line in bundle["lines"]} == {"机械键盘", "鼠标"}
+
+
+@pytest.mark.parametrize(
+    "label, scope, remaining",
+    [
+        ("新增预算共150元", "added", 5200),
+        ("整车预算350元", "cart", 5300),
+        ("总预算150元", "unknown", None),
+    ],
+)
+async def test_existing_cart_keeps_literal_budget_scope_when_planner_omits_context(
+    shop: ShopHttp, _catalog: VirtualCatalog, label: str, scope: str, remaining: int | None
+) -> None:
+    client = shop.browsers.first
+    browser = await _boot(client)
+    async with shop.browsers.case.maker() as db:
+        owner = await db.scalar(
+            select(ChatSession.user_id).where(ChatSession.id == _scope(browser)["session_id"])
+        )
+    assert owner is not None
+    current = await shop.service.start(owner)
+    cart = await shop.service.update_cart_lines(
+        owner,
+        current.purchase_id,
+        [CartLineSelection(sku_id="KEY-01", quantity=1)],
+        current.version,
+    )
+    response = await _chat(
+        client,
+        browser,
+        f"保鲜盒和餐具各一件，{label}。帮我搭配一套，先试算，不要加购。",
+        shop=shop,
+        plan={"tool": "search_products", "arguments": {"query": "保鲜盒"}},
+    )
+    data = response.json()
+    view = _ui(data)
+    assert view["version"] == cart.version and view["stage"] == "cart"
+    option = view["bundles"][0]
+    preview = option["cart_preview"]
+    assert option["total_minor"] == 9800
+    assert preview["before_minor"] == 19900 and preview["after_minor"] == 29700
+    assert preview["scope"] == scope and preview["remaining_minor"] == remaining
+    if scope == "unknown":
+        assert "整个购物车" in data["content"]
+    else:
+        context = view["shopping_context"]
+        assert context["budget_minor"] == option["budget_minor"]
+        assert context["fields"]["budget_scope"]["value"] == scope
+        assert context["fields"]["budget"]["evidence"] == label
+
+
+async def test_expanded_name_requires_provider_confirmation(
+    shop: ShopHttp, _catalog: VirtualCatalog, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = shop.browsers.first
+    browser = await _boot(client)
+    queries: list[str] = []
+
+    async def search(_owner: int, query: str, **options: Any) -> Any:
+        queries.append(query)
+        # The planner guessed a shelf, but the provider does not confirm the
+        # shortened term. A suffix alone cannot supply a missing item.
+        return _catalog.search(query="乐器" if query == "键盘" else query, **options)
+
+    monkeypatch.setattr(shop.port, "search_products", search)
+    response = await _chat(
+        client,
+        browser,
+        "键盘和鼠标各一件，新增预算共500元。",
+        shop=shop,
+        plan={"tool": "search_products", "arguments": {"query": "机械键盘"}},
+    )
+    view = _ui(response.json())
+    assert queries.count("键盘") == 1
+    assert not view["bundles"]
+    assert all(
+        "机械键盘" not in item["name"]
+        for block in view["blocks"]
+        if block["type"] == "catalog"
+        for item in block["items"]
+    )
+
+
+def test_current_explicit_combined_ceiling_supersedes_previous_item_ceiling() -> None:
+    saved = {"fields": {"budget": {"source": "explicit"}}, "budget_minor": 4000}
+    assert recommendation_budget(saved, "保鲜盒和餐具各一件，新增预算共150元。") == 15000
+    assert recommendation_budget(saved, "上次订单合计150元。") == 4000
+    assert recommendation_budget(saved, "新增预算100元或整车预算150元。") == 4000
 
 
 async def test_explicit_bundle_scopes_recover_from_relaxed_search_and_wrong_quantity(

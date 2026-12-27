@@ -22,6 +22,9 @@ test('puts the product benefit and simulation boundary beside the chat', () => {
 test('promotes real shopping and support capabilities without price watches', () => {
   expect(html).toContain('每一步，由你决定');
   expect(html).toContain('Compare and estimate');
+  expect(html).toContain('href="#chat-start">开始对话');
+  expect(html).toContain('href="#chat-start">Start a chat');
+  expect(html).toContain('href="#chat-start">Live demo');
   expect(html).toContain('href="#chat-start">开始选购');
   expect(html).toContain('href="#chat-start">咨询售后');
   expect(html).toContain('href="#chat-examples">开始售后咨询');

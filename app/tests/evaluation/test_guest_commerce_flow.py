@@ -790,7 +790,16 @@ async def test_order_refund_not_staged_if_confirmation_cannot_be_persisted(
 @pytest.mark.skipif(os.getenv("RUN_COMMERCE_BRIDGE") != "1", reason="opt-in React to ASGI bridge")
 @pytest.mark.parametrize(
     ("language", "scenario"),
-    [("zh", "normal"), ("en", "normal"), ("zh", "double"), ("zh", "stale"), ("zh", "disconnect")],
+    [
+        ("zh", "normal"),
+        ("en", "normal"),
+        ("zh", "double"),
+        ("zh", "stale"),
+        ("zh", "disconnect"),
+        ("zh", "defer"),
+        ("zh", "stale-defer"),
+        ("en", "pay-later"),
+    ],
 )
 async def test_react_confirmation_clicks_reach_guest_asgi(
     shop: ShopHttp, tmp_path: Path, language: str, scenario: str
@@ -799,7 +808,7 @@ async def test_react_confirmation_clicks_reach_guest_asgi(
     browser = await _boot(client)
     quoted = await _quoted(shop, client, browser)
     scope = _scope(browser)
-    if scenario == "stale":
+    if scenario in {"stale", "stale-defer"}:
         async with shop.browsers.case.maker() as db:
             owner = await db.scalar(
                 select(ChatSession.user_id).where(ChatSession.id == scope["session_id"])
@@ -853,9 +862,15 @@ async def test_react_confirmation_clicks_reach_guest_asgi(
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.STDOUT,
     )
-    observed = []
+    steps = {
+        "defer": [("defer_checkout", "cart")],
+        "stale-defer": [("defer_checkout", "quoted")],
+        "pay-later": [("confirm_order", "awaiting_payment"), ("defer_payment", "awaiting_payment")],
+        "stale": [("confirm_order", "quoted")],
+        "disconnect": [("confirm_order", "awaiting_payment")],
+    }.get(scenario, [("confirm_order", "awaiting_payment"), ("confirm_payment", "paid")])
     try:
-        for index in (1,) if scenario in {"stale", "disconnect"} else (1, 2):
+        for index, (action, expected_stage) in enumerate(steps, start=1):
             request_path = tmp_path / f"request-{index}.json"
             async with asyncio.timeout(20):
                 while not request_path.exists():
@@ -864,18 +879,21 @@ async def test_react_confirmation_clicks_reach_guest_asgi(
                         pytest.fail(f"React bridge exited early: {output.decode()}")
                     await asyncio.sleep(0.02)
             request = json.loads(request_path.read_text())
-            observed.append(request)
+            deferring = action.startswith("defer_")
+            field = "order_action" if deferring else "approval_action"
+            assert request[field]["action"] == action
+            assert request[field]["purchase_id"] == quoted["purchase_id"]
+            if index == 1:
+                assert request[field]["purchase_version"] == quoted["version"]
             response = await client.post(
                 "/api/v1/guest/chat/stream", headers=_BROWSER, json=request
             )
             assert response.status_code == 200, response.text
             _, completions, traces = _stream_parse(response.text)
             assert len(completions) == 1
-            assert _ui(completions[0])["stage"] == (
-                "quoted" if scenario == "stale" else "awaiting_payment" if index == 1 else "paid"
-            )
+            assert _ui(completions[0])["stage"] == expected_stage
             assert any(
-                t["stage"] == "cs.confirm"
+                t["stage"] == ("cs.order_assistance" if deferring else "cs.confirm")
                 and t["status"] == ("error" if scenario == "stale" else "end")
                 for t in traces
             )
@@ -890,12 +908,9 @@ async def test_react_confirmation_clicks_reach_guest_asgi(
         if process.returncode is None:
             process.kill()
             await process.wait()
-    assert [x["approval_action"]["action"] for x in observed] == (
-        ["confirm_order"]
-        if scenario in {"stale", "disconnect"}
-        else ["confirm_order", "confirm_payment"]
+    assert await _operations(shop, "order") == (
+        0 if scenario in {"stale", "defer", "stale-defer"} else 1
     )
-    assert await _operations(shop, "order") == (0 if scenario == "stale" else 1)
     assert await _operations(shop, "mock_pay") == (1 if scenario in {"normal", "double"} else 0)
     if scenario == "disconnect":
         recovered = await _status(client, browser, quoted["purchase_id"])

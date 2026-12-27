@@ -2,7 +2,8 @@
 
 import { useCallback, useState, type SetStateAction } from 'react';
 
-type Draft = { text: string; example?: boolean; preserved?: boolean };
+type ExampleSource = 'selected' | 'support-entry';
+type Draft = { text: string; example?: ExampleSource; preserved?: boolean };
 
 export function useChatDraft() {
   const [draft, setDraft] = useState<Draft>({ text: '' });
@@ -13,11 +14,16 @@ export function useChatDraft() {
     setDraft(previous => ({ text: typeof update === 'function' ? update(previous.text) : update }));
   }, []);
 
-  const chooseExample = useCallback((text: string) => {
+  const chooseExample = useCallback((text: string, source: ExampleSource = 'selected') => {
     setDraft(previous => previous.text.trim() && !previous.example
       ? { ...previous, preserved: true }
-      : { text, example: true });
+      : { text, example: source });
   }, []);
 
-  return { input: draft.text, setInput, chooseExample, draftPreserved: draft.preserved };
+  // Only the automatic prompt belongs to the entry that supplied it.
+  const clearSupportPrefill = useCallback(() => {
+    setDraft(previous => previous.example === 'support-entry' ? { text: '' } : previous);
+  }, []);
+
+  return { input: draft.text, setInput, chooseExample, clearSupportPrefill, draftPreserved: draft.preserved };
 }

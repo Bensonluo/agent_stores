@@ -1,5 +1,7 @@
 """Visitor defers a quote, asks a question, then resumes checkout."""
 
+from typing import Any
+
 import pytest
 from sqlalchemy import select
 
@@ -50,6 +52,72 @@ def test_unrelated_or_ambiguous_turn_does_not_defer_checkout(message: str) -> No
 def test_other_store_order_is_not_intercepted_as_this_store_lookup() -> None:
     assert explicit_order_lookup("查一下其他商家的订单 ORD1001") is None
     assert explicit_order_lookup("Look up order ORD1001 from another store") is None
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("pay_later", [False, True])
+async def test_deferral_card_stays_bound_after_another_tab_requotes(
+    shop: ShopHttp, stream: bool, pay_later: bool
+) -> None:
+    client = shop.browsers.first
+    browser = await _boot(client)
+    old = await _quoted(shop, client, browser)
+    async with shop.browsers.case.maker() as db:
+        owner = await db.scalar(
+            select(ChatSession.user_id).where(ChatSession.id == browser["session"]["id"])
+        )
+        assert owner is not None
+    if pay_later:
+        old = await _order(shop, client, browser, old)
+        target = await shop.service.start_after_unpaid(owner, old["purchase_id"], old["version"])
+    else:
+        target = await shop.service.status(owner, old["purchase_id"])
+    cart = await shop.service.update_cart_lines(
+        owner, target.purchase_id, [CartLineSelection(sku_id="MAT-03", quantity=1)], target.version
+    )
+    fresh = await shop.service.prepare_checkout(owner, cart.purchase_id, cart.version)
+    assert fresh.approval is not None
+    action = "defer_payment" if pay_later else "defer_checkout"
+
+    before = await _counts(shop)
+
+    async def click(purchase_id: str, version: int) -> tuple[dict[str, Any], str]:
+        response = await client.post(
+            "/api/v1/guest/chat" + ("/stream" if stream else ""),
+            headers=_BROWSER,
+            json={
+                **_scope(browser),
+                "message": "暂不支付，请查看这笔未付款订单的当前状态。"
+                if pay_later
+                else "暂不下单。",
+                "include_completion": True,
+                "order_action": {
+                    "action": action,
+                    "purchase_id": purchase_id,
+                    "purchase_version": version,
+                },
+            },
+        )
+        payload, text = _turn_payload(response, stream=stream)
+        return _ui(payload), text
+
+    view, text = await click(old["purchase_id"], old["version"])
+    assert view["purchase_id"] == old["purchase_id"]
+    if pay_later:
+        assert view["stage"] == "awaiting_payment" and "尚未付款" in text
+        assert view["approval"] is None
+    else:
+        assert view["stage"] == "quoted" and view["version"] == fresh.version
+        assert "变化" in text
+    saved = await shop.service.status(owner, fresh.purchase_id)
+    assert saved.version == fresh.version and saved.approval == fresh.approval
+    if not pay_later:
+        deferred, text = await click(fresh.purchase_id, fresh.version)
+        assert "保留" in text and deferred["stage"] == "cart" and deferred["approval"] is None
+        replay, text = await click(fresh.purchase_id, fresh.version)
+        assert "变化" in text and replay["version"] == deferred["version"]
+    assert await _operations(shop, "mock_pay") == 0
+    assert await _counts(shop) == before
 
 
 @pytest.mark.parametrize("stream", [False, True])

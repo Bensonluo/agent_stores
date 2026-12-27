@@ -32,6 +32,38 @@ def _view() -> CommerceView:
 
 
 @pytest.mark.parametrize("english", [True, False])
+@pytest.mark.parametrize("distinguishable", [True, False])
+def test_equal_price_options_explain_distinct_variants(
+    english: bool, distinguishable: bool
+) -> None:
+    view = _view()
+    variants = [
+        item(sku, 21000).model_copy(
+            update={"name": "Alpha", "attributes": {"series": "A", "Finish": finish}}
+        )
+        for sku, finish in [("A1", "Matte"), ("A2", "Gloss" if distinguishable else "Matte")]
+    ]
+    view.bundles = build_bundle_options(
+        [*variants, item("Base", 3000)],
+        [
+            {
+                "label": "Same title",
+                "lines": [{"sku_id": sku, "quantity": 1}, {"sku_id": "Base", "quantity": 1}],
+            }
+            for sku in ("A1", "A2")
+        ],
+        budget_minor=25000,
+        label_english=english,
+    )
+    advice = checked_advice("", view, english=english, built_bundles=True).split("\n\n")
+    labels = ("Finish Matte", "Finish Gloss") if distinguishable else ("[A1]", "[A2]")
+    for index, label in enumerate(labels):
+        assert label in view.bundles[index].label and label in advice[index]
+        assert "series" not in advice[index] and "Base × 1" in advice[index]
+        assert "¥240" in advice[index] and "¥10" in advice[index]
+
+
+@pytest.mark.parametrize("english", [True, False])
 def test_price_prose_cannot_add_alternatives_or_mislabel_a_plan(english: bool) -> None:
     view = _view()
     block = view.blocks[0]

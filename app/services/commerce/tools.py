@@ -55,11 +55,11 @@ from app.services.commerce.cart_changes import CartEdit, calculate_cart_changes
 from app.services.commerce.catalog_constraints import (
     AttributeConstraints,
     CatalogNeed,
+    bundle_ceiling,
     catalog_bundle_needs,
     constrain_bundle_search,
     constrain_search,
     existing_catalog_only,
-    explicit_bundle_budget,
     matches_attributes,
     recover_empty_category,
     requested_category,
@@ -1447,6 +1447,37 @@ def create_commerce_tools(
                 ),
             }
 
+    turn_ceiling = bundle_ceiling(user_message or "")
+
+    async def bind_bundle_budget(context: Any) -> Any:
+        """Carry a verified, explicitly scoped budget into later card actions.
+
+        Only a fully resolved list may use this fallback. Reuse the task's
+        evidence checks and never persist a bare total or an inferred scope.
+        """
+        cap = turn_ceiling
+        if (
+            not cap
+            or cap.scope == "unknown"
+            or "预算" not in cap.evidence
+            or len(cap.evidence) > 300
+            or shopping_budget(context) == (cap.minor, cap.scope)
+        ):
+            return context
+        update = registry.get_tool_by_name("commerce_update_shopping_context")
+        if not update or shopping_context_reader is None:
+            return context
+        saved = await update.handler(
+            {
+                "budget_yuan": cap.minor / 100,
+                "changes": [
+                    {"key": key, "value": value, "source": "explicit", "evidence": cap.evidence}
+                    for key, value in (("budget", cap.evidence), ("budget_scope", cap.scope))
+                ],
+            }
+        )
+        return saved["shopping_context"]
+
     def scoped_bundle_preview(
         base: CommerceView,
         needs: list[CatalogNeed],
@@ -1466,10 +1497,11 @@ def create_commerce_tools(
         cart = next((block.cart for block in base.blocks if isinstance(block, CartBlock)), None)
         existing = {line.sku_id: line.quantity for line in cart.lines} if cart else {}
         _, scope = shopping_budget(context)
-        explicit = explicit_bundle_budget(user_message or "")
-        if explicit is not None:
-            budget = explicit
-            if scope == "unknown":
+        if turn_ceiling:
+            budget = turn_ceiling.minor
+            if turn_ceiling.scope != "unknown":
+                scope = turn_ceiling.scope
+            elif scope == "unknown" and not (cart and cart.lines):
                 scope = "added"
 
         def build(options: Any) -> list[BundleOption]:
@@ -1717,7 +1749,18 @@ def create_commerce_tools(
             if literal_attrs:
                 items = [item for item in items if matches_attributes(item, literal_attrs)]
             if bundle_needs:
-                items = [item for item in items if any(need.matches(item) for need in bundle_needs)]
+                # A guessed expansion of a short name is not proof of the
+                # visitor's meaning. Verify it through the original query,
+                # here or in the bounded missing-component lookup below.
+                items = [
+                    item
+                    for item in items
+                    if any(
+                        (not need.query or need.query.casefold() == normalized_query)
+                        and need.matches(item)
+                        for need in bundle_needs
+                    )
+                ]
             checked = mapped_checks(items, args.get("required_attributes"), context)
             if not any(item.requirement_conditions for item in checked):
                 checked = fallback_checks(items, context)
@@ -1922,7 +1965,7 @@ def create_commerce_tools(
                     supplemental = await service.search(
                         owner,
                         view.purchase_id,
-                        target_category.name,
+                        need.query or target_category.name,
                         filters=CatalogFilters(
                             attributes={axis: [value] for axis, value in need.attributes.items()},
                             in_stock=True,
@@ -1985,9 +2028,9 @@ def create_commerce_tools(
                     ]
                 }
             )
-        budget = explicit_bundle_budget(user_message or "") if bundle_needs else None
-        if budget is not None and result.stage in {"shopping", "cart"}:
-            result = scoped_bundle_preview(result, bundle_needs, context, budget=budget)
+        if bundle_needs and turn_ceiling and result.stage in {"shopping", "cart"}:
+            context = await bind_bundle_budget(context)
+            result = scoped_bundle_preview(result, bundle_needs, context, budget=turn_ceiling.minor)
         return result
 
     async def discover(args: dict[str, Any]) -> dict[str, Any]:
@@ -2356,6 +2399,7 @@ def create_commerce_tools(
             user_message or "", getattr(requirement_taxonomy, "categories", [])
         )
         if needs:
+            context = await bind_bundle_budget(context)
             scoped = scoped_bundle_preview(
                 base, needs, context, budget=budget, proposals=args.get("options")
             )

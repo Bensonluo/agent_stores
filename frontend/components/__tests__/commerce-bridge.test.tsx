@@ -54,19 +54,31 @@ bridgeTest('actual order and payment clicks advance the ASGI purchase', async ()
     const input = container.querySelector<HTMLInputElement>(`input[aria-label="${english ? 'Message' : '消息'}"]`)!;
     await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, '结算'); input.dispatchEvent(new Event('input', { bubbles: true })); });
     await act(async () => container.querySelector<HTMLButtonElement>(`button[aria-label="${english ? 'Send message' : '发送消息'}"]`)!.click());
-    let button = container.querySelector<HTMLButtonElement>('[data-approval-confirm]')!;
+    const deferQuote = scenario === 'defer' || scenario === 'stale-defer';
+    let button = container.querySelector<HTMLButtonElement>(deferQuote ? '[data-approval-cancel]' : '[data-approval-confirm]')!;
     expect(button.disabled).toBe(false);
     await act(async () => { button.click(); if (scenario === 'double') button.click(); await new Promise(resolve => setTimeout(resolve, 500)); });
+    if (deferQuote) {
+      expect(n).toBe(2);
+      expect(container.querySelector('[data-approval-status="dismissed"]')).toBeTruthy();
+      expect(Boolean(container.querySelector('[data-approval-status="active"]'))).toBe(scenario === 'stale-defer');
+      return;
+    }
     if (scenario === 'stale' || scenario === 'disconnect') {
       expect(n).toBe(2);
       if (scenario === 'disconnect') expect(container.querySelector('[data-message-status="failed"]')).toBeTruthy();
       return;
     }
     const active = container.querySelector<HTMLElement>('[data-approval-status="active"]')!;
-    button = active.querySelector<HTMLButtonElement>('[data-approval-confirm]')!;
+    button = active.querySelector<HTMLButtonElement>(scenario === 'pay-later' ? '[data-approval-cancel]' : '[data-approval-confirm]')!;
     expect(button).toBeTruthy();
     await act(async () => { button.click(); await new Promise(resolve => setTimeout(resolve, 500)); });
     expect(n).toBe(3);
+    if (scenario === 'pay-later') {
+      expect(container.querySelector('[data-approval-status="dismissed"]')).toBeTruthy();
+      expect(container.querySelector('[data-approval-status="active"]')).toBeNull();
+      expect(container.querySelector('[data-purchase-receipt] button')?.textContent).toBe(english ? 'View this order' : '查看这笔订单');
+    }
   } finally {
     await act(async () => root.unmount());
     container.remove();

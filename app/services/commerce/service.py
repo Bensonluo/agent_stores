@@ -634,6 +634,7 @@ class PurchaseService:
                     PurchaseSession.owner_user_id == owner_user_id,
                     PurchaseSession.version == expected_version,
                     PurchaseSession.stage == "quoted",
+                    PurchaseSession.active_slot == f"{owner_user_id}:demo-store",
                     PurchaseSession.active_operation_id.is_(None),
                     PurchaseSession.order_id.is_(None),
                 )

@@ -263,7 +263,8 @@ export interface ChatStreamTransport {
 }
 
 export type OrderAction = { purchase_id: string } & (
-  { action: 'view_return_policy' | 'request_full_refund' } | { action: 'refresh_quote'; purchase_version: number }
+  { action: 'view_return_policy' | 'request_full_refund' } |
+  { action: 'refresh_quote' | 'defer_checkout' | 'defer_payment'; purchase_version: number }
 );
 
 export type ShoppingAction = {
@@ -271,6 +272,7 @@ export type ShoppingAction = {
 } & ({ action: 'preview_single'; sku_id: string; quantity: number } |
      { action: 'add_bundle'; bundle_index: number } |
      { action: 'compare_items'; sku_ids: string[] } |
+     { action: 'restore_candidates' } |
      { action: 'preview_replacement'; old_sku_id: string; new_sku_id: string; quantity: number } |
      { action: 'preview_bundle_replacement'; bundle_index: number; old_sku_id: string; new_sku_id: string; quantity: number } |
      { action: 'apply_replacement' });

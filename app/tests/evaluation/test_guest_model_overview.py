@@ -1,8 +1,13 @@
 """Visitor HTTP contract for the bounded model overview."""
 
+from typing import Any
+
 import pytest
+from sqlalchemy import select
 
 from app.commerce_provider.catalog import VirtualCatalog, default_taxonomy
+from app.models.database.session import ChatSession
+from app.models.schemas.commerce import CatalogItem
 from app.tests.evaluation.test_guest_commerce_flow import ShopHttp, _boot, _chat, _ui
 from app.tests.evaluation.test_guest_commerce_flow import case as case
 from app.tests.evaluation.test_guest_commerce_flow import shop as shop
@@ -139,7 +144,7 @@ async def test_selected_comparison_preserves_verified_conflicts_across_turns(
             query=query, filters=filters, sort=sort, page_size=page_size, page_token=page_token
         )
 
-    async def product(_owner, sku):
+    async def product(_owner: int, sku: str) -> CatalogItem:
         index = catalog.parse_sku_id(sku)
         assert index is not None
         return catalog.materialize(index)
@@ -216,6 +221,75 @@ async def test_selected_comparison_preserves_verified_conflicts_across_turns(
     assert not items[1].get("requirement_conflicts")
     assert {item["sku_id"] for item in compared["comparison"]["items"]} == set(selected)
     assert "不符合降噪要求" in text
+
+    # Only the two compared products are actionable, but review of a single
+    # item must not strand the visitor there or reactivate the old card.
+    async def click(
+        receipt: dict[str, Any], action: str, **selection: Any
+    ) -> tuple[dict[str, Any], str]:
+        current = _ui(receipt)
+        response = await shop.browsers.first.post(
+            "/api/v1/guest/chat" + ("/stream" if stream else ""),
+            headers=_BROWSER,
+            json={
+                **_scope(browser),
+                "message": "查看选购商品。",
+                "include_completion": True,
+                "shopping_action": {
+                    "action": action,
+                    "purchase_id": current["purchase_id"],
+                    "version": current["version"],
+                    "message_id": receipt["message_id"],
+                    **selection,
+                },
+            },
+        )
+        return _turn_payload(response, stream=stream)
+
+    assert len(choices) > 2
+    assert compared["candidate_page_message_id"] == payload["message_id"]
+    preview, _ = await click(result, "preview_single", sku_id=selected[1], quantity=1)
+    assert _ui(preview)["candidate_page_message_id"] == payload["message_id"]
+    other = next(item for item in choices if item["sku_id"] not in selected)
+
+    async def changed_product(owner: int, sku: str) -> CatalogItem:
+        live = await product(owner, sku)
+        if sku == other["sku_id"]:
+            return live.model_copy(update={"unit_price_minor": live.unit_price_minor + 50})
+        return live
+
+    monkeypatch.setattr(shop.port, "get_product", changed_product)
+    returned, text = await click(preview, "restore_candidates")
+    assert "已返回原候选列表" in text
+    restored = _ui(returned)
+    assert not restored.get("candidate_page_message_id")
+    assert restored["version"] == view["version"] and not restored.get("bundles")
+    catalog_block = next(b for b in restored["blocks"] if b["type"] == "catalog")
+    shown = {item["sku_id"]: item for item in catalog_block["items"]}
+    assert list(shown) == [item["sku_id"] for item in choices]
+    original_page = next(b for b in view["blocks"] if b["type"] == "catalog")
+    assert catalog_block["next_page_token"] == original_page["next_page_token"]
+    assert shown[other["sku_id"]]["unit_price_minor"] == other["unit_price_minor"] + 50
+    assert shown[bad["sku_id"]]["requirement_conflicts"][0]["actual"] == "无降噪"
+    revised, _ = await click(returned, "preview_single", sku_id=other["sku_id"], quantity=1)
+    assert _ui(revised)["bundles"][0]["lines"][0]["sku_id"] == other["sku_id"]
+    stale, text = await click(preview, "restore_candidates")
+    assert "已变化" in text
+    assert _ui(stale)["bundles"][0]["lines"][0]["sku_id"] == other["sku_id"]
+
+    # A change of task need not mutate the cart version. It must still
+    # invalidate the page reference, including on a delayed button click.
+    async with shop.browsers.case.maker() as db, db.begin():
+        session = await db.scalar(
+            select(ChatSession).where(ChatSession.id == _scope(browser)["session_id"])
+        )
+        assert session is not None
+        session.session_metadata = {
+            **(session.session_metadata or {}),
+            "shopping_context": {"fields": {}},
+        }
+    changed, text = await click(stale, "restore_candidates")
+    assert "请重新搜索" in text and not _ui(changed).get("candidate_page_message_id")
 
 
 async def test_old_unverified_requirement_is_not_reestablished_by_later_search(

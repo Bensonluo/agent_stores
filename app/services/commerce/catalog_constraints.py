@@ -9,8 +9,10 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from decimal import Decimal
+from typing import Literal
 
 from app.models.schemas.commerce import CatalogCategory, CatalogFilters, CatalogItem
+from app.services.commerce.catalog_domains import DOMAIN_FRAME
 from app.services.commerce.visitor_routing import explicit_order_lookup, read_only_service
 
 _CLAUSES = re.compile(r"[，,;；。!！?？]|(?<!\d)\.|\.(?!\d)")
@@ -293,13 +295,20 @@ _QUANTITY_JOIN = re.compile(
     re.I,
 )
 _BUNDLE_SIGNAL = re.compile(
-    r"组合|搭配|配[一二两三四五六七八九十\d]|合起来|合计|总价|总预算|总共|整套|\bbundle\b", re.I
-)
-_BUNDLE_CAP = re.compile(
-    rf"(?:总价|总计|合计|合起来|总预算|组合预算|总共|整套)\s*(?:预算|价格)?\s*(?:不超过|最多|上限(?:为|是)?|在)?\s*"
-    rf"({_UNITS})\s*(?:元|块|yuan|rmb|cny)?\s*(?:以内|以下|内|封顶|(?=[，,。.!；;]|$))",
+    r"组合|搭配|配[一二两三四五六七八九十\d]|合起来|合计|总价|总预算|总共|整套|新增预算|整车预算|\bbundle\b",
     re.I,
 )
+_BUNDLE_CAP = re.compile(
+    rf"(?P<label>新增(?:商品)?预算|(?:整个购物车|整车|购物车)(?:总价|总?预算)|总价|总计|合计|合起来|总预算|组合预算|总共|整套)"
+    rf"\s*(?:预算|价格)?\s*(?:共计?|合计)?\s*(?:不超过|最多|上限(?:为|是)?|在)?\s*"
+    rf"(?P<amount>{_UNITS})\s*(?:元|块|yuan|rmb|cny)?\s*(?:以内|以下|内|封顶|(?=[，,。.!！?？；;]|$))",
+    re.I,
+)
+_SHARED_QUANTITY = re.compile(rf"各(?:要|买|来)?\s*({_COUNT})\s*{_CLASSIFIER}$")
+_GROUP_START = re.compile(
+    r"^(?:请)?(?:再)?(?:帮我|给我|我(?:们)?)?(?:想)?(?:要|买|找|挑|选|搭配|配|搭|推荐)?\s*(?:一套|一组)?"
+)
+_GROUP_JOIN = re.compile(r"\s*(?:、|以及|和|与|[+＋])\s*")
 _UNPARSED_ITEM_ACTION = re.compile(
     r"^(?:请|先|我(?:们)?|想|帮我|给我|再|还|另外|顺便|同时|也)*"
     r"(?:买|找|挑|选购|配|搭配|加|添置|再给我)|"
@@ -315,9 +324,25 @@ class CatalogNeed:
     category_id: str
     quantity: int
     attributes: dict[str, str]
+    # A shortened name must be searched as given. Only actual provider rows
+    # in the intended category can then be used for a preview.
+    query: str | None = None
+    category_name: str | None = None
 
     def matches(self, item: CatalogItem) -> bool:
-        return item.category_id == self.category_id and matches_attributes(item, self.attributes)
+        # Older family catalogs publish a product ID and family title but
+        # no category ID. Require *both* to agree with the provider taxonomy.
+        # Never infer a family from a name alone or override an explicit ID.
+        if item.category_id is None:
+            if (
+                not self.category_name
+                or item.product_id != self.category_id
+                or item.name.partition(" · ")[0] != self.category_name
+            ):
+                return False
+        elif item.category_id != self.category_id:
+            return False
+        return matches_attributes(item, self.attributes)
 
 
 def matches_attributes(item: CatalogItem, attrs: Mapping[str, str | tuple[str, ...]]) -> bool:
@@ -506,18 +531,127 @@ def _quantity_target(
     return subtypes[0] if len(subtypes) == 1 else None
 
 
-def explicit_bundle_budget(message: str) -> int | None:
-    """A combined total can state the storefront currency implicitly."""
-    values = set()
+@dataclass(frozen=True)
+class BundleCeiling:
+    minor: int
+    scope: Literal["added", "cart", "unknown"]
+    evidence: str
+
+
+def bundle_ceiling(message: str) -> BundleCeiling | None:
+    """Read amount and scope together so an earlier cart cannot change the meaning."""
+    ceiling = None
     for match in _BUNDLE_CAP.finditer(message):
         prefix = _CLAUSES.split(message[: match.start()])[-1]
-        if not _WEAK.search(prefix) and not _LIST_NEGATION.search(prefix):
-            values.add(int(Decimal(match.group(1).replace(",", "")) * 100))
-    return next(iter(values)) if len(values) == 1 else None
+        if _WEAK.search(prefix) or _LIST_NEGATION.search(prefix):
+            continue
+        value = int(Decimal(match["amount"].replace(",", "")) * 100)
+        scope: Literal["added", "cart", "unknown"] = "unknown"
+        if match["label"].startswith("新增"):
+            scope = "added"
+        elif "车" in match["label"]:
+            scope = "cart"
+        if ceiling and (value != ceiling.minor or scope != ceiling.scope):
+            return None
+        ceiling = BundleCeiling(value, scope, match[0].strip())
+    return ceiling
+
+
+def explicit_bundle_budget(message: str) -> int | None:
+    ceiling = bundle_ceiling(message)
+    return ceiling.minor if ceiling else None
+
+
+def _group_line(text: str, quantity: int, categories: list[CatalogCategory]) -> CatalogNeed | None:
+    """Prefer fully specified catalog nouns. Never strip an arbitrary modifier."""
+    matched = _quantity_target(text, categories)
+    if matched and text.casefold().endswith(matched[0].name.casefold()):
+        return CatalogNeed(
+            matched[0].category_id, quantity, matched[1], category_name=matched[0].name
+        )
+
+    # A category title can have a shorter head that is also a subtype on
+    # another shelf. Retain the original query for provider verification.
+    # Domain labels only identify optional context, never product features.
+    heads = {text}
+    for size in range(2, min(len(text) - 1, 7)):
+        if any(label.startswith(text[:size]) for _, label in DOMAIN_FRAME):
+            heads.add(text[size:])
+    choices = [
+        row
+        for row in categories
+        if any(len(head) >= 2 and row.name.endswith(head) for head in heads)
+    ]
+    # A subtype of this very shelf carries a real filter. Keep it even
+    # when the subtype also happens to be the end of the shelf name.
+    if len(choices) == 1 and (not matched or matched[0].category_id != choices[0].category_id):
+        return CatalogNeed(
+            choices[0].category_id, quantity, {}, query=text, category_name=choices[0].name
+        )
+    if matched and len(choices) <= 1:
+        return CatalogNeed(
+            matched[0].category_id, quantity, matched[1], category_name=matched[0].name
+        )
+    return None
+
+
+def _shared_quantity_needs(
+    clauses: list[str], categories: list[CatalogCategory]
+) -> list[CatalogNeed]:
+    """Bind a single trailing count to a complete list of two to four products."""
+    groups = [(i, m) for i, clause in enumerate(clauses) if (m := _SHARED_QUANTITY.search(clause))]
+    if len(groups) != 1:
+        return []
+    index, suffix = groups[0]
+    nouns = clauses[index][: suffix.start()].strip()
+    first = index
+    if not nouns and index:
+        first -= 1
+        nouns = clauses[first]
+    if not nouns or _WEAK.search(nouns) or _LIST_NEGATION.search(nouns):
+        return []
+    nouns = _GROUP_START.sub("", nouns, count=1)
+    targets = _GROUP_JOIN.split(nouns)
+    count = _quantity(suffix[1])
+    if not 2 <= len(targets) <= 4 or len(targets) * count > 10:
+        return []
+    for part in clauses[:first] + clauses[index + 1 :]:
+        # An instruction to assemble the named list is not an extra line.
+        if _GROUP_START.fullmatch(part) and part.endswith(("一套", "一组")):
+            continue
+        if (
+            _QUANTITY_ITEM.fullmatch(part)
+            or _UNPARSED_ITEM_ACTION.search(part)
+            or any(c.name in part for c in categories)
+        ):
+            return []
+    lines: list[CatalogNeed] = []
+    for target in targets:
+        need = _group_line(target, count, categories)
+        if not need or any(
+            n.category_id == need.category_id and n.attributes == need.attributes for n in lines
+        ):
+            return []
+        lines.append(need)
+    return lines
+
+
+def _quantity(text: str) -> int:
+    return (
+        int(text)
+        if text.isdecimal()
+        else "一二三四五六七八九十".index(text.replace("两", "二")) + 1
+    )
 
 
 def catalog_bundle_needs(message: str, categories: list[CatalogCategory]) -> list[CatalogNeed]:
     """Resolve a complete quantified shopping list without using another item's attributes."""
+    if "各" in message:
+        clauses = [clause.strip() for clause in _CLAUSES.split(message) if clause.strip()]
+        if any(_SHARED_QUANTITY.search(clause) for clause in clauses):
+            if len(clauses) > 16 or not 1 <= len(categories) <= 512:
+                return []
+            return _shared_quantity_needs(clauses, categories)
     if not _BUNDLE_SIGNAL.search(message):
         return []
     parts = [
@@ -541,19 +675,14 @@ def catalog_bundle_needs(message: str, categories: list[CatalogCategory]) -> lis
                 return []
             continue
         raw_quantity, target = match.groups()
-        quantity = (
-            int(raw_quantity)
-            if raw_quantity.isdecimal()
-            else "一二三四五六七八九十".index(raw_quantity.replace("两", "二")) + 1
-        )
+        quantity = _quantity(raw_quantity)
         if _BUNDLE_SIGNAL.match(re.sub(r"^(?:东西|商品|产品)\s*", "", target)):
             declared_totals.add(quantity)
             continue
-        resolved = _quantity_target(target, categories)
-        if not resolved:
+        line = _group_line(target, quantity, categories)
+        if not line:
             return []
-        category, attrs = resolved
-        needs.append(CatalogNeed(category.category_id, quantity, attrs))
+        needs.append(line)
     # The deterministic plan has a small, explicit item count. Larger or
     # incomplete requests remain handled by the planner.
     total = sum(need.quantity for need in needs)

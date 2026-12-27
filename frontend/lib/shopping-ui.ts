@@ -41,7 +41,7 @@ export interface CartPreview {
 }
 export interface ReplacementPreview {
   old_sku_id: string; new_sku_id: string; old_name: string; new_name: string;
-  quantity: number; budget_minor: number | null; preview: CartPreview;
+  quantity: number; budget_minor: number | null; added_minor: number | null; preview: CartPreview;
 }
 export interface ShoppingComparisonItem {
   sku_id: string; attributes: { name: string; value: string }[]; unknown: string[];
@@ -55,6 +55,7 @@ export interface ShoppingView {
   policy_checks: PolicyCheckDisplay[];
   cart_lines: { sku_id: string; name: string; quantity: number; attributes?: Record<string, string>; subtotal_minor?: number }[];
   replacement_preview: ReplacementPreview | null;
+  can_restore_candidates?: boolean;
 }
 
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
@@ -88,13 +89,13 @@ function parseFitHints(row: Record<string, unknown>, attributes: Record<string, 
   return hints;
 }
 
-function parseCartPreview(value: unknown, budget: number | null, bundleTotal: number): CartPreview | null {
+function parseCartPreview(value: unknown, budget: number | null, addedMinor: number | null): CartPreview | null {
   if (!object(value) || !amount(value.before_minor) || !integer(value.delta_minor) || !amount(value.after_minor) ||
       value.before_minor + value.delta_minor !== value.after_minor ||
       !['added', 'cart', 'unknown'].includes(String(value.scope)) || typeof value.orderable !== 'boolean' ||
       !Array.isArray(value.changes) || value.changes.length > 50) return null;
-  const expected = budget === null || value.scope === 'unknown' ? null :
-    budget - (value.scope === 'added' ? bundleTotal : value.after_minor);
+  const subject = value.scope === 'added' ? addedMinor : value.after_minor;
+  const expected = budget === null || value.scope === 'unknown' || subject === null ? null : budget - subject;
   if (value.remaining_minor !== expected) return null;
   const changes: CartPreview['changes'] = [];
   const ids = new Set<string>();
@@ -240,13 +241,17 @@ export function parseShoppingView(value: unknown): ShoppingView | null {
   let replacement_preview: ReplacementPreview | null = null;
   if (object(value.replacement_preview)) {
     const r = value.replacement_preview;
-    const budget = r.budget_minor == null ? null : amount(r.budget_minor) ? r.budget_minor : null;
-    const preview = parseCartPreview(r.preview, budget, 0);
+    const budget = r.budget_minor ?? null;
+    const item = items.slice(0, 5).find(candidate => candidate.sku_id === r.new_sku_id);
+    const cost = item && !item.snapshot_inconsistent && amount(r.quantity) ? item.unit_price_minor * r.quantity : null;
+    const added = amount(cost) ? cost : null;
+    const preview = budget === null || amount(budget) ? parseCartPreview(r.preview, budget, added) : null;
     if (short(r.old_sku_id) && short(r.new_sku_id) && short(r.old_name) && short(r.new_name) &&
-        amount(r.quantity) && r.quantity > 0 && preview && (preview.scope === 'unknown' || (preview.scope === 'cart' && budget !== null))) {
+        amount(r.quantity) && r.quantity > 0 && preview && (amount(budget) || (budget === null && preview.scope === 'unknown'))) {
       replacement_preview = { old_sku_id: r.old_sku_id, new_sku_id: r.new_sku_id, old_name: r.old_name,
-        new_name: r.new_name, quantity: r.quantity, budget_minor: budget, preview };
+        new_name: r.new_name, quantity: r.quantity, budget_minor: budget, added_minor: added, preview };
     }
   }
-  return { purchase_id: short(value.purchase_id) ? value.purchase_id : null, version: amount(value.version) ? value.version : null, stage: value.stage, items: items.slice(0, 5), context, bundles, has_existing_cart, bundles_stale: value.bundles_stale === true || invalidPreview, comparison, policy_checks, cart_lines, replacement_preview };
+  const can_restore_candidates = integer(value.candidate_page_message_id) && value.candidate_page_message_id > 0;
+  return { can_restore_candidates, purchase_id: short(value.purchase_id) ? value.purchase_id : null, version: amount(value.version) ? value.version : null, stage: value.stage, items: items.slice(0, 5), context, bundles, has_existing_cart, bundles_stale: value.bundles_stale === true || invalidPreview, comparison, policy_checks, cart_lines, replacement_preview };
 }

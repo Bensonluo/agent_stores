@@ -25,16 +25,33 @@ export function attributeValue(value: string, isEn: boolean) {
     .replace(/^(\d+)键$/, '$1 keys').replace(/^(\d+(?:\.\d+)?)小时$/, '$1 h');
 }
 
-/** Preserve key variant details; older snapshots can still be distinguished by SKU. */
+const identityFields = new Set(['品牌', '系列', '型号', 'brand', 'series', 'model']);
+const compactFields = new Set(['颜色', 'color', '尺寸', '尺码', 'size', '容量', 'capacity', '配列', 'layout', '规格', 'variant']);
+
+/** The catalog emits the variant axis before model details, after brand and series.
+ * Keep it even for new categories, and include other short fields for older snapshots. */
 export function productVariant(attributes: unknown, sku: string, isEn = false): string {
-  if (attributes && typeof attributes === 'object' && !Array.isArray(attributes)) {
-    const fields = attributes as Record<string, unknown>;
-    const keys = ['颜色', 'color', 'Color', '尺寸', '尺码', 'size', 'Size', '容量', 'capacity', 'Capacity', '配列', 'layout', 'Layout', '规格', 'variant'];
-    const details = keys.flatMap(key => {
-      const value = fields[key];
-      return typeof value === 'string' && value.trim() && value.length <= 100 ? [attributeValue(value, isEn)] : [];
-    });
-    if (details.length) return Array.from(new Set(details)).slice(0, 3).join(' / ');
+  if (!attributes || typeof attributes !== 'object' || Array.isArray(attributes)) return sku;
+  const primary: string[] = [];
+  const secondary: string[] = [];
+  for (const [rawKey, rawValue] of Object.entries(attributes).slice(0, 17)) {
+    const key = rawKey.trim();
+    const field = key.toLowerCase();
+    if (!key || key.length > 64 || identityFields.has(field) || typeof rawValue !== 'string') continue;
+    const value = rawValue.trim();
+    if (!value || value.length > 100) continue;
+    const text = attributeValue(value, isEn);
+    if (compactFields.has(field)) primary.push(text);
+    else {
+      const label = attributeLabel(key, isEn) + (isEn ? ': ' : '：') + text;
+      (primary.length ? secondary : primary).push(label);
+    }
   }
-  return sku;
+  const details: string[] = [];
+  for (const label of new Set([...primary, ...secondary])) {
+    if (details.length && [...details, label].join(' / ').length > 48) continue;
+    details.push(label);
+    if (details.length === 3) break;
+  }
+  return details.join(' / ') || sku;
 }

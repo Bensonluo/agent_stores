@@ -495,5 +495,7 @@ class CommerceView(CommerceModel):
     bundles_context: dict[str, Any] | None = None
     bundles_stale: bool = False
     comparison: ProductComparison | None = None
+    # A narrowed comparison/preview refers back to the original page, never a chain.
+    candidate_page_message_id: int | None = Field(default=None, gt=0)
     policy_checks: list[PolicyCheck] = Field(default_factory=list, max_length=5)
     replacement_preview: ReplacementPreview | None = None

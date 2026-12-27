@@ -276,8 +276,10 @@ test('deferring payment leaves the order unpaid and allows the same payment card
   expect(cancelButton().textContent).toBe('暂不支付');
   await act(async () => cancelButton().click());
   expect(card()?.getAttribute('data-approval-status')).toBe('dismissed');
-  expect(JSON.parse(String(calls('/api/v1/guest/chat/stream').at(-1)![1]!.body)).message)
-    .toContain('未付款订单');
+  const sent = JSON.parse(String(calls('/api/v1/guest/chat/stream').at(-1)![1]!.body));
+  expect(sent.message).toContain('未付款订单');
+  expect(sent.order_action).toEqual({ action: 'defer_payment', purchase_id: 'purchase-one', purchase_version: 4 });
+  expect(sent.approval_action).toBeUndefined();
   await send('继续支付');
   expect(card()?.getAttribute('data-approval-status')).toBe('active');
   expect(confirmButton().disabled).toBe(false);
@@ -291,6 +293,9 @@ test('a new quote can be confirmed after the previous card was dismissed', async
   await mount();
   await send('结算');
   await act(async () => cancelButton().click());
+  const sent = JSON.parse(String(calls('/api/v1/guest/chat/stream').at(-1)![1]!.body));
+  expect(sent.order_action).toEqual({ action: 'defer_checkout', purchase_id: 'purchase-one', purchase_version: 4 });
+  expect(sent.approval_action).toBeUndefined();
   expect(card()?.getAttribute('data-approval-status')).toBe('dismissed');
   approval = orderApproval({ quote_hash: 'b'.repeat(64), generation: 2, total_minor: 50000 });
   await send('重新报价');
@@ -301,6 +306,23 @@ test('a new quote can be confirmed after the previous card was dismissed', async
   expect(cards[1].getAttribute('data-approval-status')).toBe('active');
   expect(cards[1].querySelector('[data-approval-total]')?.textContent).toBe('¥500.00');
   expect(cards[1].querySelector<HTMLButtonElement>('[data-approval-confirm]')?.disabled).toBe(false);
+});
+
+test.each([orderApproval(), payApproval()])('an interrupted dismissal of $stage can be checked again', async approval => {
+  historyRows = [];
+  let first = true;
+  override = url => {
+    if (!url.pathname.endsWith('/chat/stream')) return undefined;
+    if (!first) return json({}, 503);
+    first = false;
+    return streamReply(102, '请核对。', approval);
+  };
+  await mount();
+  await send('查看');
+  await act(async () => cancelButton().click());
+  expect(card()?.getAttribute('data-approval-status')).toBe('pending');
+  expect(card()?.querySelector('[data-approval-check]')).not.toBeNull();
+  expect(confirmButton().disabled).toBe(true);
 });
 
 test('a payment click stays unconfirmed on failure and completes only after an authoritative paid status', async () => {
