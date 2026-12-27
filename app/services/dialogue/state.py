@@ -116,6 +116,7 @@ class TurnState(TypedDict, total=False):
     retrieval_degraded: bool
     response: str
     handoff_reason: str
+    handoff_declined: bool
     handoff_ticket_id: int
     # Empty when no handoff was attempted; otherwise "queued" or "failed".
     handoff_outcome: str
@@ -240,6 +241,7 @@ def begin_turn(state: DialogueState) -> DialogueState:
         "retrieval_degraded": False,
         "response": "",
         "handoff_reason": "",
+        "handoff_declined": False,
         "handoff_ticket_id": 0,
         "handoff_outcome": "",
         "blocked": False,

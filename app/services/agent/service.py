@@ -49,6 +49,7 @@ from app.services.dialogue.i18n import (
     detect_language,
 )
 from app.services.dialogue.tools import ToolResult, valid_order_id_token
+from app.services.intent.handoff import after_handoff_refusal
 from app.services.llm.base import LLMMessage
 from app.services.llm.budget import LLMBudgetExceeded
 from app.services.observability.trace_events import TraceEvent
@@ -196,6 +197,7 @@ class AgentService:
         history: list[LLMMessage] | None = None,
         session_id: int | None = None,
         on_trace: TraceObserver | None = None,
+        allow_handoff: bool = True,
     ) -> AgentResult:
         """Answer one user message, orchestrating tools as needed.
 
@@ -215,6 +217,7 @@ class AgentService:
                 history=history,
                 session_id=session_id,
                 observer=observer,
+                allow_handoff=allow_handoff and after_handoff_refusal(user_message) is None,
             )
         except BaseException as exc:
             observer(
@@ -273,6 +276,7 @@ class AgentService:
         history: list[LLMMessage] | None = None,
         session_id: int | None = None,
         observer: TraceObserver | None = None,
+        allow_handoff: bool = True,
     ) -> AgentResult:
         """Answer one user message, orchestrating tools as needed.
 
@@ -299,6 +303,8 @@ class AgentService:
             selected = await self._select_tools(user_message, total_exportable=len(tools))
             if selected is not None:
                 tools = self._tools.to_function_schemas(names=set(selected))
+        if not allow_handoff:
+            tools = [tool for tool in tools if tool["function"]["name"] != "escalate_to_human"]
         # Reply-language pin rides the system prompt (not the user turn)
         # so it is re-read on every step of the tool loop — after tool
         # rounds stack Chinese JSON results, the last-message position
@@ -306,6 +312,10 @@ class AgentService:
         persona = (
             self._system_prompt + "\n\n" + GENERATION_LANG_DIRECTIVE[detect_language(user_message)]
         )
+        if not allow_handoff:
+            persona += (
+                "\nThe user declined human support this turn. Continue their other requests here."
+            )
         messages: list[LLMMessage] = [LLMMessage(role="system", content=persona)]
         if context_note:
             messages.append(LLMMessage(role="system", content=context_note))
@@ -404,6 +414,13 @@ class AgentService:
                 # Escalation terminates deterministically and needs no
                 # follow-up model round, even on the final allowed step.
                 is_handoff = call.get("name") == "escalate_to_human"
+                if is_handoff and not allow_handoff:
+                    # Omitting a tool schema does not prevent a model from
+                    # naming it. Preserve other tools in the same batch.
+                    messages.append(
+                        _tool_result_message(call.get("id", ""), {"error": "handoff_declined"})
+                    )
+                    continue
                 if step == self._max_steps - 1 and not is_handoff:
                     # Not an error, but the customer sees an apology they
                     # read as a failure — this must never be silent: it is

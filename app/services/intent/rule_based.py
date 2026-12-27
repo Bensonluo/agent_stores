@@ -9,6 +9,7 @@ from typing import Any
 
 from app.models.enums.intent import RAG_INTENTS, TASK_INTENTS, Intent
 from app.services.intent.base import CoDetectedIntent, IntentDetection, IntentDetector, IntentResult
+from app.services.intent.handoff import after_handoff_refusal
 
 # Human-handoff vocabulary, shared by the detector's HANDOFF arm and the
 # dialogue graph's intent-skip gate (should_skip_intent): a turn matching
@@ -57,7 +58,7 @@ def looks_like_handoff(text: str) -> bool:
     mid-collection turn must re-enter full intent detection.
     """
     normalized = text.lower().strip()
-    if not normalized:
+    if not normalized or after_handoff_refusal(text) is not None:
         return False
     if RuleBasedIntentDetector._contains_any(normalized, HANDOFF_KEYWORDS):
         return True
@@ -472,7 +473,8 @@ class RuleBasedIntentDetector(IntentDetector):
         if not query or not query.strip():
             return IntentResult(intent=Intent.UNKNOWN, confidence=0.0)
 
-        scores, matched_rules = self._score_all(query)
+        remaining = after_handoff_refusal(query)
+        scores, matched_rules = self._score_all(query if remaining is None else remaining)
 
         max_intent = Intent.UNKNOWN
         max_score = 0.0
@@ -520,6 +522,9 @@ class RuleBasedIntentDetector(IntentDetector):
             without_way_of_asking,
         )
 
+        remaining = after_handoff_refusal(query)
+        if remaining is not None:
+            query = remaining
         ranges = request_pieces(query)
         spans = [query[left:right] for left, right in ranges]
         found: list[tuple[IntentResult, str, str, int]] = []

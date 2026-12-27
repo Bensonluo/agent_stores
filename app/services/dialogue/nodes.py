@@ -103,6 +103,7 @@ from app.services.dialogue.i18n import (
     HANDOFF_ACK,
     HANDOFF_ALREADY_QUEUED,
     HANDOFF_CONTEXT_NOTE,
+    HANDOFF_DECLINED,
     HANDOFF_EMOTION_PREFIX,
     HANDOFF_NO_TICKET,
     HANDOFF_QUEUE,
@@ -176,8 +177,9 @@ from app.services.handoff.service import (
     REASON_REFUND_THRESHOLD,
 )
 from app.services.intent.base import IntentResult
+from app.services.intent.handoff import after_handoff_refusal
 from app.services.intent.multi_intent import opens_lookup
-from app.services.intent.rule_based import looks_like_handoff
+from app.services.intent.rule_based import RuleBasedIntentDetector, looks_like_handoff
 from app.services.observability.pipeline_tracer import traced_stage
 from app.services.observability.trace_events import TraceEvent, emit_trace
 from app.services.retrieval.metrics import (
@@ -496,9 +498,38 @@ class NodeFactory:
 
         return {}
 
-    async def prepare_requests_node(self, state: DialogueState) -> dict[str, Any]:
+    async def prepare_requests_node(
+        self, state: DialogueState, config: Optional[RunnableConfig] = None
+    ) -> dict[str, Any]:
         """Discover compound requests before any cache/slot short circuit."""
         message = state.get("message", "")
+        remaining = after_handoff_refusal(message)
+        if remaining is not None:
+            # A refusal targets only escalation. Do not let the cancel word
+            # withdraw a waiting task, fill a slot, or release a staged write.
+            if not remaining or acknowledgement_words_only(remaining):
+                response = HANDOFF_DECLINED[_turn_lang(state)]
+                _emit_response(response, config)
+                return {
+                    "handoff_declined": True,
+                    "response": response,
+                    "shared_cache_blocked": True,
+                }
+            detection = await self._detect_requests(remaining, state=state)
+            if any(
+                entry["intent"] in {"handoff", "cancel", "deny", "confirm"}
+                for entry in [detection, *detection["co_detected"]]
+            ):
+                # Contextual detectors may still predict an old control. Only
+                # admit controls grounded in the other words of this turn.
+                detection = pack_detection(await RuleBasedIntentDetector().detect_multi(remaining))
+            return {
+                "handoff_declined": True,
+                "message": remaining,
+                "multi_intent_original_message": remaining,
+                "request_detection": detection,
+                "shared_cache_blocked": True,
+            }
         # A bare order reference answering an active slot prompt is never a
         # compound request: running multi detection here would add a
         # light-tier LLM round-trip to the hottest mid-collection path that
@@ -543,7 +574,9 @@ class NodeFactory:
         """
         # Public demo wording differs from the shared support corpus. Block
         # both cache reads and downstream writes for the whole turn.
-        if config and (config.get("configurable") or {}).get("guest_support"):
+        if state.get("handoff_declined") or (
+            config and (config.get("configurable") or {}).get("guest_support")
+        ):
             return {"route_after_cache": "miss", "shared_cache_blocked": True}
         if self._answer_cache is None or state.get("blocked"):
             return {"route_after_cache": "miss"}
@@ -1025,8 +1058,9 @@ class NodeFactory:
                 return base
 
         emotion = assess_emotion(message)
-        reason = REASON_EMOTION if emotion.should_escalate else None
-        if reason is None and self._history_provider is not None:
+        declined = state.get("handoff_declined")
+        reason = REASON_EMOTION if emotion.should_escalate and not declined else None
+        if not declined and reason is None and self._history_provider is not None:
             # Trajectory (B3): a strong word escalates on its own (above);
             # a RISING tone across recent turns escalates here. Best-effort
             # like every history read: an unavailable window degrades to
@@ -2521,6 +2555,10 @@ class NodeFactory:
         ambush a later turn.
         """
         reason = state.get("handoff_reason") or REASON_EXPLICIT
+        if state.get("handoff_declined") and reason != REASON_REFUND_THRESHOLD:
+            response = HANDOFF_DECLINED[_turn_lang(state)]
+            _emit_response(response, config)
+            return {"response": response, "multi_intent_stop": True}
         # New turns clear live tool fields; retain the last tool-bearing
         # turn for the human without exposing it to generation/routing.
         tool_context = state.get("last_tool_execution")
@@ -2679,6 +2717,7 @@ class NodeFactory:
                 # session, never a model-supplied one.
                 session_id=state.get("session_id"),
                 on_trace=agent_trace,
+                **({"allow_handoff": False} if state.get("handoff_declined") else {}),
             )
         except NotImplementedError:
             logger.warning(

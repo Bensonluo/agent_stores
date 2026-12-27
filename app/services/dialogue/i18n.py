@@ -166,6 +166,11 @@ HANDOFF_NO_TICKET: dict[str, str] = {
     ),
 }
 
+HANDOFF_DECLINED: dict[str, str] = {
+    LANG_ZH: "好的，这次不会发起新的人工客服请求。我们可以继续在这里处理。",
+    LANG_EN: "I won't open a new human support request. We can continue here.",
+}
+
 HANDOFF_ACK: dict[str, str] = {
     LANG_ZH: "您的人工客服请求已记录（工单号 #{ticket_id}）",
     LANG_EN: "Your request for a human agent is recorded (ticket #{ticket_id})",

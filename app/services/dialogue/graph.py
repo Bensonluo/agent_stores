@@ -186,7 +186,13 @@ def build_dialogue_graph(
         },
     )
 
-    graph.add_edge("prepare_requests", "answer_cache")
+    # A stand-alone handoff refusal already has a fixed answer. Bypass slot
+    # capture and the scheduler so pending work survives this turn unchanged.
+    graph.add_conditional_edges(
+        "prepare_requests",
+        lambda state: "answered" if state.get("response") else "continue",
+        {"answered": END, "continue": "answer_cache"},
+    )
     graph.add_edge("detect_intent", "handle_switch")
     graph.add_edge("handle_switch", "route_intent")
 
