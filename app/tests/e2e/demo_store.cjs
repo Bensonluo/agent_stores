@@ -17,6 +17,11 @@ const shot = async (p, key) => {
     });
 };
 async function noOverflow(p) {
+  // Streamed HTML can be visible before the responsive stylesheet is ready.
+  await p.waitForLoadState("load");
+  await p.evaluate(async () => {
+    await document.fonts.ready;
+  });
   assert.equal(
     await p.evaluate(() => document.documentElement.scrollWidth > innerWidth),
     false,
@@ -38,6 +43,15 @@ async function enter(p, mobile) {
   await see(p, "重点规格");
   await noOverflow(p);
   await shot(p, mobile ? "workspace-mobile" : "workspace");
+}
+async function stock(p, expected) {
+  await click(p, "商品与库存");
+  await p.getByLabel("SKU", { exact: true }).fill("海盐晴空显示器");
+  await click(p, "查询");
+  const row = p.locator(".gridrow").filter({ hasText: "海盐晴空显示器" });
+  const available = await row.locator(".stock, .warn").textContent();
+  assert.equal(available.trim(), "可售 " + expected);
+  console.log("PASS available", expected);
 }
 async function report(p, net, paid, refund) {
   await click(p, "经营看板");
@@ -112,6 +126,7 @@ async function main() {
     await click(a, "确认提交");
     await see(a, "已上架");
     await shot(a, "published");
+    await stock(a, 6);
     await link(a, "以买家身份购物");
     const input = a.getByRole("textbox", { name: "消息" });
     await input.waitFor();
@@ -170,6 +185,7 @@ async function main() {
     await link(a, "返回工作台");
     await see(a, "重点规格");
     await report(a, 527, 527, 0);
+    await stock(a, 5);
     await click(a, "订单与退款");
     await see(a, "已支付 · ¥527.00");
     await confirmAction(a, "接单");
@@ -210,6 +226,8 @@ async function main() {
     await see(a, "已退款并回库");
     await report(a, 0, 527, 527);
     await shot(a, "dashboard");
+    await stock(a, 6);
+    await shot(a, "restocked");
     await b.reload();
     await see(b, "重点规格");
     await report(b, 0, 0, 0);
@@ -238,6 +256,6 @@ async function main() {
   }
 }
 main().catch((e) => {
-  console.error(e.message.slice(0, 360));
+  console.error((e.stack || e.message).slice(0, 600));
   process.exitCode = 1;
 });
