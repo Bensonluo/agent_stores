@@ -88,6 +88,13 @@ async function main() {
     b = await page(375);
   const field = (name, v) => a.locator('[name="' + name + '"]').fill(v);
   try {
+    // Simulate the interval before Next.js attaches interactive handlers.
+    const initial = await browser.newPage({ javaScriptEnabled: false });
+    await initial.goto(base + "merchant/");
+    assert.equal(await initial.locator(".tryStore button").isDisabled(), true);
+    assert.equal(await initial.locator("form button").isDisabled(), true);
+    assert.equal(await initial.locator("input[type=password]").isDisabled(), true);
+    await initial.close();
     await enter(a, false);
     await enter(b, true);
     await report(b, 0, 0, 0);

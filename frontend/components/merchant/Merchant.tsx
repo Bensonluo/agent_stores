@@ -25,6 +25,8 @@ export default function Merchant() {
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false);
   const root = (process.env.NEXT_PUBLIC_BASE_PATH ?? "") + "/";
+  // Static export renders before the browser can attach form and click handlers.
+  const [ready, setReady] = useState(false);
   const [available, setAvailable] = useState(false);
   const [disabled, setDisabled] = useState(false);
   const demoId = session?.credential.demo;
@@ -39,6 +41,7 @@ export default function Merchant() {
   }
   useEffect(() => {
     let active = true;
+    setReady(true);
     const resume =
       new URLSearchParams(window.location.search).get("demo") === "1";
     if (resume) setBusy(true);
@@ -190,6 +193,7 @@ export default function Merchant() {
         <small>{t("模拟交易", "Simulation")}</small>
         <button
           className="push"
+          disabled={!ready}
           onClick={() => setLocale(locale === "zh" ? "en" : "zh")}
         >
           {locale === "zh" ? "English" : "中文"}
@@ -270,7 +274,7 @@ export default function Merchant() {
       {session && error && <p role="alert">{error}</p>}
       {!session ? (
         <div className="entry">
-          <form className="signin" onSubmit={login}>
+          <form className="signin" method="post" onSubmit={login}>
             <h1>{t("登录商户工作台", "Merchant sign in")}</h1>
             <p>
               {t(
@@ -281,6 +285,7 @@ export default function Merchant() {
             <label>
               {t("邮箱", "Email")}
               <input
+                disabled={!ready}
                 type="email"
                 required
                 name="email"
@@ -290,6 +295,7 @@ export default function Merchant() {
             <label>
               {t("密码", "Password")}
               <input
+                disabled={!ready}
                 type="password"
                 required
                 name="password"
@@ -297,7 +303,7 @@ export default function Merchant() {
               />
             </label>
             {error && <p role="alert">{error}</p>}
-            <button className="primary" disabled={busy}>
+            <button className="primary" disabled={!ready || busy}>
               {busy ? "…" : t("进入工作台", "Sign in")}
             </button>
           </form>
@@ -317,7 +323,7 @@ export default function Merchant() {
                   "Private to this browser for 60 minutes. Data clears when the demo ends. Simulated transactions only. Use fictional details.",
                 )}
               </small>
-              <button type="button" onClick={startDemo} disabled={busy}>
+              <button type="button" onClick={startDemo} disabled={!ready || busy}>
                 {available
                   ? t("继续体验", "Resume demo")
                   : t("进入演示店铺", "Start demo")}{" "}
