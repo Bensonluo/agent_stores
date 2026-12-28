@@ -1,0 +1,511 @@
+.merchant {
+  --ink: #172b39;
+  --sub: #546673;
+  --edge: #d8e2e4;
+  --accent: #076957;
+  background: #f3f6f6;
+  color: var(--ink);
+  min-height: 100dvh;
+  font:
+    14px/1.55 system-ui,
+    sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+.merchant header,
+.merchant strong,
+.merchant button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.merchant header {
+  background: white;
+  border-bottom: 1px solid var(--edge);
+  padding: 15px 4%;
+  flex-wrap: wrap;
+  gap: 14px;
+}
+.merchant strong {
+  font-size: 17px;
+  color: var(--accent);
+}
+.merchant .push {
+  margin-left: auto;
+}
+.merchant h1 {
+  font-size: 23px;
+  font-weight: 650;
+}
+.merchant p,
+.merchant small {
+  color: var(--sub);
+}
+.merchant button,
+.merchant input,
+.merchant select {
+  background: white;
+  border: 1px solid var(--edge);
+  border-radius: 8px;
+  padding: 8px 12px;
+  min-height: 39px;
+  justify-content: center;
+  max-width: 100%;
+}
+.merchant button:hover {
+  border-color: var(--accent);
+  box-shadow: 0 2px 6px #145a4910;
+}
+.merchant button.primary {
+  background: var(--accent);
+  color: white;
+  border-color: var(--accent);
+}
+.merchant button:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+.merchant .signin {
+  background: white;
+  border: 1px solid var(--edge);
+  border-radius: 18px;
+  margin: 10vh auto;
+  padding: 30px;
+  display: grid;
+  gap: 20px;
+  width: min(410px, 92%);
+}
+.merchant label {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+}
+.merchant [role="alert"] {
+  color: #a03218;
+}
+.merchant main {
+  max-width: 1320px;
+  margin: auto;
+  padding: 28px 4%;
+}
+
+.merchant .line,
+.merchant nav,
+.merchant .product {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.merchant .line {
+  justify-content: space-between;
+}
+.merchant nav {
+  margin: 24px 0 18px;
+  gap: 20px;
+  border-bottom: 1px solid var(--edge);
+}
+.merchant nav button {
+  background: none;
+  border: 0;
+  border-radius: 0;
+  border-bottom: 3px solid transparent;
+  padding: 10px 0;
+}
+.merchant nav [aria-pressed="true"],
+.merchant .numbers [aria-pressed="true"] {
+  color: var(--accent);
+  border-color: var(--accent);
+  font-weight: 650;
+}
+.merchant .numbers {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 14px;
+  margin: 12px 0;
+}
+.merchant .numbers button {
+  align-items: start;
+  flex-direction: column;
+  padding: 16px;
+}
+.merchant .numbers b {
+  font-size: 24px;
+}
+.merchant .filters {
+  justify-content: start;
+}
+.merchant .filters input {
+  flex: 1;
+  min-width: 180px;
+}
+.merchant section {
+  margin: 14px 0;
+  background: white;
+  border: 1px solid var(--edge);
+  border-radius: 12px;
+  overflow: hidden;
+}
+.merchant .gridrow {
+  display: grid;
+  align-items: center;
+  text-align: right;
+  grid-template-columns: minmax(180px, 3fr) 1fr repeat(4, 0.85fr);
+  gap: 8px;
+  padding: 10px 16px;
+  border-top: 1px solid #ebeeee;
+}
+.merchant .heading {
+  color: var(--sub);
+  background: #f9fbfb;
+  font-size: 12px;
+}
+.merchant .gridrow > :first-child {
+  text-align: left;
+}
+.merchant .product {
+  flex-wrap: nowrap;
+  gap: 0;
+}
+.merchant .product button {
+  border: none;
+  text-align: left;
+  display: grid;
+  gap: 3px;
+  padding: 6px 8px;
+  overflow-wrap: anywhere;
+}
+.merchant .product button:last-child {
+  flex: 1;
+  justify-content: start;
+}
+.merchant .product [aria-pressed="true"] svg {
+  fill: #e0a735;
+  stroke: #ac7611;
+}
+.merchant .chosen,
+.merchant .chosen button {
+  background: #e8f7f2;
+}
+.merchant .warn {
+  color: #b0401c;
+  font-weight: 650;
+}
+.merchant .stock {
+  color: var(--accent);
+  font-weight: 650;
+}
+.merchant .detail,
+.merchant .empty {
+  padding: 20px;
+  display: grid;
+  gap: 10px;
+  overflow-wrap: anywhere;
+}
+.merchant h2 {
+  font-size: 16px;
+  font-weight: 600;
+}
+.merchant em {
+  display: none;
+}
+@media (max-width: 760px) {
+  .merchant .gridrow {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    font-size: 13px;
+  }
+  .merchant .product {
+    width: 100%;
+  }
+  .merchant em {
+    display: inline;
+    font-style: normal;
+    color: var(--sub);
+    font-size: 11px;
+  }
+  .merchant .heading {
+    display: none;
+  }
+  .merchant nav,
+  .merchant header {
+    gap: 10px;
+  }
+  .merchant nav button {
+    font-size: 13px;
+  }
+  .merchant input,
+  .merchant select {
+    font-size: 16px;
+  }
+  .merchant .filters > * {
+    flex: auto;
+  }
+  .merchant .numbers {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+
+.merchant .commands {
+  margin: 16px 0;
+}
+.merchant .commands .line {
+  justify-content: flex-start;
+  margin-top: 12px;
+}
+.merchant .editor {
+  grid-template-columns: repeat(auto-fit, minmax(min(190px, 100%), 1fr));
+  background: white;
+  border: 1px solid var(--edge);
+  border-radius: 12px;
+  align-items: end;
+  margin: 15px 0;
+}
+.merchant .commands [role="status"] {
+  color: var(--accent);
+  overflow-wrap: anywhere;
+}
+.merchant .detail button {
+  overflow-wrap: anywhere;
+}
+.merchant .detail > * {
+  min-width: 0;
+}
+.merchant input {
+  min-width: 0;
+}
+
+.merchant .member {
+  border-bottom: 1px solid var(--edge);
+  padding: 8px 12px;
+}
+.merchant header select {
+  min-width: 0;
+  max-width: min(100%, 290px);
+}
+.merchant [role="status"] {
+  color: var(--accent);
+  margin-top: 10px;
+}
+
+.merchant .fulfillment {
+  background: #f2f9f6;
+  padding: 14px;
+  margin: 14px 0;
+  border-radius: 10px;
+  overflow-wrap: anywhere;
+}
+.merchant .fulfillment .line {
+  margin-top: 8px;
+  align-items: end;
+}
+.merchant .fulfillment label {
+  flex: 1 1 160px;
+  min-width: 0;
+}
+.merchant .fulfillment input {
+  width: 100%;
+}
+
+.merchant section.dashboard {
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  overflow: visible;
+}
+@media (max-width: 520px) {
+  .merchant nav {
+    gap: 4px 12px;
+  }
+  .merchant nav button {
+    font-size: 12px;
+    gap: 4px;
+  }
+  .merchant nav svg {
+    display: none;
+  }
+  .merchant .dashboard .numbers button:last-child {
+    grid-column: span 2;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+  }
+}
+.merchant .dashboard .sales,
+.merchant .reports {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 12px;
+  margin: 14px 0 8px;
+}
+.merchant .reports {
+  grid-template-columns: 1fr 1fr;
+}
+.merchant .reports .detail {
+  margin: 0;
+  min-width: 0;
+}
+.merchant .reports button {
+  margin: 12px 0;
+  width: 100%;
+  text-align: left;
+}
+.merchant .reports button span {
+  flex: 1;
+  min-width: 0;
+}
+.merchant .reports button small,
+.merchant .dashboard .sales b {
+  display: block;
+}
+.merchant .dashboard .sales div {
+  padding: 16px;
+  background: white;
+  border: 1px solid var(--edge);
+  border-radius: 12px;
+  overflow-wrap: anywhere;
+}
+.merchant .dashboard .sales b {
+  font-size: clamp(17px, 1.55vw, 24px);
+  margin-top: 4px;
+}
+.merchant .dashboard .sales div:first-child,
+.merchant .dashboard button[aria-pressed="true"] {
+  color: white;
+  background: var(--accent);
+}
+.merchant .dashboard .sales div:first-child small {
+  color: white;
+}
+.merchant .dashboard .trend,
+.merchant .dashboard .bars,
+.merchant .dashboard .legend {
+  display: flex;
+  gap: 3px;
+  justify-content: center;
+  align-items: end;
+}
+.merchant .dashboard .trend {
+  margin: 14px 0 10px;
+}
+.merchant .dashboard .column {
+  flex: 1;
+  min-width: 0;
+  text-align: center;
+}
+.merchant .dashboard .column small {
+  white-space: pre;
+  display: block;
+  height: 20px;
+  font-size: 11px;
+}
+.merchant .dashboard .bars {
+  height: 112px;
+  border-bottom: 1px solid var(--edge);
+  background: repeating-linear-gradient(
+    0deg,
+    transparent,
+    transparent 27px,
+    #edf3f3 27px,
+    #edf3f3 28px
+  );
+}
+.merchant .dashboard .bars i,
+.merchant .dashboard .legend i {
+  background: var(--accent);
+  flex: 1;
+  max-width: 34px;
+  border-radius: 3px 3px 0 0;
+}
+.merchant .dashboard .bars i:last-child,
+.merchant .dashboard .legend i:last-of-type {
+  background: #cd7832;
+}
+.merchant .dashboard .legend {
+  align-items: center;
+}
+.merchant .dashboard .legend i {
+  width: 10px;
+  height: 10px;
+  flex: none;
+  margin-left: 10px;
+}
+.merchant summary {
+  cursor: pointer;
+  color: var(--accent);
+}
+@media (max-width: 1050px) {
+  .merchant .dashboard .sales {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+@media (max-width: 720px) {
+  .merchant .dashboard .sales {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .merchant .reports {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .merchant .dashboard .trend,
+  .merchant .dashboard .bars {
+    gap: 1px;
+  }
+  .merchant .dashboard .column small {
+    font-size: 10px;
+  }
+  .merchant .dashboard .column:last-child small {
+    text-align: right;
+    direction: rtl;
+  }
+  .merchant .dashboard .detail {
+    padding: 12px;
+  }
+}
+
+.merchant .entry {
+  max-width: 904px;
+  width: 92%;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%), 1fr));
+  gap: 24px;
+  margin: clamp(24px, 9vh, 110px) auto;
+}
+.merchant .entry .signin { width: 100%; margin: 0; }
+.merchant .tryStore {
+  margin: 0;
+  padding: 30px;
+  border-radius: 18px;
+  background: #0b5046;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 18px;
+  color: #fff;
+}
+.merchant .tryStore h2 { font-size: 23px; font-weight: 650; }
+.merchant .tryStore p { color: #e4f7f2; font-size: 15px; }
+.merchant .tryStore small { color: #beebe1; font-size: 13px; }
+.merchant .tryStore button { width: 100%; margin-top: auto; font-weight: 600; color: #07493f; }
+.merchant header a { color: var(--accent); text-decoration: underline; text-underline-offset: 4px; }
+.merchant .demoBar {
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  flex-wrap:wrap;
+  padding:16px 4%;
+  background:#e0f3ec;
+  gap:12px;
+}
+.merchant .demoBar a {
+  display:inline-flex; gap:8px; align-items:center; background:var(--accent);
+  color:white; border-radius:8px; padding:10px 16px; text-decoration:none;
+}
+@media (max-width: 720px) {
+  .merchant .entry { gap: 14px; margin: 16px auto; }
+  .merchant .tryStore, .merchant .entry .signin { padding: 18px; gap: 12px; }
+  .merchant .tryStore { grid-row: 1; }
+  .merchant .tryStore > svg, .merchant header > small, .merchant header > span {display:none;}
+  .merchant header {gap: 6px;}
+  .merchant header strong {font-size:15px; gap:4px;}
+  .merchant header button {padding:6px 8px; font-size:13px;}
+}

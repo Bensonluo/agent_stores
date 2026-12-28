@@ -1,7 +1,8 @@
 'use client';
 
 import type { OrderAction } from '@/lib/api';
-import type { PurchaseStatus } from '@/lib/purchase-status';
+import { SellerReturns } from './SellerReturns';
+import type { PurchaseStatus, SellerProgress } from '@/lib/purchase-status';
 import { productVariant } from '@/lib/product-variant';
 
 // The status endpoint currently supplies Chinese prose. Derive English copy
@@ -21,6 +22,14 @@ const stages: Record<string, readonly [string, string]> = {
 };
 
 function statusText(purchase: PurchaseStatus, isEn: boolean) {
+  if (purchase.stage === 'paid' && purchase.sellers && purchase.payment) {
+    const refunded = purchase.sellers.reduce((sum, s) =>
+      sum + (s.after_sale === 'refunded' ? s.total_minor : 0), 0);
+    const net = purchase.payment.total_minor - refunded;
+    if (refunded > 0 && net > 0) return isEn
+      ? `Partial refund · Refunded ${price(refunded)} · Net paid ${price(net)} (simulated)`
+      : `部分退款 · 已退 ${price(refunded)} · 退款后实付 ${price(net)}（模拟）`;
+  }
   if (purchase.blocked_approval_reason === 'policy_unverified')
     return isEn ? 'A required policy condition has not been verified. Verify or change it before continuing.' : '必要政策条件仍未核实。请核实或调整要求后再继续。';
   if (purchase.blocked_approval_reason === 'inactive_purchase')
@@ -36,7 +45,8 @@ function statusText(purchase: PurchaseStatus, isEn: boolean) {
 const price = (minor: number) => `¥${(minor / 100).toFixed(2)}`;
 const actionStyle = 'rounded-md border px-2 py-1 disabled:opacity-50';
 
-export function PurchaseStatusCard({ purchase, isEn, busy, onAction }: {
+export function PurchaseStatusCard({ purchase, isEn, busy, onAction, onReturn }: {
+  onReturn?:(row:SellerProgress,reason:string)=>Promise<void>;
   purchase: PurchaseStatus; isEn: boolean; busy: boolean;
   onAction: (message: string, action: OrderAction) => void;
 }) {
@@ -48,10 +58,11 @@ export function PurchaseStatusCard({ purchase, isEn, busy, onAction }: {
     <section data-checked-purchase data-purchase-status-result tabIndex={-1} className="w-full min-w-0 rounded-lg border p-3 text-sm [overflow-wrap:anywhere]">
       <h3 className="font-medium">{isEn ? 'Current purchase status' : '当前购买状态'}</h3>
       <p>{statusText(purchase, isEn)}</p>
-      {(quote?.lines ?? cart?.lines ?? []).map(line =>
+      {!purchase.sellers?.length && (quote?.lines ?? cart?.lines ?? []).map(line =>
         <p key={line.sku_id}>{line.name} · {productVariant(line.attributes, line.sku_id, isEn)} × {line.quantity} · {price(line.subtotal_minor)}</p>)}
-      {quote && <p>{isEn ? 'Shipping: ' : '配送费：'}{price(quote.shipping_minor)} · {isEn ? 'Total: ' : '总计：'}{price(quote.total_minor)}</p>}
-      {payment && <p>{isEn ? 'Order' : '订单'} {payment.order_id} · {price(payment.total_minor)}</p>}
+      {quote && (!purchase.sellers?.length || quote.shipping_minor > 0) && <p>{isEn ? 'Shipping: ' : '配送费：'}{price(quote.shipping_minor)} · {isEn ? 'Total: ' : '总计：'}{price(quote.total_minor)}</p>}
+      {payment && <p>{isEn ? 'Order' : '订单'} {payment.order_id} · {isEn ? 'Original total ' : '原订单金额 '}{price(payment.total_minor)}</p>}
+      <SellerReturns purchase={purchase} isEn={isEn} busy={busy} onReturn={onReturn}/>
       {!payment && cart && !quote && <p>{isEn ? 'Cart subtotal: ' : '购物车小计：'}{price(cart.subtotal_minor)}</p>}
       {canQuote && <p className="mt-1 text-xs text-muted-foreground">
         {isEn ? 'Review a fresh quote before confirming. This will not place an order.' : '下一步仅核算报价，确认后才会下单。'}
@@ -65,7 +76,7 @@ export function PurchaseStatusCard({ purchase, isEn, busy, onAction }: {
           onClick={() => onAction(isEn ? 'View return policy for this order.' : '查看这笔订单的退货政策。', { action: 'view_return_policy', purchase_id })}>
           {isEn ? 'View return policy' : '查看退货政策'}
         </button>
-        {stage === 'paid' && <button type="button" className={actionStyle} disabled={busy}
+        {stage === 'paid' && !purchase.sellerUnavailable && !purchase.sellers?.some(s => ['shipped','completed'].includes(s.fulfillment) || ['requested','returning','refunded'].includes(s.after_sale)) && <button type="button" className={actionStyle} disabled={busy}
           onClick={() => onAction(isEn ? 'Request a full-order refund.' : '申请整单退款。', { action: 'request_full_refund', purchase_id })}>
           {isEn ? 'Request full-order refund' : '申请整单退款'}
         </button>}

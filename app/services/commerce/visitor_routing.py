@@ -396,6 +396,8 @@ def confirmation_process_question(message: str) -> bool:
 # refund language so progress percentages, discounts and payment rates do not
 # become refund selections. Percentages must be strictly below the full amount.
 _REFUND_ITEM_PORTION = re.compile(
+    r"退(?:掉|款给)?[^，。！？\n]{0,24}(?:家店|店铺|商户|店的|子单)|(?:按店|本店|子单|这家店|那家店|店铺)(?:的)?(?:退货|退款|售后)|"
+    r"\b(?:refund|return)\b.{0,36}\b(?:store|seller|merchant|suborder)\b|"
     r"只(?:想|能|要|可以|需要)?退|退(?:其中|一件|单件)|部分退款|按(?:件|数量)退|单件退款|"
     r"\b(?:partial (?:refund|return)|(?:refund|return) (?:only|one item|some items|one of the items))\b",
     re.I,

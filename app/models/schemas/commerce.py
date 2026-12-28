@@ -125,6 +125,9 @@ class CatalogItem(CommerceModel):
 
 
 class CatalogFilters(CommerceModel):
+    store_id: str | None = Field(
+        default=None, min_length=3, max_length=48, exclude_if=lambda v: v is None
+    )
     min_price_minor: int | None = Field(default=None, ge=0)
     max_price_minor: int | None = Field(default=None, ge=0)
     attributes: dict[str, list[str]] = Field(default_factory=dict)
@@ -240,7 +243,26 @@ class QuoteSnapshot(CommerceModel):
     fulfillment: str = "模拟配送：无需真实地址"
 
 
+class ReturnRequest(CommerceModel):
+    sub_id: str = Field(pattern=r"^(so|o)_[a-f0-9]{32}$")
+    revision: int = Field(strict=True, ge=0)
+    reason: Literal["changed_mind", "quality", "wrong_item", "other"]
+
+
+class SellerOrder(CommerceModel):
+    revision: int = 0
+    fulfillment: Literal["pending", "accepted", "shipped", "completed"] = "pending"
+    after_sale: Literal["none", "requested", "returning", "refunded", "rejected"] = "none"
+    carrier: str | None = None
+    tracking: str | None = None
+    rejection: str | None = None
+    store_id: str
+    sub_id: str
+    total_minor: int = Field(ge=0)
+
+
 class OrderSnapshot(CommerceModel):
+    seller_orders: list[SellerOrder] = Field(default_factory=list, exclude_if=lambda v: not v)
     order_id: str
     quote_id: str
     total_minor: int = Field(ge=0)
@@ -443,6 +465,8 @@ class ComparisonAttribute(CommerceModel):
 
 
 class ComparisonItem(CommerceModel):
+    available_quantity: int | None = Field(default=None, ge=0, exclude_if=lambda v: v is None)
+    store_id: str | None = Field(default=None, exclude_if=lambda v: v is None)
     sku_id: str
     name: str
     unit_price_minor: int = Field(ge=0)

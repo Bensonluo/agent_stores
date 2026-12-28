@@ -2621,6 +2621,7 @@ class VirtualCatalog:
         page_size: int = 10,
         page_token: str | None = None,
         stock_deltas: Mapping[str, int] | None = None,
+        merchant_items: list[CatalogItem] | None = None,
     ) -> CatalogPage:
         """Run a bounded token/filters/sort search over the virtual space."""
 
@@ -2632,6 +2633,7 @@ class VirtualCatalog:
             page_size=page_size,
             page_token=page_token,
             stock_deltas=stock_deltas or {},
+            merchant_items=merchant_items or [],
         )
 
     # --- token helpers ------------------------------------------------------
@@ -2789,6 +2791,7 @@ def _search(
     page_size: int,
     page_token: str | None,
     stock_deltas: Mapping[str, int],
+    merchant_items: list[CatalogItem],
 ) -> CatalogPage:
     if sort not in _SORT_VALUES:
         raise ProviderRejectedError("不支持的排序方式")
@@ -2842,7 +2845,8 @@ def _search(
     scanned = 0
     budget_exhausted = False
 
-    for pair_index in plan.pair_indexes:
+    generated_pairs = plan.pair_indexes if filters.store_id in (None, "demo-store") else ()
+    for pair_index in generated_pairs:
         category = catalog._category_of_pair(pair_index)
         styles = category.brand_styles
         if styles is None:
@@ -2979,8 +2983,22 @@ def _search(
     elif diversify:
         matches = _diverse_category_order(catalog, matches)
 
+    # Merge before slicing. Negative indexes address only this immutable search snapshot.
+    if merchant_items:
+        offers = [(-i - 1, item.unit_price_minor, 0) for i, item in enumerate(merchant_items)]
+        if sort in ("price_asc", "price_desc"):
+            matches = sorted(offers + matches, key=lambda x: x[1], reverse=sort == "price_desc")
+        elif sort == "newest":
+            matches = offers + matches
+        else:
+            matches = [
+                v for pair in itertools.zip_longest(offers, matches) for v in pair if v is not None
+            ]
     page = matches[offset : offset + page_size]
-    items = [catalog.materialize(n, delta) for n, _price, delta in page]
+    items = [
+        merchant_items[-n - 1] if n < 0 else catalog.materialize(n, delta)
+        for n, _price, delta in page
+    ]
     next_token = (
         _encode_page_token(digest, offset + page_size)
         if offset + page_size < len(matches)

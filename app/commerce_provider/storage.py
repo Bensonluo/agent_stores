@@ -47,6 +47,13 @@ PAYMENTS_COLUMNS = """
 _REBUILD_COLUMNS = {"orders": ORDERS_COLUMNS, "payments": PAYMENTS_COLUMNS}
 
 SCHEMA = f"""
+CREATE TABLE IF NOT EXISTS merchant_binding (
+ singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+ store_id TEXT NOT NULL CHECK(store_id='demo-store'),
+ dataset_id TEXT UNIQUE NOT NULL,
+ catalog_revision TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS carts (
     cart_id           TEXT PRIMARY KEY,
     owner_user_id     INTEGER NOT NULL,
@@ -246,6 +253,11 @@ class Database:
                     "ALTER TABLE dynamic_categories ADD COLUMN brand_styles_json TEXT"
                 )
             self._admit_terminal_statuses(connection)
+            from app.commerce_provider.inventory import SCHEMA as inventory_schema
+            from app.commerce_provider.sellers import upgrade
+
+            connection.executescript(inventory_schema)
+            upgrade(connection)
             connection.execute(
                 "CREATE INDEX IF NOT EXISTS idx_orders_owner ON orders(owner_user_id)"
             )

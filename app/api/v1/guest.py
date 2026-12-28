@@ -28,7 +28,7 @@ from app.api.v1 import feedback as feedback_api
 from app.api.v1.openapi import make_error_responses
 from app.config.settings import settings
 from app.core.exceptions import ConflictError, NotFoundError, ValidationError
-from app.models.schemas.commerce import CommerceView
+from app.models.schemas.commerce import CommerceView, PaymentBlock, ReturnRequest
 from app.models.schemas.feedback import FeedbackCreate, FeedbackResponse
 from app.models.schemas.session_key import SessionKey
 from app.services.chat.chat_service import ChatService
@@ -48,6 +48,7 @@ from app.services.commerce.conversation import (
     CommerceReply,
     CommerceRouteDecision,
 )
+from app.services.commerce.external_port import ExternalCommercePort
 from app.services.commerce.order_actions import OrderAssistanceAction, blocked_approval_view
 from app.services.commerce.policy_applicability import require_supported_cart
 from app.services.commerce.port import ProviderRejected, ProviderUnknown
@@ -450,7 +451,9 @@ async def get_guest_principal(
 ) -> GuestPrincipal:
     validate_guest_browser_request(request)
     try:
-        return await service.authenticate(request.cookies.get(COOKIE_NAME))
+        return await service.authenticate(
+            request.cookies.get(getattr(request.app.state, "guest_cookie", COOKIE_NAME))
+        )
     except GuestAuthenticationError as exc:
         raise HTTPException(
             401, "Anonymous session expired; explicitly start a new session"
@@ -613,14 +616,16 @@ async def bootstrap(
 ) -> dict[str, object]:
     validate_guest_browser_request(request)
     try:
-        issued = await service.bootstrap(request.cookies.get(COOKIE_NAME))
+        issued = await service.bootstrap(
+            request.cookies.get(getattr(request.app.state, "guest_cookie", COOKIE_NAME))
+        )
     except (GuestIdentityUnavailableError, SQLAlchemyError) as exc:
         raise HTTPException(503, "Anonymous sessions are temporarily unavailable") from exc
     if issued.token_to_set is not None:
         # Deliberately a session cookie. Server expiry remains authoritative,
         # including when a browser restores cookies after a session restore.
         response.set_cookie(
-            COOKIE_NAME,
+            getattr(request.app.state, "guest_cookie", COOKIE_NAME),
             issued.token_to_set,
             httponly=True,
             secure=settings.GUEST_COOKIE_SECURE,
@@ -1096,6 +1101,70 @@ async def active_purchase(
     }
 
 
+async def _seller_progress(commerce, owner, view):
+    if view.stage not in ("paid", "refunded"):
+        return {}
+    port = commerce.purchases.port
+    if not isinstance(port, ExternalCommercePort) or not (
+        port.isolated_demo or settings.MERCHANT_ENABLED
+    ):
+        return {}
+    payment = next((block for block in view.blocks if isinstance(block, PaymentBlock)), None)
+    if not payment:
+        return {}
+    try:
+        order = await port.get_order(owner, payment.order_id)
+    except (ProviderUnknown, ProviderRejected):
+        return {"seller_unavailable": True}
+    if (
+        order.order_id != payment.order_id
+        or order.total_minor != payment.total_minor
+        or order.status != view.stage
+        or sum(s.total_minor for s in order.seller_orders) != order.total_minor
+    ):
+        return {"seller_unavailable": True}
+    return {
+        "seller_orders": [s.model_dump() for s in order.seller_orders],
+        "returns_enabled": port.isolated_demo or settings.MERCHANT_WRITE_ENABLED,
+    }
+
+
+@router.post("/commerce/purchases/{purchase_id}/returns")
+async def seller_return(
+    purchase_id: SessionKey,
+    body: ReturnRequest,
+    principal: Annotated[GuestPrincipal, Depends(get_guest_principal)],
+    commerce: Annotated[CommerceConversation, Depends(get_guest_commerce_conversation)],
+    session_id: int = Query(gt=0, le=2_147_483_647),
+    expected_session_key: SessionKey = Query(),
+):
+    owner = principal.user.id
+    port = commerce.purchases.port
+    if not isinstance(port, ExternalCommercePort) or not (
+        port.isolated_demo or (settings.MERCHANT_ENABLED and settings.MERCHANT_WRITE_ENABLED)
+    ):
+        raise HTTPException(403, "RETURNS_DISABLED")
+    with commerce_errors():
+        async with commerce.coordinator.hold(session_id):
+            await commerce.validate(owner, session_id, expected_session_key, write=True)
+            purchase = await commerce.purchases.status(owner, purchase_id)
+            payment = next(
+                (block for block in purchase.blocks if isinstance(block, PaymentBlock)), None
+            )
+            if purchase.stage != "paid" or not payment:
+                raise HTTPException(409, "ORDER_CHANGED")
+            result = await port.request_return(owner, payment.order_id, body)
+            if result.order_id != payment.order_id or not any(
+                s.sub_id == body.sub_id for s in result.seller_orders
+            ):
+                raise HTTPException(409, "ORDER_CHANGED")
+    return {
+        "session_id": session_id,
+        "session_key": expected_session_key,
+        "purchase_id": purchase_id,
+    }
+
+
 @router.get(
     "/commerce/purchases/{purchase_id}",
     summary="Show one visitor purchase by id",
@@ -1120,4 +1189,5 @@ async def purchase_status(
         "session_id": session_id,
         "session_key": expected_session_key,
         "ui": view.model_dump(mode="json"),
+        **await _seller_progress(commerce, principal.user.id, view),
     }

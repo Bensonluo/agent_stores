@@ -25,7 +25,7 @@ export function attributeValue(value: string, isEn: boolean) {
     .replace(/^(\d+)键$/, '$1 keys').replace(/^(\d+(?:\.\d+)?)小时$/, '$1 h');
 }
 
-const identityFields = new Set(['品牌', '系列', '型号', 'brand', 'series', 'model']);
+const identityFields = new Set(['商户', '店铺', '品牌', '系列', '型号', 'brand', 'series', 'model']);
 const compactFields = new Set(['颜色', 'color', '尺寸', '尺码', 'size', '容量', 'capacity', '配列', 'layout', '规格', 'variant']);
 
 /** The catalog emits the variant axis before model details, after brand and series.
@@ -54,4 +54,11 @@ export function productVariant(attributes: unknown, sku: string, isEn = false): 
     if (details.length === 3) break;
   }
   return details.join(' / ') || sku;
+}
+
+/** Preserve seller identity independently of truncated variant labels. */
+export function sellerLabel(attrs: Record<string,string> | undefined, sku:string) {
+  const id = attrs?.['商户'];
+  if (id) return attrs?.['店铺'] ? attrs['店铺'] + ' · ' + id : id;
+  return /^SKU-\d{8}$/.test(sku) ? 'demo-store' : '';
 }

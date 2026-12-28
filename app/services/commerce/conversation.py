@@ -58,8 +58,11 @@ from app.services.commerce.bundles import (
 from app.services.commerce.capabilities import (
     HIDDEN_PRICE_WATCH_POLICY,
     PUBLIC_REFUND_POLICY,
+    STORE_REFUND_POLICY,
     VISITOR_GUIDANCE,
     public_capability_overview,
+    store_return_help,
+    store_returns_enabled,
 )
 from app.services.commerce.catalog_advice import bound_recommendations, recommendation_payload
 from app.services.commerce.catalog_domains import DOMAIN_FRAME
@@ -184,6 +187,8 @@ COMMERCE_PROMPT = (
 用户明确说出的标为 explicit，推测标为 inferred 并待确认；提供依据原话，不要把本次给别人买的条件保存为长期个人偏好。
 用户开始不同的购物任务或要求清空本次需求时，先清空旧摘要；字段变更或删除只影响指定字段。系统提供的摘要仅是可修正的对话数据。
 不要期待固定话术；语义含糊时先追问，不要猜 SKU 或数量。必须结合当前候选、购物车和报价中的 ID/版本调用工具。
+expected_version 必须复制最新工具结果顶层的 version（购买流程版本），不能用 cart_version 或 schema_version，也不能自行加一。
+用户明确要求同时加购并结算时，一次提交全部选定商品，等待成功结果后再单独调用 commerce_prepare_checkout 生成报价。不要并行发送这两个调用。等用户确认下单不妨碍先提供报价。
 遇到未知品牌/商品名、可能错别字或无法确定用途类别的指代：先问一个聚焦问题（它是什么、给谁用、解决什么问题），
 不要为了排除目录而穷尽搜索。面对含糊、新颖、开放式或用任意说法表达的商品需求，或当搜索结果为空时：先不带参数调用 discover_catalog 获取紧凑类目索引（全部类目 id 与标准名），
 由你（而不是任何词表）把用户需求映射到一个或多个标准类目，再用 category_ids（1–16 个）拉取所选类目的完整属性词表与可选值；若图谱/目录都显示没有相关类目，最多搜索两个合理标准类目。
@@ -209,7 +214,7 @@ brand_styles 必须提供 4–8 个 {brand, series} 组合、覆盖 2–4 个品
 用户明确提出必要规格时，搜索时使用目录支持的 attributes 精确筛选，例如要求主动降噪就筛选目录中的降噪属性；不确定属性名称或取值时先查目录属性，或先搜索后依据返回属性筛选再推荐。不得把明确不满足必要条件的商品当作合适候选推荐；没有匹配商品时明确说明，可询问是否放宽条件。
 多类目/整套配置搜索完成后，尽量提交2–3套可比较的组合。商品名、数量、总价、预算余量由服务端根据实际明细生成。
 单件选购或比较只说明单价、取舍和有依据的价差，不相加备选项，不推测总额。
-比较商品时，调用 commerce_compare_products 选择与用户需求有关的规格，让服务端提供准确属性与未提供项。
+比较商品时，调用 commerce_compare_products 选择与用户需求有关的规格，让服务端提供准确属性与未提供项。请先完成必要的搜索和翻页，再比较。比较指定商品的不同店铺时，只选该商品的匹配规格，优先用店铺、价格和可售库存说明差异。
 用户询问多个订单、全部订单或订单列表时，必须调用 commerce_list_recent_orders；若还需要某一笔的详情，可再调用 commerce_get_order_timeline。
 多品类组合先搜索候选，再调用 commerce_build_bundles 生成服务端核算的方案；用户未明确预算时不要声称已确认预算。
 同型号的不同颜色或规格只要是不同 SKU，就能组成方案。用户要多个不同规格时，先搜索并展示每个指定 SKU，再将每个 SKU 和数量传入 commerce_build_bundles；不得因型号名称相同断言不能组合。某个 SKU 尚未展示时先查询对应规格，无法查到时说明未找到并询问替代选项。
@@ -567,6 +572,36 @@ _WITHHOLD_ORDER_CLAUSE = re.compile(
 )
 
 
+def quote_after_cart_edit(message: str) -> bool:
+    """Allow a review-only quote following an explicit, successful same-turn edit."""
+    text = _step_text(message)
+    if (
+        not text
+        or len(text) > 500
+        or re.search(
+            r"[?？吗]|不.{0,6}(?:结算|报价|加购|加入)|别.{0,5}(?:结算|报价|加入)|取消|如果|假如|能否|是否|怎么|如何|不要.*购物车|勿|暂缓|稍后|待会|等会|先缓|明天|等我确认再结算|"
+            r"\b(?:don't|not|never|later|if|cancel|how|can|could|would)\b",
+            text,
+            re.I,
+        )
+    ):
+        return False
+    return bool(
+        re.search(
+            r"(?:加入购物车|放入购物车|加购)\s*(?:并且?|然后|再|后|，|,)\s*(?:请|帮我|直接|一起)?(?:结算|生成结算报价|生成报价)"
+            r"(?=$|[。！!，,；;\s])|\badd\b[^?.!]{0,90}\bcart\s+(?:and|then)\s+(?:check\s*out|prepare (?:a )?quote)\b",
+            text,
+            re.I,
+        )
+    )
+
+
+_CART_QUOTE_REQUEST = re.compile(
+    r"(?:按(?:当前|现有|刚才|这次)(?:[一二两三四五六七八九十0-9]{1,2}家店各"
+    r"[一二两三四五六七八九十0-9]{1,2}[台件个套])?的?购物车)?(?:生成|查看|提供)(?:结算)?报价"
+)
+
+
 def quote_refresh_request(message: str) -> bool:
     """An affirmative recalculation, optionally qualified by no order yet.
 
@@ -586,6 +621,7 @@ def quote_refresh_request(message: str) -> bool:
         bare = _strip_padding(clause)
         if (
             _REFRESH_PRICE_CLAUSE.fullmatch(bare)
+            or _CART_QUOTE_REQUEST.fullmatch(bare)
             or (bare in _CHECKOUT_PHRASES and _REQUOTE_WORDS.match(clause))
             or _REQUOTE_CART.fullmatch(bare)
         ):
@@ -999,6 +1035,15 @@ def describe_comparison(comparison: ProductComparison, *, english: bool = False)
     for item in comparison.items:
         fields = [f"{field.name}: {field.value}" for field in item.attributes]
         fields.extend(f"{name}: {'not provided' if english else '未提供'}" for name in item.unknown)
+        if item.available_quantity is not None:
+            fields.insert(
+                0,
+                f"In stock: {item.available_quantity}"
+                if english
+                else f"可售 {item.available_quantity} 件",
+            )
+        if item.store_id and not any(field.name == "商户" for field in item.attributes):
+            fields.insert(0, f"Seller: {item.store_id}" if english else f"商户: {item.store_id}")
         detail = " / ".join(fields)
         lines.append(
             f"- {item.name} [{item.sku_id}] {_money(item.unit_price_minor)}"
@@ -1297,6 +1342,7 @@ class CommerceConversation:
         price_watches_enabled: bool = False,
     ) -> None:
         self.purchases, self.coordinator = purchases, coordinator
+        self.demo = getattr(getattr(purchases, "port", None), "isolated_demo", False) is True
         self.persister, self.provider = persister, provider
         self.commerce_graph_service = commerce_graph_service
         self.coverage_recorder = coverage_recorder
@@ -2970,7 +3016,9 @@ class CommerceConversation:
                     )
                 elif capability_overview_only:
                     outcome = "capability_overview"
-                    content = public_capability_overview(english=is_english(message))
+                    content = public_capability_overview(
+                        english=is_english(message), demo=self.demo
+                    )
                 else:
                     from app.services.commerce.timeline import recent_order_summary
                     from app.services.faq.visitor_policy import published_topics
@@ -3863,6 +3911,12 @@ class CommerceConversation:
                     if cleared
                     else refund_copy("stale", english=is_english(message))
                 )
+                if cleared and (self.demo or store_returns_enabled()):
+                    content = (
+                        "The earlier request was cancelled. "
+                        if is_english(message)
+                        else "已取消原整单退款申请。"
+                    ) + store_return_help(english=is_english(message))
                 refund_turn = _ServerReply(target, content, [], "refund_scope_review")
             elif approval_action is not None:
                 from app.services.commerce.order_actions import blocked_approval_view
@@ -4327,7 +4381,11 @@ class CommerceConversation:
                     planner,
                     registry,
                     max_steps=settings.COMMERCE_AGENT_MAX_STEPS,
-                    system_prompt=COMMERCE_PROMPT
+                    system_prompt=(
+                        COMMERCE_PROMPT.replace(PUBLIC_REFUND_POLICY, STORE_REFUND_POLICY)
+                        if self.demo
+                        else COMMERCE_PROMPT
+                    )
                     + "\nA retained policy_requirement is a purchase constraint. Do not assert any item meets it without item-specific evidence."
                     + (
                         "\nThe visitor made the policy condition a requirement. "
@@ -4448,7 +4506,9 @@ class CommerceConversation:
                     previous = await self.refund_confirmations.load(owner, session_id)
                     partial = partial_refund_scope(message)
                     refund_override = (
-                        (
+                        store_return_help(english=is_english(message))
+                        if partial and (self.demo or store_returns_enabled())
+                        else (
                             "This demo supports full-order refunds only, not individual items. Please clarify your request."
                             if is_english(message)
                             else "本演示仅支持整单退款，暂不支持按件或部分退款，请说明您的需求。"
@@ -4501,6 +4561,8 @@ class CommerceConversation:
                             if is_english(message)
                             else "本演示仅支持整单模拟退款。请明确您希望退款的范围。"
                         )
+                        if self.demo or store_returns_enabled():
+                            refund_override = store_return_help(english=is_english(message))
                         refund_outcome = "refund_scope_review"
                     elif selected_refund is not None and selected_refund.view is not None:
                         current = selected_refund.view
@@ -4914,6 +4976,20 @@ class CommerceConversation:
                             if is_english(message)
                             else "请明确选定商品和数量，或让我先查找符合需求的候选商品。"
                         )
+                elif (
+                    view
+                    and view.stage == "cart"
+                    and final_tool_outcomes.get("commerce_prepare_checkout") is False
+                    and any(
+                        final_tool_outcomes.get(k)
+                        for k in ("commerce_edit_cart", "commerce_update_cart_lines")
+                    )
+                ):
+                    content = (
+                        "Cart updated. A quote is still needed.\n"
+                        if is_english(message)
+                        else "购物车已更新，但尚未生成报价。\n"
+                    ) + content
                 elif not all(final_tool_outcomes.values()):
                     content = (
                         "本次请求未推进，请核对当前模拟状态。\n"

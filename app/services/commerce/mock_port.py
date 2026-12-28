@@ -403,6 +403,8 @@ class MockCommercePort:
 
     @staticmethod
     def _passes(item: CatalogItem, filters: CatalogFilters) -> bool:
+        if filters.store_id not in (None, "demo-store"):
+            return False
         if filters.in_stock and item.available_quantity <= 0:
             return False
         return not (

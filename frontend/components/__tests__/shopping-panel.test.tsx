@@ -786,3 +786,18 @@ test('mapped attributes, unsupported facts and conflicts stay distinct in the or
   expect(cards[2].textContent).toContain('Color:White');
   act(() => root.unmount());
 });
+
+test.each([false, true])('distinguishes compared SKUs from other candidates without changing positions, english=%s', isEn => {
+  const [first, second] = raw.blocks[0].items;
+  const other = { ...first, name: '耳机 C', sku_id: 'C' };
+  const view = parseShoppingView({ ...raw, blocks: [{ type: 'catalog', items: [first, other, second] }] })!;
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  act(() => root.render(<ShoppingPanel view={view} isEn={isEn} stale={false} busy={false} onChoose={() => {}} onRefresh={() => {}} />));
+  const cards = Array.from(container.querySelectorAll('[data-shopping-item]'));
+  expect(cards.map(card => card.getAttribute('data-shopping-item'))).toEqual(['A', 'C', 'B']);
+  expect(cards[0].textContent).toContain(isEn ? 'In this comparison · 2 in stock' : '本次比价 · 可售 2 件');
+  expect(cards[1].textContent).toContain(isEn ? 'Other candidate' : '其他候选');
+  expect(cards[2].textContent).toContain(isEn ? 'In this comparison · 1 in stock' : '本次比价 · 可售 1 件');
+  act(() => root.unmount());
+});

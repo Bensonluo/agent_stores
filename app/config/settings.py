@@ -739,6 +739,11 @@ class Settings(BaseSettings):
         default=3, description="Number of results after LLM second-stage reranking"
     )
 
+    MERCHANT_DEMO_ENABLED: bool = True
+    MERCHANT_ENABLED: bool = False
+    MERCHANT_WRITE_ENABLED: bool = False
+    MERCHANT_TOKEN: str = Field(default="", repr=False)
+
     # Commerce provider (facts service for the shopping workflow)
     COMMERCE_PROVIDER_MODE: Literal["mock", "external"] = Field(
         default="mock",

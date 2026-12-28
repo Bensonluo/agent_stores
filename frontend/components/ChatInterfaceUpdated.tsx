@@ -1755,6 +1755,12 @@ export function ChatInterfaceUpdated({
                 </div>}
               {checkedPurchase && (
                 <PurchaseStatusCard purchase={checkedPurchase} isEn={isEn} busy={isLoading}
+                  onReturn={async (row,reason) => {
+                    const identity = guestRef.current;
+                    if (!identity || activeRequest.current) throw new Error();
+                    await GuestApi.requestStoreReturn(guestScope(identity), checkedPurchase.purchase_id, row, reason);
+                    if (guestRef.current === identity) await checkPurchaseStatus(checkedPurchase.purchase_id);
+                  }}
                   onAction={(message, action) => { void processMessage(message, false, undefined, undefined, undefined, action); }} />
               )}
               {purchaseCheckTarget && !checkedPurchase && !purchaseCheckError && <p role="status" className="text-sm">{isEn ? "Checking this purchase…" : "正在查询这笔购买…"}</p>}

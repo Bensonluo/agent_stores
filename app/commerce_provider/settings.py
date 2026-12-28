@@ -29,6 +29,8 @@ class CommerceProviderSettings(BaseSettings):
         default="",
         description="Optional JSON taxonomy snapshot; empty uses the built-in generated taxonomy.",
     )
+    merchant_token: str = Field(default="", repr=False)
+    merchant_write_enabled: bool = False
     auth_token: str = DEFAULT_AUTH_TOKEN
     quote_ttl_seconds: int = Field(default=300, ge=1)
     reservation_ttl_seconds: int = Field(default=900, ge=1, le=86_400)

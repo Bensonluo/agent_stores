@@ -79,6 +79,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     yield
     # Shutdown
+    if hasattr(app.state, "demo_rooms"):
+        await app.state.demo_rooms.close()
     logger.info("Shutting down RAG Chatbot")
 
     if app.state.document_worker is not None:
@@ -169,6 +171,10 @@ def create_app() -> FastAPI:
     from app.api.v1.router import api_router
 
     app.include_router(api_router, prefix=settings.API_PREFIX)
+    if settings.MERCHANT_DEMO_ENABLED:
+        from app.api.v1.merchant_demo import mount_demo
+
+        mount_demo(app, settings.API_PREFIX)
 
     # Enrich the OpenAPI schema (tag metadata, servers, license, BearerAuth).
     # Title/description/version stay owned by the constructor above.

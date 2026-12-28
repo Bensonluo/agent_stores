@@ -1037,7 +1037,15 @@ class PurchaseService:
                         "Operation reconciliation failed (%s)", operation.id, exc_info=True
                     )
             row = await self._load(owner, purchase_id)
-        if row.order_id is not None and row.active_operation_id is None and row.stage != "paid":
+        # A seller can finish a return after payment without another buyer operation.
+        from app.config.settings import settings
+
+        poll_returns = settings.MERCHANT_ENABLED and hasattr(self.port, "request_return")
+        if (
+            row.order_id is not None
+            and row.active_operation_id is None
+            and (row.stage != "paid" or poll_returns)
+        ):
             try:
                 quote = QuoteSnapshot.model_validate(row.quote_snapshot)
                 if row.payment_id is not None:
@@ -1045,6 +1053,8 @@ class PurchaseService:
                     if payment.order_id != row.order_id or payment.total_minor != quote.total_minor:
                         raise ProviderUnknown("模拟付款状态不符")
                     status = payment.status
+                    if row.stage == "paid" and status != "refunded":
+                        return row
                 else:
                     order = await self.port.get_order(owner, row.order_id)
                     if order.quote_id != quote.quote_id or order.total_minor != quote.total_minor:

@@ -1,7 +1,7 @@
 'use client';
 
 import { type CommerceApproval } from '@/lib/api';
-import { productVariant } from '@/lib/product-variant';
+import { productVariant, sellerLabel } from '@/lib/product-variant';
 
 /**
  * Structured purchase confirmation card.
@@ -44,6 +44,17 @@ function mmss(seconds: number): string {
 }
 
 export function ApprovalCard({ approval, status, busy, now, isEn, onConfirm, onCancel, onCheck }: ApprovalCardProps) {
+  const sellers = new Map<string, { label: string; amount: number }>();
+  for (const line of approval.lines) {
+    const seller = sellerLabel(line.attributes, line.sku_id);
+    if (!seller) continue;
+    const id = line.attributes?.['商户'] || seller;
+    const previous = sellers.get(id);
+    sellers.set(id, {
+      label: line.attributes?.['店铺'] ? seller : previous?.label ?? seller,
+      amount: (previous?.amount ?? 0) + line.subtotal_minor,
+    });
+  }
   const orderCard = approval.action === 'confirm_order';
   const deadline = orderCard ? approval.expires_at : approval.reservation_expires_at;
   const remaining = deadline ? countdown(deadline, now) : 0;
@@ -75,7 +86,7 @@ export function ApprovalCard({ approval, status, busy, now, isEn, onConfirm, onC
           <tbody>
             {approval.lines.map(line => (
               <tr key={line.sku_id} data-approval-line={line.sku_id}>
-                <td className="min-w-16 py-0.5 pr-1 [overflow-wrap:anywhere]">{line.name || line.sku_id}<span className="block text-muted-foreground">{productVariant(line.attributes, line.sku_id, isEn)}</span></td>
+                <td className="min-w-16 py-0.5 pr-1 [overflow-wrap:anywhere]">{line.name || line.sku_id}<span className="block font-medium">{sellerLabel(line.attributes, line.sku_id)}</span><span className="block text-muted-foreground">{productVariant(line.attributes, line.sku_id, isEn)}</span></td>
                 <td className="whitespace-nowrap py-0.5 pl-1 text-right">{line.quantity}</td>
                 <td className="whitespace-nowrap py-0.5 pl-1 text-right">{formatMinor(line.unit_price_minor)}</td>
                 <td className="whitespace-nowrap py-0.5 pl-1 text-right">{formatMinor(line.subtotal_minor)}</td>
@@ -84,6 +95,10 @@ export function ApprovalCard({ approval, status, busy, now, isEn, onConfirm, onC
           </tbody>
         </table>
       </div>
+      {sellers.size > 1 && <div className="my-2 space-y-1 border-y py-2 text-xs" data-seller-summary>
+        <b>{isEn ? 'One payment · seller subtotals' : '合并付款 · 按店铺列出小计'}</b>
+        {Array.from(sellers, ([seller, { label, amount }]) => <p className="flex justify-between gap-2" key={seller}><span className="break-words">{label}</span><span>{formatMinor(amount)}</span></p>)}
+      </div>}
       <p className="mt-2 text-sm font-medium">
         {isEn ? 'Total: ' : '合计：'}
         <span data-approval-total>{formatMinor(approval.total_minor)}</span>

@@ -50,6 +50,7 @@ from app.commerce_provider.schemas import (
     SettlePaymentRequest,
     UpdateCartLinesRequest,
 )
+from app.commerce_provider.sellers import request_return
 from app.commerce_provider.settings import DEFAULT_AUTH_TOKEN, CommerceProviderSettings
 from app.commerce_provider.storage import Database
 from app.models.schemas.commerce import (
@@ -61,6 +62,7 @@ from app.models.schemas.commerce import (
     PaymentSnapshot,
     QuoteSnapshot,
     RefundSnapshot,
+    ReturnRequest,
 )
 from app.models.schemas.commerce_taxonomy import RegistryTaxonomy
 
@@ -171,6 +173,9 @@ def create_app(settings: CommerceProviderSettings | None = None) -> FastAPI:
         version="1.0.0",
         lifespan=lifespan,
     )
+    from app.commerce_provider.merchant_api import router as merchant_router
+
+    app.include_router(merchant_router)
     app.state.commerce_settings = resolved
 
     @app.exception_handler(ProviderError)
@@ -340,6 +345,20 @@ def create_app(settings: CommerceProviderSettings | None = None) -> FastAPI:
         core: Annotated[CommerceProviderCore, Depends(get_core)],
     ) -> PaymentSnapshot:
         return await core.mock_pay(body.owner_user_id, payment_id, body.request_key)
+
+    @app.post(
+        "/commerce/orders/{order_id}/returns", response_model=OrderSnapshot, dependencies=protected
+    )
+    async def open_return(
+        order_id: str,
+        owner_user_id: OwnerParam,
+        body: ReturnRequest,
+        core: Annotated[CommerceProviderCore, Depends(get_core)],
+        request: Request,
+    ):
+        if not request.app.state.commerce_settings.merchant_write_enabled:
+            raise ProviderRejectedError("售后暂未开放")
+        return await request_return(core, owner_user_id, order_id, body)
 
     @app.post(
         "/commerce/orders/{order_id}/refund",

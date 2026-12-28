@@ -9,6 +9,7 @@ from logging.config import fileConfig
 from alembic import context
 from sqlalchemy import engine_from_config, pool
 
+import app.models.database.merchant  # noqa: F401
 from app.config.settings import settings
 from app.models.database.action_execution import ActionExecution  # noqa: F401
 

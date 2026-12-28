@@ -66,7 +66,7 @@ from app.services.commerce.catalog_constraints import (
     resolved_axis_list,
     retained_search_scope,
 )
-from app.services.commerce.comparison import register_comparison_tool
+from app.services.commerce.comparison import compare_selection, register_comparison_tool
 from app.services.commerce.coverage import CommerceCoverageRecorder
 from app.services.commerce.fit_review import FitReview
 from app.services.commerce.graph_service import CommerceGraphService
@@ -139,6 +139,9 @@ def planner_snapshot(view: CommerceView) -> dict[str, Any]:
     """Raw merchant flags are not entitlement proof. Only expose checked policy results."""
     snapshot = view.model_dump(mode="json", exclude={"bundles_context", "bundles_stale"})
     for block in snapshot["blocks"]:
+        # Provider cart revisions cannot authorize a purchase step.
+        if block["type"] == "cart":
+            block["cart"].pop("cart_version", None)
         if block["type"] == "catalog":
             for item in block["items"]:
                 item.pop("policy_evidence", None)
@@ -658,7 +661,8 @@ def _price_minor(value: Any, label: str) -> int | None:
 def _catalog_filters(args: dict[str, Any]) -> CatalogFilters | None:
     minimum, maximum, in_stock = args.get("min_price"), args.get("max_price"), args.get("in_stock")
     raw_attributes = args.get("attributes")
-    if minimum is None and maximum is None and in_stock is None and raw_attributes is None:
+    store_id = args.get("store_id")
+    if all(value is None for value in (minimum, maximum, in_stock, raw_attributes, store_id)):
         return None
     min_minor, max_minor = (
         _price_minor(minimum, "Minimum price"),
@@ -682,15 +686,14 @@ def _catalog_filters(args: dict[str, Any]) -> CatalogFilters | None:
             attributes[key] = allowed
     try:
         return CatalogFilters(
+            store_id=store_id,
             **({"min_price_minor": min_minor} if min_minor is not None else {}),
             **({"max_price_minor": max_minor} if max_minor is not None else {}),
             **({"in_stock": in_stock} if in_stock is not None else {}),
             **({"attributes": attributes} if attributes else {}),
         )
     except PydanticValidationError as exc:
-        raise ValidationError(
-            "Catalog filters must be prices, a boolean stock flag, and attributes"
-        ) from exc
+        raise ValidationError("Invalid catalog store ID, price, stock flag or attributes") from exc
 
 
 def create_commerce_tools(
@@ -1967,6 +1970,7 @@ def create_commerce_tools(
                         view.purchase_id,
                         need.query or target_category.name,
                         filters=CatalogFilters(
+                            store_id=filters.store_id if filters else None,
                             attributes={axis: [value] for axis, value in need.attributes.items()},
                             in_stock=True,
                         ),
@@ -2028,6 +2032,20 @@ def create_commerce_tools(
                     ]
                 }
             )
+        # A same-turn page extension can follow a comparison. Rebuild it only
+        # while its entire selection is still present in the bounded result.
+        if page_token and views and views[-1].comparison and not bundle_needs:
+            previous = views[-1]
+            latest = {item.sku_id: item for item in visible_candidates}
+            if (previous.purchase_id, previous.version, previous.stage) == (
+                result.purchase_id,
+                result.version,
+                result.stage,
+            ) and all(row.sku_id in latest for row in previous.comparison.items):
+                selected = [latest[row.sku_id] for row in previous.comparison.items]
+                result = result.model_copy(
+                    update={"comparison": compare_selection(selected, previous.comparison)}
+                )
         if bundle_needs and turn_ceiling and result.stage in {"shopping", "cart"}:
             context = await bind_bundle_budget(context)
             result = scoped_bundle_preview(result, bundle_needs, context, budget=turn_ceiling.minor)
@@ -2337,12 +2355,22 @@ def create_commerce_tools(
         await validate_policy_additions(view, result.before, result.after)
         return await service.update_cart_lines(owner, view.purchase_id, result.lines, version)
 
+    edited_cart: tuple[str, int] | None = None
+
     async def quote(args: dict[str, Any]) -> CommerceView:
+        from app.services.commerce.conversation import quote_after_cart_edit
+
         view = await target(args)
         version = args.get("expected_version")
         if type(version) is not int:
             raise ValidationError("A purchase version is required")
-        require_stated_step("checkout", view.stage)
+        if not (
+            view.stage == "cart"
+            and edited_cart == (view.purchase_id, version)
+            and version == view.version
+            and quote_after_cart_edit(user_message or "")
+        ):
+            require_stated_step("checkout", view.stage)
         if authorize_policy_checkout is not None:
             try:
                 await authorize_policy_checkout(view)
@@ -2559,6 +2587,16 @@ def create_commerce_tools(
                         "user per-item/category cap, never to allocate a whole-basket budget"
                     ),
                 },
+                "store_id": {
+                    "type": "string",
+                    "minLength": 3,
+                    "maxLength": 48,
+                    "description": (
+                        "Only when the shopper asks for a particular seller, use the exact 商户 "
+                        "ID from a displayed offer or the shopper. Omit for cross-store search. "
+                        "Keep the same ID for pagination. Never guess an ID from a display name."
+                    ),
+                },
                 "in_stock": {"type": "boolean"},
                 "group_by_model": {
                     "type": "boolean",
@@ -2693,7 +2731,8 @@ def create_commerce_tools(
         ),
         (
             "prepare_checkout",
-            "Prepare a quote for the current cart; this never confirms or pays an order.",
+            "Prepare a quote for the current cart without confirming or paying. Wait for cart edits "
+            "to finish first. Copy expected_version from the latest top-level version, never cart_version.",
             {
                 "purchase_id": {"type": "string"},
                 "expected_version": {"type": "integer", "minimum": 0},
@@ -2736,8 +2775,10 @@ def create_commerce_tools(
             call: Callable[[dict[str, Any]], Awaitable[CommerceView]] = handler,
         ) -> dict[str, Any]:
             # The closure is the authority even if a model supplies user_id.
-            nonlocal pending_watch_notice
+            nonlocal pending_watch_notice, edited_cart
             result = await call(args)
+            if call in (cart, edit_cart) and result.stage == "cart":
+                edited_cart = (result.purchase_id, result.version)
             views.append(result)
             extra: dict[str, Any] = {}
             if pending_watch_notice is not None:

@@ -95,6 +95,27 @@ const cancelButton = () => container.querySelector<HTMLButtonElement>('[data-app
 
 // ── Component contract ─────────────────────────────────────────────────────
 
+test('both approval stages group by store id, including generated and manual demo items', () => {
+  const lines = [
+    { sku_id: 'SKU-00000032', name: 'A', quantity: 1, unit_price_minor: 1000, subtotal_minor: 1000 },
+    ...['demo-store', 'shop-b'].map(id => ({
+      sku_id: 'SKU-M' + id, name: 'B', quantity: 1, unit_price_minor: 29900, subtotal_minor: 29900,
+      attributes: { 商户: id, 店铺: '星河店' },
+    })),
+  ];
+  root = createRoot(container);
+  for (const approval of [orderApproval({ lines }), payApproval({ lines })]) {
+    act(() => root!.render(<ApprovalCard approval={approval} status="active" busy={false}
+      now={Date.now()} isEn={false} onConfirm={() => {}} onCancel={() => {}} />));
+    const summary = container.querySelector('[data-seller-summary]');
+    expect(summary?.textContent).toContain('按店铺列出小计');
+    expect(Array.from(summary!.querySelectorAll('p'), p => p.textContent)).toEqual([
+      '星河店 · demo-store¥309.00', '星河店 · shop-b¥299.00',
+    ]);
+    expect(container.querySelector('[data-approval-total]')?.textContent).toBe('¥608.00');
+  }
+});
+
 test('the card renders server-owned line items, total and countdown', () => {
   const now = Date.parse('2026-11-11T00:00:00Z');
   const approval = orderApproval({ expires_at: '2026-11-11T00:04:00Z' });

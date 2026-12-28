@@ -887,3 +887,60 @@ class TestToolLayerGate:
         assert result.success is True
         active = await service.active(OWNER)
         assert active is not None and active.stage == "awaiting_payment"
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "不要加入购物车并结算",
+        "加入购物车并结算？",
+        "怎么加入购物车并结算",
+        "加入购物车并结算，取消报价",
+        "如果加入购物车并结算，会多少钱？",
+        "加入购物车，先不结算",
+        "add this to cart and check out later",
+    ],
+)
+def test_combined_quote_requires_explicit_checkout(message):
+    from app.services.commerce.conversation import quote_after_cart_edit
+
+    assert not quote_after_cart_edit(message)
+
+
+async def test_checkout_after_cart_mutation_is_turn_and_version_bound(shop):
+    from app.services.commerce.tools import create_commerce_tools
+
+    service, _ = shop
+    start = await service.start(OWNER)
+    message = "请把 ANC-02 一件加入购物车并结算，等我确认再下单。"
+    views = []
+    registry = create_commerce_tools(service, OWNER, views, start, user_message=message)
+    added = await registry.execute(
+        "commerce:update_cart_lines",
+        {"lines": [{"sku_id": "ANC-02", "quantity": 1}], "expected_version": start.version},
+        user_id=OWNER,
+    )
+    assert added.success, added.message
+    cart = views[-1]
+    from app.services.commerce.tools import planner_snapshot
+
+    snapshot = planner_snapshot(cart)
+    assert snapshot["version"] == cart.version
+    assert all("cart_version" not in b["cart"] for b in snapshot["blocks"] if b["type"] == "cart")
+    other = create_commerce_tools(service, OWNER, [], cart, user_message=message)
+
+    async def prepare(tools, version):
+        return await tools.execute(
+            "commerce:prepare_checkout", {"expected_version": version}, user_id=OWNER
+        )
+
+    assert not (await prepare(other, cart.version)).success
+    assert not (await prepare(registry, start.version)).success
+    assert (await prepare(registry, cart.version)).success
+    assert views[-1].stage == "quoted" and views[-1].approval.action == "confirm_order"
+    assert staged_transaction_step(message, "quoted") is None
+    assert staged_transaction_step(message, "awaiting_payment") is None
+    assert (
+        staged_transaction_step("请按刚才两家店各一台的购物车生成结算报价，先不要下单。", "cart")
+        == "checkout"
+    )

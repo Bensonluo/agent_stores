@@ -63,7 +63,7 @@ function Bi({
 
 type EntryKind = "chat" | "shop" | "support";
 
-export function StoreLanding() {
+export function StoreLanding({ demoShop = false }: { demoShop?: boolean }) {
   const { setLocale } = useLanguage();
   // The chat island lifts its health-probe verdict here; the header badge
   // renders the real state instead of a hardcoded "online".
@@ -117,6 +117,9 @@ export function StoreLanding() {
                 >
                   {copy.nav.code}
                 </a>
+                <a className={styles.merchantLink} href={`${process.env.NEXT_PUBLIC_BASE_PATH ?? ""}/merchant/${demoShop ? "?demo=1" : ""}`}>
+                  {demoShop ? (locale === "zh" ? "返回工作台" : "Back to store") : copy.nav.merchant}
+                </a>
               </>
             )}
           </Bi>
@@ -124,6 +127,7 @@ export function StoreLanding() {
       </nav>
 
       <main>
+      {demoShop && <Bi as="p" className={styles.demoNotice}>{(_, locale) => locale === "zh" ? "演示店铺 · 买家视角　订单仅在本次体验中可见。付款后可返回工作台处理订单。" : "Demo shop · Buyer view. Only this demo can see these orders. Return to the workspace after checkout."}</Bi>}
       <section className={styles.hero} id="demo">
         <div className={`${styles.wrap} ${styles.workbench}`}>
           <header className={styles.intro}>

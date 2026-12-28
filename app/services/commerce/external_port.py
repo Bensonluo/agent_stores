@@ -95,6 +95,7 @@ from app.models.schemas.commerce import (
     PaymentSnapshot,
     QuoteSnapshot,
     RefundSnapshot,
+    ReturnRequest,
 )
 from app.services.commerce.port import (
     CommerceSort,
@@ -120,6 +121,8 @@ class ExternalCommercePort:
     """Typed HTTP client for the internal commerce provider (no local fallback)."""
 
     mode: str = "external"
+
+    isolated_demo = False
 
     def __init__(
         self,
@@ -448,6 +451,17 @@ class ExternalCommercePort:
             f"/commerce/orders/{url_quote(order_id, safe='')}/refund",
             model=RefundSnapshot,
             json_body={"owner_user_id": owner_user_id, "request_key": request_key},
+        )
+
+    async def request_return(
+        self, owner_user_id: int, order_id: str, body: ReturnRequest
+    ) -> OrderSnapshot:
+        return await self._call(
+            "POST",
+            f"/commerce/orders/{url_quote(order_id, safe='')}/returns",
+            model=OrderSnapshot,
+            params={"owner_user_id": owner_user_id},
+            json_body=body.model_dump(),
         )
 
     async def get_order(self, owner_user_id: int, order_id: str) -> OrderSnapshot:

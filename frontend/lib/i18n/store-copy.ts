@@ -19,7 +19,7 @@ export interface CopySegment {
 }
 
 export interface StoreCopy {
-  nav: { demo: string; trust: string; service: string; code: string };
+  nav: { demo: string; trust: string; service: string; merchant: string; code: string };
   toggle: { toEn: string; toZh: string };
   hero: {
     kicker: string;
@@ -64,6 +64,7 @@ const zh: StoreCopy = {
     trust: '购物流程',
     service: '售后帮助',
     code: '开源代码',
+    merchant: '商户工作台',
   },
   toggle: { toEn: 'EN', toZh: '中文' },
   hero: {
@@ -126,7 +127,7 @@ const zh: StoreCopy = {
       },
       {
         title: '申请模拟退款',
-        body: '已付款订单支持整单模拟退款。核对金额并确认后办理。',
+        body: '在订单中查看可用的退款方式。按店售后开放时，可以单独选择一家店申请。',
       },
       {
         title: '登记人工协助',
@@ -158,6 +159,7 @@ const en: StoreCopy = {
     trust: 'How it works',
     service: 'Support',
     code: 'Source code',
+    merchant: 'Merchant workspace',
   },
   toggle: { toEn: 'EN', toZh: '中文' },
   hero: {
@@ -220,7 +222,7 @@ const en: StoreCopy = {
       },
       {
         title: 'Request a simulated refund',
-        body: 'Paid orders support simulated full-order refunds after you review and confirm the amount.',
+        body: 'Review refund options on your order. When available, request a return for just one store.',
       },
       {
         title: 'Request human assistance',

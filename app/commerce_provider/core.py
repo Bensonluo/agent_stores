@@ -31,7 +31,9 @@ from app.commerce_provider.errors import (
     ProviderUnknownError,
 )
 from app.commerce_provider.faults import FaultController
+from app.commerce_provider.inventory import canonical, eligible, product
 from app.commerce_provider.minting import allowed_domains, validate_proposal
+from app.commerce_provider.sellers import breakdown, split
 from app.commerce_provider.storage import Database
 from app.models.schemas.commerce import (
     CartLine,
@@ -119,7 +121,9 @@ class CommerceProviderCore:
             )
         return None
 
-    async def _expire_reservations(self, order_id: str | None = None) -> None:
+    async def _expire_reservations(
+        self, order_id: str | None = None, *, check_request: str | None = None
+    ) -> _Receipt | None:
         now = to_iso(self.clock())
         query = (
             "SELECT o.order_id, o.created_at, r.expires_at FROM orders o "
@@ -133,11 +137,21 @@ class CommerceProviderCore:
             "ORDER BY o.created_at, o.order_id LIMIT ?"
         )
         params = (self.reservation_ttl_seconds, now, order_id, order_id, EXPIRY_BATCH_SIZE)
-        due = await self.database.read(
-            lambda connection: connection.execute(query, params).fetchone() is not None
-        )
+
+        # Reuse the read connection for the idempotency preflight. A writer
+        # still checks the key again under BEGIN IMMEDIATE before any mutation.
+        def preflight(connection: sqlite3.Connection) -> tuple[bool, _Receipt | None]:
+            due = connection.execute(query, params).fetchone() is not None
+            receipt = (
+                self._fetch_receipt(connection, check_request)
+                if check_request is not None
+                else None
+            )
+            return due, receipt
+
+        due, receipt = await self.database.read(preflight)
         if not due:
-            return
+            return receipt
 
         def expire(connection: sqlite3.Connection) -> None:
             for row in connection.execute(query, params).fetchall():
@@ -164,6 +178,7 @@ class CommerceProviderCore:
                 self._release_stock(connection, identifier, now)
 
         await self.database.write(expire)
+        return receipt
 
     @staticmethod
     def _release_stock(connection: sqlite3.Connection, order_id: str, now: str) -> None:
@@ -226,13 +241,12 @@ class CommerceProviderCore:
         work: Callable[[sqlite3.Connection, bool], dict[str, Any]],
     ) -> dict[str, Any]:
         self._require_owner(owner)
-        await self._expire_reservations()
+        receipt = await self._expire_reservations(check_request=request_key)
         digest = request_hash({"kind": kind, "arguments": arguments})
 
         def read_receipt(connection: sqlite3.Connection) -> _Receipt | None:
             return self._fetch_receipt(connection, request_key)
 
-        receipt = await self.database.read(read_receipt)
         if receipt is not None:
             replay = self._replay_or_conflict(receipt, owner, kind, digest)
             if replay is not None:
@@ -287,8 +301,9 @@ class CommerceProviderCore:
         return result
 
     # --- catalog ------------------------------------------------------------
-    async def _stock_deltas(self) -> dict[str, int]:
+    async def _search_snapshot(self) -> tuple[dict[str, int], list[sqlite3.Row]]:
         cached = self._stock_delta_cache
+        offers: list[sqlite3.Row] = []
 
         def work(connection: sqlite3.Connection) -> tuple[int, dict[str, int]]:
             # Both reads must use one SQLite snapshot: the generation and the
@@ -299,27 +314,28 @@ class CommerceProviderCore:
                     "SELECT generation FROM stock_generation WHERE singleton = 1"
                 ).fetchone()["generation"]
             )
+            offers.extend(
+                connection.execute(
+                    "SELECT * FROM merchant_products WHERE listed=1 ORDER BY rowid DESC LIMIT 1000"
+                )
+            )
             if cached is not None and cached[0] == generation:
                 return cached
             rows = connection.execute(
-                "SELECT sku_id, COALESCE(SUM(delta), 0) AS total FROM ("
-                "SELECT sku_id, delta FROM stock_deltas UNION ALL "
-                "SELECT sku_id, delta FROM stock_releases) GROUP BY sku_id"
+                "SELECT sku_id, SUM(delta) AS total FROM stock_movements_v GROUP BY sku_id"
             ).fetchall()
             return generation, {str(row["sku_id"]): int(row["total"]) for row in rows}
 
         snapshot = await self.database.read(work)
         self._stock_delta_cache = snapshot
-        return snapshot[1]
+        return snapshot[1], offers
 
     def _deltas_for(self, connection: sqlite3.Connection, sku_ids: list[str]) -> dict[str, int]:
         if not sku_ids:
             return {}
         placeholders = ",".join("?" for _ in sku_ids)
         rows = connection.execute(
-            "SELECT sku_id, COALESCE(SUM(delta), 0) AS total FROM ("
-            "SELECT sku_id, delta FROM stock_deltas UNION ALL "
-            "SELECT sku_id, delta FROM stock_releases) "
+            "SELECT sku_id, SUM(delta) AS total FROM stock_movements_v "
             f"WHERE sku_id IN ({placeholders}) GROUP BY sku_id",
             sku_ids,
         ).fetchall()
@@ -337,7 +353,7 @@ class CommerceProviderCore:
     ) -> CatalogPage:
         self._require_owner(owner_user_id)
         await self._expire_reservations()
-        deltas = await self._stock_deltas()
+        deltas, offers = await self._search_snapshot()
         return await asyncio.to_thread(
             self.catalog.search,
             query=query,
@@ -346,6 +362,9 @@ class CommerceProviderCore:
             page_size=page_size,
             page_token=page_token,
             stock_deltas=deltas,
+            merchant_items=eligible(
+                offers, self.catalog, query, filters or CatalogFilters(), deltas
+            ),
         )
 
     async def catalog_categories(
@@ -374,22 +393,19 @@ class CommerceProviderCore:
 
     async def get_product(self, owner_user_id: int, sku_id: str) -> CatalogItem:
         self._require_owner(owner_user_id)
-        n = self.catalog.parse_sku_id(sku_id)
-        if n is None:
-            raise ProviderNotFoundError("模拟商品不存在")
+        sku_id = canonical(sku_id)
         await self._expire_reservations()
 
-        def work(connection: sqlite3.Connection) -> int:
-            row = connection.execute(
-                "SELECT COALESCE(SUM(delta), 0) AS total FROM ("
-                "SELECT sku_id, delta FROM stock_deltas UNION ALL "
-                "SELECT sku_id, delta FROM stock_releases) WHERE sku_id = ?",
-                (sku_id,),
-            ).fetchone()
-            return int(row["total"]) if row is not None else 0
+        def work(connection: sqlite3.Connection) -> CatalogItem:
+            connection.execute("BEGIN")
+            return product(
+                connection,
+                self.catalog,
+                sku_id,
+                self._deltas_for(connection, [sku_id]).get(sku_id, 0),
+            )
 
-        delta = await self.database.read(work)
-        return await asyncio.to_thread(self.catalog.materialize, n, delta)
+        return await self.database.read(work)
 
     # --- dynamic categories -------------------------------------------------
     @staticmethod
@@ -616,17 +632,15 @@ class CommerceProviderCore:
     def _validated_lines(
         self, connection: sqlite3.Connection, selections: list[CartLineSelection]
     ) -> list[CartLine]:
-        deltas = self._deltas_for(connection, [line.sku_id for line in selections])
+        deltas = self._deltas_for(connection, [canonical(line.sku_id) for line in selections])
         validated: list[CartLine] = []
         seen: set[str] = set()
         for selection in selections:
-            n = self.catalog.parse_sku_id(selection.sku_id)
-            if n is None:
-                raise ProviderNotFoundError("模拟商品不存在")
-            if selection.sku_id in seen:
+            sku = canonical(selection.sku_id)
+            if sku in seen:
                 raise ProviderRejectedError("购物车存在重复商品行")
-            seen.add(selection.sku_id)
-            item = self.catalog.materialize(n, deltas.get(selection.sku_id, 0))
+            seen.add(sku)
+            item = product(connection, self.catalog, sku, deltas.get(sku, 0))
             if selection.quantity > item.max_order_quantity:
                 raise ProviderRejectedError(
                     f"模拟商品 {item.sku_id} 单笔限购 {item.max_order_quantity} 件"
@@ -853,6 +867,19 @@ class CommerceProviderCore:
                     to_iso(now),
                 ),
             )
+            for line in current_lines:
+                seller = connection.execute(
+                    "SELECT store_id,revision FROM merchant_products WHERE sku_id=?", (line.sku_id,)
+                ).fetchone()
+                connection.execute(
+                    "INSERT INTO quote_sellers VALUES (?,?,?,?)",
+                    (
+                        quote.quote_id,
+                        line.sku_id,
+                        seller["store_id"] if seller else "demo-store",
+                        seller["revision"] if seller else 0,
+                    ),
+                )
             return quote.model_dump(mode="json")
 
         result = await self._mutate(
@@ -902,6 +929,7 @@ class CommerceProviderCore:
                 "status, created_at, updated_at) VALUES (?, ?, ?, ?, 'CNY', 'awaiting_payment', ?, ?)",
                 (order_id, owner_user_id, quote_id, total, now, now),
             )
+            split(connection, quote_id, order_id, stored_lines)
             consumed = connection.execute(
                 "UPDATE quotes SET status = 'consumed', order_id = ? "
                 "WHERE quote_id = ? AND status = 'open'",
@@ -926,6 +954,7 @@ class CommerceProviderCore:
                 (order_id, to_iso(deadline)),
             )
             return OrderSnapshot(
+                seller_orders=breakdown(connection, order_id),
                 order_id=order_id,
                 quote_id=quote_id,
                 total_minor=total,
@@ -944,6 +973,7 @@ class CommerceProviderCore:
         await self._expire_reservations(order_id)
 
         def work(connection: sqlite3.Connection) -> dict[str, Any]:
+            connection.execute("BEGIN")
             row = connection.execute(
                 "SELECT o.order_id, o.owner_user_id, o.quote_id, o.total_minor, o.currency, "
                 "o.status, o.status AS order_status, o.created_at AS order_created_at, "
@@ -956,6 +986,7 @@ class CommerceProviderCore:
             return {
                 "order_id": str(row["order_id"]),
                 "quote_id": str(row["quote_id"]),
+                "seller_orders": breakdown(connection, order_id),
                 "total_minor": int(row["total_minor"]),
                 "currency": "CNY",
                 "status": str(row["status"]),
@@ -1108,6 +1139,14 @@ class CommerceProviderCore:
                 }
             if status != "paid":
                 raise ProviderRejectedError("只有已支付订单可以退款")
+            if connection.execute(
+                """SELECT 1 FROM seller_orders s
+                LEFT JOIN seller_returns r USING(sub_id) LEFT JOIN seller_state f USING(sub_id)
+                WHERE order_id=? AND (r.status IN ('requested','returning','refunded')
+                OR f.fulfillment IN ('shipped','completed')) LIMIT 1""",
+                (order_id,),
+            ).fetchone():
+                raise ProviderRejectedError("请在购买状态中按店铺处理售后")
             now = to_iso(self.clock())
             connection.execute(
                 "UPDATE payments SET status = 'refunded', updated_at = ? WHERE payment_id = ?",

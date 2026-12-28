@@ -236,3 +236,34 @@ def test_support_refund_tool_reroutes_store_order_ids():
     result = mock_refund({"order_id": "o_74f96d1a916345efb51d2336102a03dd", "user_id": 1})
     assert result["status"] == "reroute"
     assert "commerce_refund_order" in result["message"]
+
+
+async def test_recent_order_verifies_seller_refunds_before_reporting_net(shop, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from app.config.settings import settings
+    from app.models.schemas.commerce import SellerOrder
+    from app.services.commerce.external_port import ExternalCommercePort
+    from app.services.commerce.timeline import recent_order_summary
+
+    service, maker, _, port = shop
+    view = await paid_journey(service)
+    order = await port.get_order(1, await order_id_for(maker, view.purchase_id))
+    sellers = [
+        SellerOrder(store_id="a", sub_id="s1", total_minor=100, after_sale="refunded"),
+        SellerOrder(store_id="b", sub_id="s2", total_minor=order.total_minor - 100),
+    ]
+    external = AsyncMock(spec=ExternalCommercePort)
+    external.get_status.side_effect = port.get_status
+    external.get_order.return_value = order.model_copy(update={"seller_orders": sellers})
+    monkeypatch.setattr(settings, "MERCHANT_ENABLED", True)
+    monkeypatch.setattr(service, "port", external)
+    net = f"¥{(order.total_minor - 100) / 100:.2f}"
+    assert f"已退 ¥1.00 · 退款后实付 {net}" in await recent_order_summary(service, 1, english=False)
+    assert f"Refunded ¥1.00 · Net paid {net}" in await recent_order_summary(
+        service, 1, english=True
+    )
+    sellers[0].total_minor += 1
+    assert "状态未核实" in await recent_order_summary(service, 1, english=False)
+    external.get_order.side_effect = TimeoutError
+    assert "status unverified" in await recent_order_summary(service, 1, english=True)

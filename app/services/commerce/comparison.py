@@ -45,6 +45,8 @@ def _project(selected: list[CatalogItem], attribute_keys: list[str]) -> dict[str
                 "name": item.name,
                 "unit_price_minor": item.unit_price_minor,
                 "currency": item.currency,
+                "available_quantity": item.available_quantity,
+                **({"store_id": item.attributes["商户"]} if "商户" in item.attributes else {}),
                 "attributes": attributes,
                 "unknown": [
                     key

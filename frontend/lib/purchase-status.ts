@@ -5,7 +5,12 @@ export interface PurchaseLine { sku_id: string; name: string; quantity: number; 
 export interface PurchaseCart { lines: PurchaseLine[]; subtotal_minor: number }
 export interface PurchaseQuote extends PurchaseCart { shipping_minor: number; total_minor: number; expires_at: string }
 export interface PurchasePayment { order_id: string; payment_id: string | null; status: string; total_minor: number }
+export interface SellerProgress {
+  sub_id:string; store_id:string; total_minor:number; revision:number;
+  fulfillment:string; after_sale:string; carrier?:string; tracking?:string; rejection?:string;
+}
 export interface PurchaseStatus {
+  sellers?:SellerProgress[]; returnsEnabled?:boolean; sellerUnavailable?:boolean;
   purchase_id: string; version: number; stage: string; shopping: ShoppingView;
   cart: PurchaseCart | null; quote: PurchaseQuote | null; payment: PurchasePayment | null;
   status_message: string | null; approval: CommerceApproval | null;

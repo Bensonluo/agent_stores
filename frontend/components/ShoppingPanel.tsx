@@ -4,7 +4,7 @@ import type { CartPreview, FitHint, ShoppingBundle, ShoppingView } from '@/lib/s
 import type { SourceCitation } from '@/lib/api';
 import { hasPolicyCitation, PolicyChecks } from './PolicyChecks';
 import { useId, useState } from 'react';
-import { attributeLabel, attributeValue, productVariant } from '@/lib/product-variant';
+import { attributeLabel, attributeValue, productVariant, sellerLabel } from '@/lib/product-variant';
 
 const labels = {
   goal: ['购买目的', 'Goal'], budget: ['预算', 'Budget'], budget_scope: ['预算范围', 'Budget scope'], must_have: ['必要条件', 'Must have'],
@@ -121,7 +121,8 @@ export function ShoppingPanel({ view, isEn, stale, canRefresh = true, policyStal
   const itemLabel = (sku: string, name: string, attributes?: Record<string, string>) => {
     const item = view.items.find(entry => entry.sku_id === sku);
     const variant = productVariant(attributes, sku, isEn);
-    return `${name} · ${variant === sku ? productVariant(item?.attributes, sku, isEn) : variant}`;
+    const seller = sellerLabel(attributes ?? item?.attributes, sku);
+    return `${name}${seller ? " · " + seller : ""} · ${variant === sku ? productVariant(item?.attributes, sku, isEn) : variant}`;
   };
   const replacement = view.replacement_preview;
   const scope = view.context?.fields.budget_scope;
@@ -162,6 +163,7 @@ export function ShoppingPanel({ view, isEn, stale, canRefresh = true, policyStal
         {view.context?.fields.must_have && <p className="mt-1 text-xs font-medium" role="note">{isEn ? 'Not every requirement has been verified. Check each item against: ' : '尚未逐项核实所有必要条件，请核对商品是否符合：'}{view.context.fields.must_have.value}</p>}
         <div className="mt-2 grid gap-2" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(min(14rem, 100%), 1fr))" }}>
           {view.items.map((item, index) => {
+            const compared = view.comparison.find(entry => entry.sku_id === item.sku_id);
             const conflicts = item.requirement_conflicts ?? [];
             const mapped = item.requirement_conditions ?? [];
             const matches = mapped.filter(check => check.allowed_values.some(value =>
@@ -176,7 +178,14 @@ export function ShoppingPanel({ view, isEn, stale, canRefresh = true, policyStal
             const showQuantityError = invalidQuantity && limit > 0 && !item.snapshot_inconsistent && !stale;
             const replaceLimit = view.cart_lines.find(line => line.sku_id === oldSkus[item.sku_id])?.quantity ?? 0;
             return <article key={item.sku_id} className={`min-w-0 rounded-md border p-2 ${conflicts.length ? 'border-amber-500 bg-amber-50 dark:bg-amber-950/30' : 'border-border'}`} data-shopping-item={item.sku_id} data-requirement-state={evidence}>
+            {view.comparison.length > 0 && !item.snapshot_inconsistent &&
+              <p className={compared ? 'mb-1 w-fit rounded bg-indigo-100 px-1.5 py-0.5 text-xs font-semibold text-indigo-950 dark:bg-indigo-950 dark:text-indigo-200' : 'mb-1 text-xs text-muted-foreground'}>
+                {compared
+                  ? (isEn ? `In this comparison · ${item.available_quantity} in stock` : `本次比价 · 可售 ${item.available_quantity} 件`)
+                  : (isEn ? 'Other candidate' : '其他候选')}
+              </p>}
             <p className="break-words font-medium">{index + 1}. {item.name}</p>
+            {sellerLabel(item.attributes, item.sku_id) && <p className="break-words text-xs text-muted-foreground">{isEn ? 'Sold by' : '销售店铺'} · {sellerLabel(item.attributes, item.sku_id)}</p>}
             {evidence === 'unverified' && <p className="mt-1 rounded bg-muted px-2 py-1 text-xs">
               {isEn ? 'Requirement match unverified' : '必要条件待核实'}
             </p>}
@@ -210,13 +219,13 @@ export function ShoppingPanel({ view, isEn, stale, canRefresh = true, policyStal
             {!item.snapshot_inconsistent && <p className="mt-1 font-medium">{price(item.unit_price_minor)}</p>}
             {!item.snapshot_inconsistent && view.context?.budget_minor !== undefined && item.unit_price_minor > view.context.budget_minor &&
               <p role="note" className="mt-1 text-xs font-medium text-amber-700 dark:text-amber-300">{isEn ? 'Above your stated budget; adjust the budget before adding this item.' : '超出当前预算，需调整预算后才能加入方案。'}</p>}
-            {!item.snapshot_inconsistent && view.comparison.find(entry => entry.sku_id === item.sku_id) && <div className="mt-1 text-xs">
+            {!item.snapshot_inconsistent && compared && <div className="mt-1 text-xs">
               <p className="font-medium">{isEn ? 'Details for your comparison' : '与你的需求相关'}</p>
-              {view.comparison.find(entry => entry.sku_id === item.sku_id)!.attributes.map(attribute => <p key={attribute.name}>{attributeLabel(attribute.name, isEn)}: {attributeValue(attribute.value, isEn)}</p>)}
-              {view.comparison.find(entry => entry.sku_id === item.sku_id)!.unknown.map(key => <p key={key} className="text-muted-foreground">{attributeLabel(key, isEn)}: {isEn ? 'Not provided' : '未提供'}</p>)}
+              {compared.attributes.map(attribute => <p key={attribute.name}>{attributeLabel(attribute.name, isEn)}: {attributeValue(attribute.value, isEn)}</p>)}
+              {compared.unknown.map(key => <p key={key} className="text-muted-foreground">{attributeLabel(key, isEn)}: {isEn ? 'Not provided' : '未提供'}</p>)}
             </div>}
             {!item.snapshot_inconsistent && <dl className="mt-1 space-y-0.5 text-xs text-muted-foreground">
-              {Object.entries(item.attributes).filter(([key]) => !view.comparison.find(entry => entry.sku_id === item.sku_id)?.attributes.some(attribute => attribute.name === key)).map(([key, value]) => <div key={key} className="flex gap-1 break-words"><dt>{attributeLabel(key, isEn)}:</dt><dd>{attributeValue(value, isEn)}</dd></div>)}
+              {Object.entries(item.attributes).filter(([key]) => !compared?.attributes.some(attribute => attribute.name === key)).map(([key, value]) => <div key={key} className="flex gap-1 break-words"><dt>{attributeLabel(key, isEn)}:</dt><dd>{attributeValue(value, isEn)}</dd></div>)}
               {showQuantityError && onPreview
                 ? <div id={`${quantityId}-${index}`} role="status" className="text-amber-700 dark:text-amber-300">
                     {isEn ? `Enter a whole number from 1 to ${limit}.` : `请输入 1 到 ${limit} 之间的整数。`}

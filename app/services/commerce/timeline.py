@@ -29,6 +29,7 @@ from pydantic import ValidationError as PydanticValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.config.settings import settings
 from app.core.exceptions import ValidationError
 from app.models.database.commerce import (
     PurchaseConfirmation,
@@ -42,6 +43,7 @@ from app.models.schemas.commerce import (
     QuoteSnapshot,
     RefundSnapshot,
 )
+from app.services.commerce.external_port import ExternalCommercePort
 from app.services.commerce.mock_port import as_utc, utc_now
 from app.services.dialogue.tools import ToolDefinition, ToolRegistry
 
@@ -112,22 +114,48 @@ async def recent_order_summary(
         "processing": ("processing", "处理中"),
     }
 
+    def line_label(line: dict) -> str:
+        attrs = line.get("attributes")
+        store = attrs.get("商户") if isinstance(attrs, dict) else None
+        prefix = f"[{store}] " if store else ""
+        return f"{prefix}{line.get('name', '')} × {line.get('quantity', '')}"
+
     async def render(row: PurchaseSession) -> str:
         snapshot = row.quote_snapshot if isinstance(row.quote_snapshot, dict) else {}
         total = snapshot.get("total_minor")
         amount = f"¥{total / 100:.2f}" if type(total) is int else "—"
         names = "、".join(
-            f"{line.get('name', '')} × {line.get('quantity', '')}"
-            for line in snapshot.get("lines", [])[:3]
-            if isinstance(line, dict)
+            line_label(line) for line in snapshot.get("lines", [])[:3] if isinstance(line, dict)
         )
         status = "unverified"
+        refunded = 0
         try:
             async with asyncio.timeout(3):
                 if row.payment_id:
                     payment = await service.port.get_status(owner, row.payment_id)
                     if payment.order_id == row.order_id and payment.total_minor == total:
                         status = payment.status
+                        if (
+                            status == "paid"
+                            and isinstance(service.port, ExternalCommercePort)
+                            and (settings.MERCHANT_ENABLED or service.port.isolated_demo is True)
+                        ):
+                            # A seller refund leaves the parent payment paid.
+                            status = "unverified"
+                            order = await service.port.get_order(owner, row.order_id)
+                            if (
+                                order.order_id == row.order_id
+                                and order.total_minor == total
+                                and order.quote_id == snapshot.get("quote_id")
+                                and order.status == payment.status
+                                and sum(s.total_minor for s in order.seller_orders) == total
+                            ):
+                                status = order.status
+                                refunded = sum(
+                                    s.total_minor
+                                    for s in order.seller_orders
+                                    if s.after_sale == "refunded"
+                                )
                 else:
                     order = await service.port.get_order(owner, row.order_id)
                     if order.total_minor == total and order.quote_id == snapshot.get("quote_id"):
@@ -137,6 +165,14 @@ async def recent_order_summary(
         if status == "unverified":
             status = "status unverified" if english else "状态未核实"
         localized = labels.get(status, (status, status))[0 if english else 1]
+        if refunded and refunded < total:
+            returned = f"¥{refunded / 100:.2f}"
+            net = f"¥{(total - refunded) / 100:.2f}"
+            localized = (
+                f"Partial refund · Refunded {returned} · Net paid {net}"
+                if english
+                else f"部分退款 · 已退 {returned} · 退款后实付 {net}"
+            )
         return f"{row.order_id} · {names} · {amount} · {localized}"
 
     details = await asyncio.gather(*(render(row) for row in rows))

@@ -667,6 +667,11 @@ async def test_same_query_pagination_keeps_provider_order(shop) -> None:
     assert first_call.success
     first = next(block for block in views[-1].blocks if isinstance(block, CatalogBlock))
     assert first.next_page_token is not None
+    pair = [row.sku_id for row in first.items[:2]]
+    compared = await registry.execute(
+        "commerce:compare_products", {"sku_ids": pair, "attribute_keys": ["库存"]}, user_id=1
+    )
+    assert compared.success
 
     second_call = await registry.execute(
         "commerce:search_products",
@@ -681,6 +686,10 @@ async def test_same_query_pagination_keeps_provider_order(shop) -> None:
         item.sku_id for item in first.items
     ]
     assert merged.next_page_token is None
+    assert [row.sku_id for row in views[-1].comparison.items] == pair
+    replacement = await registry.execute("commerce:search_products", {"query": "耳机"}, user_id=1)
+    assert replacement.success
+    assert views[-1].comparison is None
 
 
 async def test_model_overview_uses_bounded_provider_window_and_preserves_raw_paging(shop):

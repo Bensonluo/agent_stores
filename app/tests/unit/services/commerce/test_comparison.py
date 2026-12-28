@@ -82,3 +82,17 @@ async def test_comparison_does_not_mark_catalog_price_and_stock_missing():
     )
     assert result.success
     assert all(entry["unknown"] == ["续航"] for entry in displayed[0]["items"])
+
+
+def test_comparison_preserves_seller_and_actual_stock_even_when_not_spec_keys():
+    first = item("A", 46900, {"商户": "shop-a", "颜色": "白色"})
+    second = item("B", 49900, {"商户": "shop-b", "颜色": "白色"})
+    second.available_quantity = 0
+    pair = compare_selection([first, second], None)
+    for english, stock, empty in [
+        (False, "可售 3 件", "可售 0 件"),
+        (True, "In stock: 3", "In stock: 0"),
+    ]:
+        reply = describe_comparison(pair, english=english)
+        assert "shop-a" in reply and "shop-b" in reply
+        assert stock in reply and empty in reply

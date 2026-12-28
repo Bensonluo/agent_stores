@@ -1,5 +1,23 @@
 """Public storefront capability guidance shared by shopping and support."""
 
+from app.config.settings import settings
+
+
+def store_returns_enabled() -> bool:
+    return bool(
+        settings.MERCHANT_ENABLED
+        and settings.MERCHANT_WRITE_ENABLED
+        and settings.COMMERCE_PROVIDER_MODE == "external"
+        and not settings.COMMERCE_EXTERNAL_PROVIDER_URL
+    )
+
+
+def store_return_help(*, english: bool) -> str:
+    if english:
+        return "Open Recent orders, view the order and request a return for one seller. A request covers that store’s entire portion, not individual items. The seller reviews it."
+    return "在「查看最近订单」中打开这笔订单，选择「申请本店售后」。一次申请覆盖该店子单内的全部商品，由商户审核，暂不支持按件退款。"
+
+
 HIDDEN_PRICE_WATCH_POLICY = (
     "价格提醒目前不对访客开放，不要主动推荐或承诺提供；"
     "历史对话、记忆或通用知识库里关于价格提醒的描述不代表当前功能。"
@@ -18,8 +36,26 @@ PUBLIC_REFUND_POLICY = (
 )
 
 
-def public_capability_overview(*, english: bool) -> str:
+STORE_REFUND_POLICY = store_return_help(english=False) + (
+    "不要把指定某家店的退款当成整单退款。按店售后只能引导访客通过订单卡提交。"
+    "聊天中的整单模拟退款需另行确认，已发货或有在途售后、已按店退款时请使用按店售后。"
+    "无真实物流和资金往来，不要承诺真实退货地址或运费。"
+)
+
+
+if store_returns_enabled():
+    PUBLIC_REFUND_POLICY = STORE_REFUND_POLICY
+
+
+def public_capability_overview(*, english: bool, demo: bool = False) -> str:
     """Keep overview claims tied to the actions the public demo actually supports."""
+    if demo or store_returns_enabled():
+        intro = (
+            "I can compare products, estimate bundles and check simulated orders. Ordering and payment require separate confirmations. No real money or shipping is involved. "
+            if english
+            else "我可以帮你比较商品、试算组合、查看模拟订单。下单和付款需要分别确认，不涉及真实扣款或物流。"
+        )
+        return intro + store_return_help(english=english)
     if english:
         return (
             "I’m the AI assistant for Agent Store. I can help you search and compare products, preview bundles and estimates, "
