@@ -2,7 +2,7 @@
 
 Use the support detector's rules and exemplar matcher before the existing guest
 semantic router. The guest index is separate so catalog labels cannot be emitted
-inside the support dialogue graph. Only fixed exemplars live across requests.
+inside the support dialogue graph. Catalog evidence is always turn-local.
 """
 
 import re
@@ -27,6 +27,7 @@ from app.services.intent.exemplar_store import (
     IntentExemplarStore,
     load_intent_exemplars,
 )
+from app.services.intent.guest_glm import GuestEmbeddings, GuestGLMRecall
 from app.services.intent.multi_intent import (
     is_blocked_request,
     plausible_mixed_request,
@@ -181,14 +182,28 @@ class GuestIntentFunnel:
         return None
 
 
-@lru_cache(maxsize=2)
-def _shared_funnel(use_vectors: bool) -> GuestIntentFunnel:
-    if not use_vectors:
-        return GuestIntentFunnel()
+def guest_entries() -> list[IntentExemplar]:
     entries = load_intent_exemplars(DEFAULT_INTENT_EXEMPLAR_FILE)
+    if entries:
+        entries.append(IntentExemplar(_CATALOG, _CATALOG_EXAMPLES))
+    return entries
+
+
+@lru_cache(maxsize=3)
+def _shared_funnel(provider: str) -> GuestIntentFunnel:
+    entries = guest_entries() if provider != "off" else []
     if not entries:
         return GuestIntentFunnel()
-    entries.append(IntentExemplar(_CATALOG, _CATALOG_EXAMPLES))
+    if provider == "glm" and settings.GLM_API_KEY:
+        return GuestIntentFunnel(
+            GuestGLMRecall(
+                GuestEmbeddings(settings.GLM_API_KEY),
+                entries,
+                settings.GUEST_INTENT_GLM_THRESHOLD,
+                settings.GUEST_INTENT_GLM_MARGIN,
+                settings.INTENT_EXEMPLAR_RETRY_BACKOFF_SECONDS,
+            )
+        )
     return GuestIntentFunnel(
         IntentExemplarStore(
             LocalEmbeddingService("bge-small-zh-v1.5", local_files_only=True),
@@ -200,7 +215,22 @@ def _shared_funnel(use_vectors: bool) -> GuestIntentFunnel:
     )
 
 
-def get_guest_intent_funnel() -> GuestIntentFunnel | None:
+def get_guest_intent_funnel(*, allow_remote: bool = True) -> GuestIntentFunnel | None:
     if not settings.GUEST_INTENT_FUNNEL_ENABLED:
         return None
-    return _shared_funnel(settings.GUEST_INTENT_VECTOR_ENABLED)
+    if not settings.GUEST_INTENT_VECTOR_ENABLED:
+        return _shared_funnel("off")
+    provider = settings.GUEST_INTENT_EMBEDDING_PROVIDER
+    if provider == "auto":
+        provider = "glm" if settings.EMBEDDING_PROVIDER == "glm" else "local"
+    if not allow_remote:
+        provider = "local"
+    if provider == "glm" and not settings.GLM_API_KEY:
+        return _shared_funnel("off")
+    return _shared_funnel(provider)
+
+
+async def close_guest_intent_funnel(funnel: GuestIntentFunnel | None) -> None:
+    if funnel and isinstance(funnel.recall, GuestGLMRecall):
+        _shared_funnel.cache_clear()
+        await funnel.recall.close()

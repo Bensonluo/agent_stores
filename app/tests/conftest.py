@@ -26,6 +26,14 @@ from app.models.database.base import Base
 TEST_DATABASE_URL = "sqlite+aiosqlite:///:memory:"
 
 
+@pytest.fixture(autouse=True)
+def offline_guest_embeddings(monkeypatch):
+    """Keep local .env credentials out of scripted tests and lifespan warmup."""
+    from app.config.settings import settings
+
+    monkeypatch.setattr(settings, "GUEST_INTENT_EMBEDDING_PROVIDER", "local")
+
+
 @pytest.fixture(scope="session")
 def event_loop() -> Generator[asyncio.AbstractEventLoop, None, None]:
     """

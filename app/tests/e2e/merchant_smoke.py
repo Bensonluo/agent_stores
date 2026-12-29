@@ -204,6 +204,8 @@ async def main():
     settings.SECRET_KEY = secrets.token_urlsafe(48)
     settings.MERCHANT_TOKEN = secrets.token_urlsafe()
     settings.MERCHANT_ENABLED = settings.MERCHANT_WRITE_ENABLED = not demo
+    if args.demo_offline or (args.pilot and not args.live_model):
+        settings.GUEST_INTENT_EMBEDDING_PROVIDER = "local"
     settings.COMMERCE_PROVIDER_MODE = "external"
     settings.COMMERCE_EXTERNAL_PROVIDER_URL = ""
     settings.COMMERCE_PROVIDER_TOKEN = token

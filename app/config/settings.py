@@ -483,8 +483,12 @@ class Settings(BaseSettings):
         default=True, description="Try shared support and catalog routing before the guest LLM."
     )
     GUEST_INTENT_VECTOR_ENABLED: bool = Field(
-        default=True, description="Use cached local BGE vectors for guest routing only."
+        default=True, description="Use exemplar recall for guest routing only."
     )
+    # Auto reuses the configured GLM embedding provider. Other providers keep offline BGE.
+    GUEST_INTENT_EMBEDDING_PROVIDER: Literal["auto", "local", "glm"] = "auto"
+    GUEST_INTENT_GLM_THRESHOLD: float = Field(default=0.68, ge=0, le=1)
+    GUEST_INTENT_GLM_MARGIN: float = Field(default=0.05, ge=0, le=1)
 
     # Intent exemplar recall (funnel layer 2: vector recall between rules
     # and the LLM leg). Default off: enable after the intent golden set passes.

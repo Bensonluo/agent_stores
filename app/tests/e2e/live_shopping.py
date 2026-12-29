@@ -191,7 +191,7 @@ def install(app, sessions, url, token, *, offline=False, client=None):
         coordinator,
         persister,
         provider=llm,
-        intent_funnel=get_guest_intent_funnel(),
+        intent_funnel=get_guest_intent_funnel(allow_remote=not offline),
         coverage_recorder=SqlCommerceCoverageRecorder(CommerceTaxonomyRegistry(sessions)),
     )
     identity = GuestIdentityService(sessions)

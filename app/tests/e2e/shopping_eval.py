@@ -177,7 +177,7 @@ async def store(live, root, offers, *, restock=False):
                             start = perf_counter()
                             ready = await funnel.warmup()
                             print(
-                                "Local vector index",
+                                "Guest vector index",
                                 ready,
                                 round((perf_counter() - start) * 1000, 2),
                                 "ms",

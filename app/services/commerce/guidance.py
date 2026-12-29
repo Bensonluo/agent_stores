@@ -1,10 +1,18 @@
 """Bounded, advisory merchandising hints. Never authorize writes or relax a filter."""
 
 import re
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from app.models.schemas.commerce import CatalogCategory, CatalogFilters, RankingHint
+from app.models.schemas.commerce import (
+    CatalogCategory,
+    CatalogFilters,
+    CatalogTaxonomy,
+    RankingHint,
+)
 from app.services.commerce.shopping_needs import _saved
+
+if TYPE_CHECKING:
+    from app.services.commerce.service import PurchaseService
 
 # Only add a soft mapping if the corresponding axis exists in this catalog.
 # Numeric specifications and model-supplied mappings take precedence.
@@ -150,18 +158,16 @@ async def explain_empty(service, owner, view, query, filters):
 class TurnCatalog:
     """One per request. Never cache price, stock, failed reads or another visitor's data."""
 
-    def __init__(self, service, owner):
+    def __init__(self, service: "PurchaseService", owner: int) -> None:
         self.service = service
         self.owner = owner
-        self.full = None
+        self.full: CatalogTaxonomy | None = None
         self.previous_category: str | None = None
 
-    async def read(self, ids=None):
-        from app.models.schemas.commerce import CatalogTaxonomy
-
-        if self.full is None and not ids:
-            self.full = await self.service.discover_catalog(self.owner)
+    async def read(self, ids: set[str] | None = None) -> CatalogTaxonomy:
         if not ids:
+            if self.full is None:
+                self.full = await self.service.discover_catalog(self.owner)
             return self.full
         if self.full:
             found = [c for c in self.full.categories if c.category_id in ids]
@@ -169,7 +175,7 @@ class TurnCatalog:
                 return CatalogTaxonomy(categories=found)
         return await self.service.discover_catalog(self.owner, category_ids=ids)
 
-    async def brief(self, message, *, require_cue=True):
+    async def brief(self, message: str, *, require_cue: bool = True) -> dict[str, Any] | None:
         import asyncio
 
         if require_cue and not re.search(

@@ -100,6 +100,15 @@ class GLMEmbeddingService(EmbeddingServiceBase):
     def _auth_headers(self) -> dict[str, str]:
         return {"Authorization": _generate_token(self.api_key)}
 
+    async def _request_batch(self, batch: list[str]) -> httpx.Response:
+        response = await self.client.post(
+            "embeddings",
+            json={"model": self.model, "input": batch},
+            headers=self._auth_headers(),
+        )
+        response.raise_for_status()
+        return response
+
     async def embed(self, texts: list[str]) -> EmbeddingResult:
         """
         Generate embeddings for a list of texts using GLM API.
@@ -127,13 +136,7 @@ class GLMEmbeddingService(EmbeddingServiceBase):
             for start in range(0, len(texts), _MAX_BATCH_ITEMS):
                 batch = texts[start : start + _MAX_BATCH_ITEMS]
 
-                response = await self.client.post(
-                    "embeddings",
-                    json={"model": self.model, "input": batch},
-                    headers=self._auth_headers(),
-                )
-                response.raise_for_status()
-
+                response = await self._request_batch(batch)
                 data = response.json()
 
                 # Extract embeddings from response

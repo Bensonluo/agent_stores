@@ -77,18 +77,20 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             name="document-ingestion",
         )
 
-    # Local embedding initialization may take seconds. The semantic router
+    # Embedding initialization may take seconds. The semantic router
     # remains available while the worker loads the optional index.
-    from app.services.intent.guest_funnel import get_guest_intent_funnel
+    from app.services.intent.guest_funnel import close_guest_intent_funnel, get_guest_intent_funnel
 
     funnel = get_guest_intent_funnel()
     warmup = asyncio.create_task(funnel.warmup(), name="guest-intents") if funnel else None
-    yield
-    # Shutdown
-    if warmup is not None:
-        warmup.cancel()
-        with suppress(asyncio.CancelledError):
-            await warmup
+    try:
+        yield
+    finally:
+        if warmup is not None:
+            warmup.cancel()
+            with suppress(asyncio.CancelledError):
+                await warmup
+        await close_guest_intent_funnel(funnel)
     if hasattr(app.state, "demo_rooms"):
         await app.state.demo_rooms.close()
     logger.info("Shutting down RAG Chatbot")
