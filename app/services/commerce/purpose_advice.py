@@ -29,6 +29,7 @@ from app.services.commerce.catalog_constraints import (
     BundleCeiling,
     CatalogNeed,
     catalog_bundle_needs,
+    setup_requirements,
 )
 from app.services.dialogue.tools import ToolDefinition, ToolRegistry
 
@@ -61,6 +62,7 @@ _ACK = re.compile(
     re.I,
 )
 _REVISE = re.compile(
+    r"改回|改为|换回|换为|必须|只接受|一定要|不限|取消.{0,12}要求|放宽|\b(?:must|require|change to|switch to)\b|"
     r"改成|改到|换成|换一|调整|还是需要|重新考虑|可以加上|加回来|预算|便宜|贵了|减少|省钱|去掉|不需要|不想要|不用|不要|除去|排除|不考虑|已有|已经有|我有|换个|同店|跨店|同一家|另一套|再配|instead|already have|cheaper|without|replace|budget|same (?:store|seller|shop)",
     re.I,
 )
@@ -318,13 +320,13 @@ def _safe_phrase(text):
     return value
 
 
-async def suggestions(port, owner, plan, catalog, amount, policy):
+async def suggestions(port, owner, plan, catalog, amount, policy, requirements):
     lines = [
         Line(
             CatalogNeed(
                 p.category_id,
                 1,
-                {"类型": p.subtype} if p.subtype else {},
+                ({"类型": p.subtype} if p.subtype else {}) | requirements.get(p.category_id, {}),
                 category_name=catalog[p.category_id].name,
             )
         )
@@ -360,7 +362,9 @@ async def suggestions(port, owner, plan, catalog, amount, policy):
         if full.options:
             best, count = full, n
             break
-    choices = [best] if best.options else []
+    # Optional lines can be dropped only when the visitor did not require them.
+    covered = {line.need.category_id for line in lines[:count]}
+    choices = [best] if best.options and requirements.keys() <= covered else []
     if choices and policy == "any":
         # Compare the same functions. A cheaper subset could omit a requested use.
         first = {row["sku_id"] for row in best.options[0]["lines"]}
@@ -410,9 +414,9 @@ def render(view, plan, catalog, amount, minimum, english):
                 else f"当前查到的两项基础用品最低合计 {_money(minimum)}，还差 {_money(minimum - amount)}。"
             )
         return message + (
-            " Which function should we prioritize? Nothing was added."
+            " Would you like to adjust the budget or change a requirement? Nothing was added."
             if english
-            else "你更想先满足哪项用途？没有加购。"
+            else "你想调整预算，还是换一项要求？没有加购。"
         )
     by_sku = {i.sku_id: i.category_id for b in view.blocks for i in b.items}
     primary = view.bundles[0]
@@ -563,18 +567,31 @@ async def advise(
         )
         if plan is None:
             return clarify()
+        selected = [catalog[p.category_id] for p in plan.lines]
+        requirements = setup_requirements(
+            selected,
+            text,
+            {k: v for k, v in context.get("requirements", {}).items() if k not in excluded},
+        )
+        if requirements is None or not requirements.keys() <= {c.category_id for c in selected}:
+            return Advice(
+                _view(),
+                "Which item needs that specification? Nothing was added."
+                if english
+                else "这项规格要用在哪件商品上？我会保留预算，暂不加购。",
+                context,
+                [],
+            )
+        if requirements or "requirements" in context:
+            context["requirements"] = requirements
         view, minimum, prices = await suggestions(
-            reader.service.port, owner, plan, catalog, amount, policy
+            reader.service.port, owner, plan, catalog, amount, policy, requirements
         )
         trace = []
         # When one essential alone precludes a complete set, ask for one
         # equivalent substitution. Keep the other function and every user limit.
-        if (
-            not view.bundles
-            and any(v is None or v > amount for v in prices.values())
-            and any(v is not None and v <= amount for v in prices.values())
-        ):
-            blocked = {key for key, value in prices.items() if value is None or value > amount}
+        blocked = {key for key, value in prices.items() if value is None or value > amount}
+        if not view.bundles and len(blocked) == 1 and blocked.isdisjoint(requirements):
             keep = prices.keys() - blocked
             feedback = {
                 **context,
@@ -594,7 +611,7 @@ async def advise(
             )
             if retry and keep <= {p.category_id for p in retry.lines[:2]}:
                 other, cost, _ = await suggestions(
-                    reader.service.port, owner, retry, catalog, amount, policy
+                    reader.service.port, owner, retry, catalog, amount, policy, requirements
                 )
                 if other.bundles or (cost is not None and (minimum is None or cost < minimum)):
                     trace.append(
@@ -602,6 +619,15 @@ async def advise(
                     )
                     plan, view, minimum = retry, other, cost
         content = render(view, plan, catalog, amount, minimum, english)
+        if requirements:
+            specs = " · ".join(
+                f"{catalog[key].name} {axis} {value}"
+                for key, attrs in requirements.items()
+                for axis, value in attrs.items()
+            )
+            content = (
+                ("Required specs: " if english else "已按这些要求筛选：") + specs + "\n" + content
+            )
         return Advice(
             view,
             content,

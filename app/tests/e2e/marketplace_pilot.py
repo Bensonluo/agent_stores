@@ -8,7 +8,7 @@ from app.commerce_provider.merchant_queries import inventory
 from app.tests.e2e.purpose_eval import CASES, script
 
 
-def verify(db, core):
+def verify(db, core, *, mixed=False):
     for table in ("orders", "payments"):
         assert [tuple(row) for row in db.execute(f"SELECT status,total_minor FROM {table}")] == [
             ("refunded", 28800)
@@ -29,14 +29,17 @@ def verify(db, core):
         assert row["initial"] == row["available"] == 3
         assert row["held"] == row["processing"] == 0 and not row["anomaly"]
         inventory_by_store[store] = row["listed"]
-    assert inventory_by_store == {"audio-lab": False, "vision-lab": True}
+    expected = {"audio-lab": False, "vision-lab": True}
+    if mixed:
+        expected["studio-lab"] = True
+    assert inventory_by_store == expected
     return {r["store_id"]: r["total_minor"] for r in orders}
 
 
-async def run_pilot(front, password, llm, core, *, live):
+async def run_pilot(front, password, llm, core, *, live, mixed=False):
     if not live:
         llm.plans = [
-            script(CASES["meeting"]),
+            *(script(CASES["meeting"]) for _ in range(4 if mixed else 1)),
             {"tool": "list_recent_orders", "arguments": {}},
             None,
         ]
@@ -53,7 +56,11 @@ async def run_pilot(front, password, llm, core, *, live):
         if k in os.environ
     }
     proc = await asyncio.create_subprocess_exec(
-        "node", str(Path(__file__).with_suffix(".cjs")), front, env={**env, "SMOKE_PASS": password}
+        "node",
+        str(Path(__file__).with_suffix(".cjs")),
+        front,
+        "mixed" if mixed else "merchant",
+        env={**env, "SMOKE_PASS": password},
     )
     try:
         result = await asyncio.wait_for(proc.wait(), timeout=360)
@@ -66,7 +73,7 @@ async def run_pilot(front, password, llm, core, *, live):
     if live:
         assert llm.tools["commerce_suggest_setup"] > 0
         print("Real model calls", llm.calls, dict(llm.tools))
-    totals = await core.database.read(lambda db: verify(db, core))
+    totals = await core.database.read(lambda db: verify(db, core, mixed=mixed))
     print(
         "PASS refunded totals (minor units)", totals, "stock restored, unavailable listing paused"
     )

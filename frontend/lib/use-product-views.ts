@@ -15,8 +15,7 @@ export function useProductViews(
   }, [report]);
   useEffect(() => {
     if (!key || !root.current || !window.IntersectionObserver) return;
-    const titles =
-      root.current.querySelectorAll<HTMLElement>("[data-view-sku]");
+    const panel = root.current;
     const seen = new Set<string>();
     const observer = new IntersectionObserver(
       (entries) => {
@@ -26,6 +25,7 @@ export function useProductViews(
           const sku = (entry.target as HTMLElement).dataset.viewSku;
           if (
             !sku ||
+            !panel.contains(entry.target) ||
             !entry.isIntersecting ||
             entry.intersectionRatio < 0.5 ||
             seen.has(sku)
@@ -45,11 +45,17 @@ export function useProductViews(
     );
     function observe() {
       observer.disconnect();
-      if (!document.hidden) titles.forEach((title) => observer.observe(title));
+      if (!document.hidden) {
+        panel.querySelectorAll("[data-view-sku]").forEach((title) => observer.observe(title));
+      }
     }
+    // Opening or cancelling the picker replaces titles but keeps the same SKUs.
+    const changes = new MutationObserver(observe);
+    changes.observe(panel, { childList: true, subtree: true });
     observe();
     document.addEventListener("visibilitychange", observe);
     return () => {
+      changes.disconnect();
       observer.disconnect();
       document.removeEventListener("visibilitychange", observe);
     };

@@ -5,6 +5,8 @@ from random import Random
 
 import pytest
 
+from app.commerce_provider.catalog import VirtualCatalog
+from app.services.commerce.catalog_constraints import setup_requirements
 from app.services.commerce.purpose_advice import allocate, budget
 from app.services.llm.base import LLMResponse
 from app.tests.e2e.purpose_eval import CASES, OFFERS, script, store, unchanged
@@ -208,3 +210,44 @@ async def test_a_store_alternative_does_not_drop_functions(tmp_path):
         ui = reply.json()["ui"]
         assert ui["bundles"] and all(len(o["lines"]) == 3 for o in ui["bundles"])
         assert all((await unchanged(shop)).values())
+
+
+async def test_advice_rechecks_required_specs_before_price_and_keeps_them_on_revision(tmp_path):
+    offers = []
+    for entry in OFFERS:
+        sku, shop_id, name, category, attrs, *rest = entry
+        if category == "webcam" and name.endswith(" 1"):
+            attrs = json.dumps({**json.loads(attrs), "分辨率": "4K"})
+        offers.append((sku, shop_id, name, category, attrs, *rest))
+    async with store(False, tmp_path, offers) as shop:
+        shop.llm.plans = [plan("webcam", "microphone")] * 4
+        for text, resolution in [
+            ("视频会议时让同事看清我、听清我，预算175元，帮我配一套。", "1080P"),
+            ("画面必须是4K，预算改成200元，麦克风也要。", "4K"),
+            ("预算改成175元，其他要求不变。", None),
+            ("画面改回1080P，175元以内即可。", "1080P"),
+        ]:
+            reply = (await _chat(shop.client, shop.browser, text)).json()
+            assert reply["ui"]["suggestion_only"]
+            bundles = reply["ui"]["bundles"]
+            if resolution:
+                assert bundles and all(
+                    any(line["attributes"].get("分辨率") == resolution for line in b["lines"])
+                    for b in bundles
+                ), text
+            else:
+                assert not bundles and "还差 ¥4" in reply["content"]
+        assert all((await unchanged(shop)).values())
+
+
+def test_shared_specs_require_a_target_and_only_explicit_changes_replace_them():
+    categories = [
+        c for c in VirtualCatalog().taxonomy().categories if c.category_id in {"keyboard", "mouse"}
+    ]
+    assert setup_requirements(categories, "必须是蓝牙", {}) is None
+    required = {"mouse": {"连接": "蓝牙"}}
+    assert setup_requirements(categories, "鼠标必须是蓝牙", {}) == required
+    assert setup_requirements(categories, "最好是有线，预算改成300元", required) == required
+    assert setup_requirements(categories, "鼠标连接不限", required) == {}
+    assert setup_requirements(categories, "鼠标改成有线", required) == {"mouse": {"连接": "有线"}}
+    assert required == {"mouse": {"连接": "蓝牙"}}

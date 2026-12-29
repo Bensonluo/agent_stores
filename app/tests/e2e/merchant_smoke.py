@@ -189,7 +189,14 @@ async def main():
         action="store_true",
         help="Two independent stores and a guest. Add --live-model for model calls.",
     )
+    parser.add_argument(
+        "--mixed",
+        action="store_true",
+        help="With --pilot, add a third store and revise a setup using default mixed supply.",
+    )
     args = parser.parse_args()
+    if args.mixed and not args.pilot:
+        parser.error("--mixed requires --pilot")
     if args.pilot and (args.demo_offline or args.demo_live or args.preview):
         parser.error("--pilot requires independent stores")
     if args.demo_offline and (args.demo_live or args.live_model or args.preview):
@@ -257,7 +264,7 @@ async def main():
                 ]
             )
             if args.pilot:
-                for uid in (43, 44):
+                for uid in (43, 44, 45) if args.mixed else (43, 44):
                     db.add(
                         User(
                             id=uid,
@@ -291,6 +298,7 @@ async def main():
                         llm,
                         provider.state.commerce_core,
                         live=args.live_model,
+                        mixed=args.mixed,
                     )
                 finally:
                     await app.state.demo_rooms.close()

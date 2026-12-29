@@ -1027,6 +1027,14 @@ def _has_empty_catalog(view: CommerceView | None) -> bool:
 _CATALOG_PAGE_TOOLS = frozenset(
     {"commerce_search_products", "commerce_get_product", "commerce_update_cart_lines"}
 )
+_BROWSE_TOOLS = frozenset(
+    {"commerce_search_products", "commerce_get_product", "commerce_compare_products"}
+)
+_CATALOG_READS = _BROWSE_TOOLS | {
+    "commerce_discover_catalog",
+    "commerce_graph_context",
+    "commerce_build_bundles",
+}
 
 
 def _money(amount_minor: int) -> str:
@@ -5082,13 +5090,7 @@ class CommerceConversation:
                             and view.stage == current.stage
                         )
                     )
-                    and bool(
-                        {
-                            "commerce_search_products",
-                            "commerce_get_product",
-                            "commerce_compare_products",
-                        }.intersection(result.executed_tools)
-                    )
+                    and bool(_BROWSE_TOOLS.intersection(result.executed_tools))
                 )
                 planner_text = without_data_channels(strip_reasoning(result.response).strip())
                 advice = planner_text
@@ -5356,11 +5358,12 @@ class CommerceConversation:
                 # "Did not advance" must mean it: an agent that hit a
                 # recoverable refusal (a mint proposal rejected on shape,
                 # re-searched and SUCCEEDED on retry) did advance the turn.
-                # Verdict per tool intent is its LAST execution; only intents
-                # that ended in failure leave the mock state un-advanced.
+                # Use the last outcome per tool, then check what the visitor
+                # actually received when one catalog read replaced another.
                 final_tool_outcomes: dict[str, bool] = {}
                 for item in result.tool_trace:
                     final_tool_outcomes[item.get("tool", "")] = item.get("ok") is not False
+                failed_tools = {name for name, ok in final_tool_outcomes.items() if not ok}
                 if (
                     final_tool_outcomes.get("commerce_search_products") is False
                     and view is not None
@@ -5372,9 +5375,8 @@ class CommerceConversation:
                         if is_english(message)
                         else "商品查询暂时不可用，请稍后重试；原未付款订单没有变化。"
                     )
-                failed_cart = any(
-                    final_tool_outcomes.get(name) is False
-                    for name in ("commerce_edit_cart", "commerce_update_cart_lines")
+                failed_cart = bool(
+                    failed_tools & {"commerce_edit_cart", "commerce_update_cart_lines"}
                 )
                 if cart_admission_denied and failed_cart:
                     # A premature cart tool may follow a successful search.
@@ -5420,7 +5422,26 @@ class CommerceConversation:
                         if is_english(message)
                         else "购物车已更新，但尚未生成报价。\n"
                     ) + content
-                elif not all(final_tool_outcomes.values()):
+                elif (
+                    failed_tools
+                    and read_only_browse
+                    and failed_tools <= _CATALOG_READS
+                    and any(final_tool_outcomes.get(name) for name in _BROWSE_TOOLS)
+                    and view is not None
+                    and any(isinstance(b, CatalogBlock) and b.items for b in view.blocks)
+                ):
+                    # A failed lookup followed by a successful search is a
+                    # recovery. Flag a remaining gap without implying a write.
+                    if result.tool_trace[-1].get("ok") is False or failed_tools & {
+                        "commerce_compare_products",
+                        "commerce_build_bundles",
+                    }:
+                        content = (
+                            "Some product information is unavailable. Here are the results I could verify.\n"
+                            if is_english(message)
+                            else "部分商品信息暂时无法核实，以下是已查到的结果。\n"
+                        ) + content
+                elif failed_tools:
                     content = (
                         "本次请求未推进，请核对当前模拟状态。\n"
                         if not is_english(message)

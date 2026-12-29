@@ -1,5 +1,7 @@
 """Shopping task continuity across turns without conflating durable preferences."""
 
+import pytest
+
 from app.models.database.message import Message
 from app.models.database.session import ChatSession
 from app.models.enums.message import MessageRole
@@ -158,8 +160,6 @@ async def test_comparison_keeps_product_facts_when_policy_is_unverified():
 
 
 async def test_policy_condition_update_must_be_grounded_in_current_message():
-    import pytest
-
     from app.core.exceptions import ValidationError
     from app.services.dialogue.tools import ToolRegistry
 
@@ -267,6 +267,46 @@ async def test_budget_scope_is_preserved_and_removed_with_budget():
         cleared = await talk._shopping_context(OWNER, SESSION_ID)
         assert "budget_scope" not in cleared["fields"]
         assert "budget_minor" not in cleared
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.parametrize(
+    "failed, stalled",
+    [
+        (("get_product", {"sku_id": "not-displayed"}), False),
+        (("discover_catalog", {"category_ids": ["not-listed"]}), False),
+        (("update_cart_lines", {"purchase_id": "not-active", "lines": []}), True),
+    ],
+)
+async def test_successful_search_after_a_refusal_distinguishes_reads_from_writes(failed, stalled):
+    planner = RecordingPlanner([failed, ("search_products", {"query": "耳机"}), None])
+    talk, _, _, engine = await make_conversation(planner, price_watches_enabled=False)
+    try:
+        reply = await talk.respond(OWNER, SESSION_ID, SESSION_KEY, "帮我查查这款耳机的款式和价格")
+        assert '"error"' in planner.calls[1]["messages"][-1]["content"]
+        assert reply.ui is not None and reply.ui.stage == "shopping"
+        assert any(b.items for b in reply.ui.blocks if isinstance(b, CatalogBlock))
+        assert ("本次请求未推进" in reply.content) is stalled
+    finally:
+        await engine.dispose()
+
+
+async def test_unresolved_comparison_warns_about_partial_results_without_a_transaction_warning():
+    planner = RecordingPlanner(
+        [
+            ("search_products", {"query": "耳机"}),
+            ("compare_products", {"sku_ids": ["missing", "missing2"], "attribute_keys": ["color"]}),
+            None,
+        ]
+    )
+    talk, _, _, engine = await make_conversation(planner, price_watches_enabled=False)
+    try:
+        reply = await talk.respond(OWNER, SESSION_ID, SESSION_KEY, "搜搜耳机，比较一下颜色")
+        assert reply.ui is not None and reply.ui.comparison is None
+        assert any(b.items for b in reply.ui.blocks if isinstance(b, CatalogBlock))
+        assert "部分商品信息暂时无法核实" in reply.content
+        assert "本次请求未推进" not in reply.content
     finally:
         await engine.dispose()
 

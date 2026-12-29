@@ -1278,7 +1278,9 @@ def unverified_measurements(message: str, items: list[CatalogItem]) -> bool:
     )
 
 
-def _literal_values(category: CatalogCategory, message: str) -> dict[str, str]:
+def _literal_values(
+    category: CatalogCategory, message: str, *, required_clause: bool = False
+) -> dict[str, str]:
     clauses = [part.strip() for part in _CLAUSES.split(message) if part.strip()]
     # A compound need may be a request for several products. Do not transfer
     # requirements across targets, or impose a single value on alternatives.
@@ -1342,7 +1344,7 @@ def _literal_values(category: CatalogCategory, message: str) -> dict[str, str]:
             )
             for part in mentions
         )
-        if attached or exclusive or compound:
+        if attached or exclusive or compound or required_clause:
             confirmed.setdefault(next(iter(keys)), []).append(value)
             scoped |= attached or exclusive
     attrs = {key: values[0] for key, values in confirmed.items() if len(values) == 1}
@@ -1389,7 +1391,48 @@ def _literal_values(category: CatalogCategory, message: str) -> dict[str, str]:
             scoped = True
     # A standalone assertion stays in the existing advisory conflict flow,
     # where the visitor can explicitly inspect and compare conflicting SKUs.
-    return attrs if scoped or len(attrs) > 1 else {}
+    return attrs if scoped or required_clause or len(attrs) > 1 else {}
+
+
+_SETUP_REQUIREMENT = re.compile(
+    r"必须|一定要|只接受|只要|改成|改为|改回|换成|换为|换回|调整为|"
+    r"\b(?:must|require|change to|switch to)\b",
+    re.I,
+)
+
+
+def setup_requirements(
+    categories: list[CatalogCategory], message: str, previous: dict[str, dict[str, str]]
+) -> dict[str, dict[str, str]] | None:
+    """Bind explicit specs to one proposed category, never to an entire basket."""
+    result = {key: dict(attrs) for key, attrs in previous.items()}
+    for clause in _CLAUSES.split(message)[:16]:
+        named = [c for c in categories if c.name.casefold() in clause.casefold()]
+        targets = named or categories
+        if (_WITHDRAWN.search(clause) or "不限" in clause) and not _LIST_NEGATION.search(clause):
+            for category in targets:
+                saved = result.get(category.category_id, {})
+                for axis, value in list(saved.items()):
+                    if axis in clause or value.casefold() in clause.casefold():
+                        saved.pop(axis)
+            continue
+        marker = _SETUP_REQUIREMENT.search(clause)
+        if not marker or _WEAK.search(clause) or _LIST_NEGATION.search(clause):
+            continue
+        # A shared attribute (e.g. colour) needs an explicit product scope.
+        candidates: dict[str, list[tuple[str, str, str]]] = {}
+        for category in targets:
+            attrs = _literal_values(category, clause[marker.end() :], required_clause=True)
+            for axis, value in attrs.items():
+                candidates.setdefault(value.casefold(), []).append(
+                    (category.category_id, axis, value)
+                )
+        for matches in candidates.values():
+            if len(matches) != 1:
+                return None
+            key, axis, value = matches[0]
+            result.setdefault(key, {})[axis] = value
+    return {key: attrs for key, attrs in result.items() if attrs}
 
 
 def constrain_search(

@@ -820,8 +820,8 @@ test('only visible product titles generate impressions and only known ranking fa
   const view = parseShoppingView({ ...raw, blocks: [{ type: 'catalog',
     items: raw.blocks[0].items.map(item => ({ ...item, ranking_signals: ['exact', 'unknown', 'budget'] })),
   }] })!;
-  const emit = (ratio: number) => notify([{
-    target: titles[0], intersectionRatio: ratio, isIntersecting: ratio > 0,
+  const emit = (ratio: number, target = titles[0]) => notify([{
+    target, intersectionRatio: ratio, isIntersecting: ratio > 0,
   } as IntersectionObserverEntry], {} as IntersectionObserver);
   try {
     const render = (stale: boolean) => act(() => root.render(
@@ -830,10 +830,11 @@ test('only visible product titles generate impressions and only known ranking fa
     ));
     render(false);
     expect(container.querySelector('[data-ranking]')?.textContent).toBe('匹配依据 · 名称或编号一致 · 预算内');
-    expect(titles.length).toBe(2);
+    const bundleTitle = container.querySelector('[data-shopping-bundle] [data-view-sku="A"]')!;
+    expect(titles).toContain(bundleTitle);
     emit(0.49);
     expect(visible).not.toHaveBeenCalled();
-    emit(0.5);
+    emit(0.5, bundleTitle);
     emit(1);
     expect(visible).toHaveBeenCalledTimes(1);
     expect(visible).toHaveBeenCalledWith(['A']);

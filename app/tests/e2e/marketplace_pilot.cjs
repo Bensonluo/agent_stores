@@ -4,6 +4,8 @@ const { chromium } = require("playwright");
 const assert = require("node:assert/strict");
 const path = require("node:path");
 const base = process.argv[2];
+const mixed = process.argv[3] === "mixed";
+const scope = mixed ? "mixed" : "merchant";
 const origin = new URL(base).origin;
 assert.equal(new URL(base).hostname, "127.0.0.1");
 const password = process.env.SMOKE_PASS;
@@ -60,6 +62,11 @@ async function main() {
       price: "99",
     },
   ];
+  const upgrade = {
+    id: "studio-lab", uid: 45, label: "星图影像", name: "星图超清摄像头",
+    category: "webcam", price: "229", resolution: "4K",
+  };
+  const sellers = mixed ? [...stores, upgrade] : stores;
   async function publish(s) {
     const p = await open();
     p.on("dialog", (d) => d.accept());
@@ -76,6 +83,8 @@ async function main() {
     await p.locator('[name="variant"]').waitFor();
     for (const axis of await p.locator('select[name^="a-"]').all())
       await axis.selectOption({ index: 1 });
+    if (s.resolution)
+      await p.locator('[name="a-分辨率"]').selectOption(s.resolution);
     await fill(p, "price", s.price);
     await fill(p, "initial", "3");
     await button(p, "预览草稿").click();
@@ -95,7 +104,7 @@ async function main() {
     });
     assert.equal(auth.status(), 200);
     const admin = (await auth.json()).access_token;
-    for (const s of stores) {
+    for (const s of sellers) {
       const res = await buyer.request.post(
         origin + "/api/v1/merchant/admin/stores",
         {
@@ -109,10 +118,12 @@ async function main() {
       );
       assert.equal(res.status(), 201);
     }
-    const [vision, audio] = await Promise.all(stores.map(publish));
+    const [vision, audio, studio] = await Promise.all(sellers.map(publish));
     await buyer.goto(base);
     const input = buyer.getByRole("textbox", { name: "消息" });
-    await buyer.locator("[data-supply-scope]").selectOption("merchant");
+    await buyer.locator("[data-supply-scope]:enabled").waitFor();
+    if (!mixed) await buyer.locator("[data-supply-scope]").selectOption(scope);
+    assert.equal(await buyer.locator("[data-supply-scope]").inputValue(), scope);
     async function turn(label, act) {
       const [res] = await Promise.all([
         buyer.waitForResponse((r) => r.url().endsWith("/guest/chat/stream"), {
@@ -121,28 +132,48 @@ async function main() {
         act(),
       ]);
       assert.equal(res.status(), 200);
-      assert.equal(res.request().postDataJSON().supply_scope, "merchant");
+      assert.equal(res.request().postDataJSON().supply_scope ?? "mixed", scope);
       await button(buyer, "停止接收").waitFor({
         state: "hidden",
         timeout: 150000,
       });
       console.log("Buyer", label);
     }
-    await turn("advice", async () => {
-      await input.fill(
-        "远程开视频会议，需要让同事看清我、听清我。预算350元，希望从不同商户配一套，只给建议。",
-      );
-      await button(buyer, "发送消息").click();
-    });
+    async function ask(label, text) {
+      await turn(label, async () => {
+        await input.fill(text);
+        await button(buyer, "发送消息").click();
+      });
+      assert.equal(await buyer.locator('[data-approval-status="active"]').count(), 0);
+      return buyer.locator("[data-message-status]").last().innerText();
+    }
+    const goal = "远程开视频会议，需要让同事看清我、听清我。预算350元，";
+    await ask("advice", goal + (mixed ? "帮我配一套。" : "希望从不同商户配一套，只给建议。"));
     const bundle = buyer
       .locator("[data-suggestion-only] [data-shopping-bundle]")
-      .first();
+      .last();
     await bundle.waitFor();
     const summary = await bundle.innerText();
     for (const s of stores) assert(summary.includes(s.name));
     assert(!summary.includes("demo-store"));
     await bundle.evaluate((el) => el.scrollIntoView({ block: "center" }));
     await shot(buyer, "advice");
+    if (mixed) {
+      await ask("upgrade", "画面必须是4K，帮我换成符合要求的方案，麦克风也要。");
+      const higher = await bundle.innerText();
+      for (const s of [upgrade.name, stores[1].name, "4K", "¥328.00"])
+        assert(higher.includes(s), higher);
+      await bundle.evaluate((el) => el.scrollIntoView({ block: "center" }));
+      await shot(buyer, "upgrade");
+      const gap = await ask("budget", "预算改成300元，之前的要求都保留。");
+      assert(gap.includes("4K") && gap.includes("还差 ¥28"), gap);
+      assert.equal(await button(buyer, "自行选购").count(), 0);
+      await shot(buyer, "budget");
+      await ask("revise", "那把画面改回1080P，300元以内即可。");
+      const revised = await bundle.innerText();
+      for (const s of [stores[0].name, stores[1].name, "1080P", "¥288.00", "¥300.00"])
+        assert(revised.includes(s), revised);
+    }
     await button(bundle, "自行选购").click();
     const pick = bundle.locator("[data-advice-picker]");
     assert.equal(await pick.locator("input:checked").count(), 0);
@@ -162,7 +193,7 @@ async function main() {
     await buyer.locator("[data-open-cart]:enabled").waitFor();
     assert.equal(
       await buyer.locator("[data-supply-scope]").inputValue(),
-      "merchant",
+      scope,
     );
     await button(buyer, "购物车").click();
     const saved = buyer.locator("[data-checked-purchase]");
@@ -239,6 +270,14 @@ async function main() {
     await button(status, "刷新进度").click();
     await own.getByText("已退款", { exact: true }).waitFor();
     await shot(buyer, "refunded");
+    if (studio) {
+      await button(studio, "经营看板").click();
+      await shown(studio, "净销售额");
+      const funnel = await studio.locator("[data-stage-count]").allTextContents();
+      assert.deepEqual(funnel, ["1", "0", "0"]);
+      console.log("Viewed only", upgrade.label, funnel);
+      await shot(studio, "dashboard-2");
+    }
     for (const [i, p] of [vision, audio].entries()) {
       await button(p, "经营看板").click();
       await shown(p, "净销售额");

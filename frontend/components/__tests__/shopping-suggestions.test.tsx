@@ -41,6 +41,43 @@ function render(payload: unknown, isEn = false) {
   return copy;
 }
 
+test('visible products in the picker and restored suggestion count once across two shops', async () => {
+  const old = window.IntersectionObserver;
+  const observed = new Set<Element>();
+  let notify!: IntersectionObserverCallback;
+  class Observer {
+    constructor(callback: IntersectionObserverCallback) { notify = callback; }
+    observe(title: Element) { observed.add(title); }
+    disconnect() { observed.clear(); }
+  }
+  window.IntersectionObserver = Observer as unknown as typeof IntersectionObserver;
+  const report = jest.fn().mockResolvedValue(undefined);
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  const show = (sku: string) => {
+    const title = [...observed].find(el => host.contains(el) && el.getAttribute('data-view-sku') === sku);
+    expect(title).toBeDefined();
+    notify([{ target: title, intersectionRatio: 1, isIntersecting: true } as IntersectionObserverEntry],
+      {} as IntersectionObserver);
+  };
+  try {
+    await act(async () => root.render(<ShoppingPanel view={parseShoppingView(raw)!} stale={false}
+      isEn={false} busy={false} onChoose={jest.fn()} onRefresh={jest.fn()} onPreviewAdvice={jest.fn()}
+      onView={report} />));
+    // A short viewport can reveal the action before either title.
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-shopping-bundle] button')!.click());
+    expect(report).not.toHaveBeenCalled();
+    show('K');
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-advice-picker] button:last-child')!.click());
+    show('K');
+    show('M');
+    expect(report.mock.calls).toEqual([[['K']], [['M']]]);
+  } finally {
+    act(() => root.unmount());
+    window.IntersectionObserver = old;
+  }
+});
+
 test.each([false, true])('shows item costs, seller amounts, total and balance without a purchase, en=%s', isEn => {
   expect(parseShoppingView(raw)).toMatchObject({ suggestion_only: true, purchase_id: null, version: 0 });
   const panel = render(raw, isEn).querySelector('[data-suggestion-only]')!;
@@ -60,6 +97,7 @@ test('an existing cart cannot turn a suggestion into checkout or selection contr
   expect(parseShoppingView(mixed)?.purchase_id).toBeNull();
   const panel = render(mixed);
   expect(panel.querySelector(controls)).toBeNull();
+  expect(panel.textContent).not.toContain('自行选购');
   expect(panel.textContent).not.toContain('Existing');
   const normal = render({ ...mixed, suggestion_only: false });
   expect(normal.textContent).toContain('去结算');

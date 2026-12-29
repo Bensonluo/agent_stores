@@ -117,7 +117,7 @@ function AdvicePicker({ bundle, view, isEn, busy, onPreview, onCancel }: {
         <label className="flex min-w-0 flex-1 items-start gap-2">
           <input type="checkbox" className="mt-1" checked={!!quantity}
             onChange={e => update(line.sku_id, e.target.checked ? 1 : 0)} />
-          <span className="min-w-0">{line.name}
+          <span className="min-w-0"><span data-view-sku={line.sku_id}>{line.name}</span>
             <span className="block text-xs text-muted-foreground">
               {[seller, variant !== line.sku_id && variant, price(line.unit_price_minor)].filter(Boolean).join(' · ')}
             </span>
@@ -184,9 +184,12 @@ function ShoppingSuggestions({ view, isEn, stale, busy, onPreview }: {
   return <>
     <header>
       <h3 className="font-semibold">{isEn ? 'Suggestions only · Nothing added to your cart' : '选购建议 · 本次未加购'}</h3>
-      <p className="mt-1 text-xs leading-5 text-muted-foreground">{isEn
-        ? 'Adjust your needs in chat, or choose items from one suggestion to review.'
-        : '可以在聊天里调整用途和预算，也可以从一套建议中自行选购。'}</p>
+      <p className="mt-1 text-xs leading-5 text-muted-foreground">
+        {isEn ? 'Adjust your requirements or budget in chat.' : '可以在聊天里调整要求或预算。'}
+        {onPreview && view.bundles.some(canPick) && (isEn
+          ? ' Choose items from one suggestion to review.'
+          : '也可以从一套建议中自行选购。')}
+      </p>
       {(stale || view.bundles_stale) && <p className="mt-1 text-xs text-muted-foreground">{isEn
         ? 'Earlier suggestions. Prices and stock may have changed.' : '历史建议，价格和库存可能已变化。'}</p>}
     </header>
@@ -526,7 +529,13 @@ export function ShoppingPanel({ view, onView, isEn, stale, canRefresh = true, po
         <div className="mt-2 grid gap-2" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(min(16rem, 100%), 1fr))" }}>
           {view.bundles.map((bundle, index) => <article key={`${index}-${bundle.label}`} className="min-w-0 rounded-md border border-border p-2" data-shopping-bundle>
             <p className="font-medium">{bundle.label}</p>
-            <ul className="mt-1 space-y-1 text-xs">{bundle.lines.map(line => <li key={line.sku_id} className="break-words">{itemLabel(line.sku_id, line.name, line.attributes)} × {line.quantity} · {price(line.subtotal_minor)}{!line.orderable ? (isEn ? ' · unavailable in this quantity' : ' · 当前数量不可用') : ''}</li>)}</ul>
+            <ul className="mt-1 space-y-1 text-xs">{bundle.lines.map(line => {
+              const item = view.items.find(candidate => candidate.sku_id === line.sku_id);
+              return <li key={line.sku_id} className="break-words">
+                <span data-view-sku={item && !item.snapshot_inconsistent ? line.sku_id : undefined}>{itemLabel(line.sku_id, line.name, line.attributes)}</span>
+                {' × '}{line.quantity} · {price(line.subtotal_minor)}{!line.orderable ? (isEn ? ' · unavailable in this quantity' : ' · 当前数量不可用') : ''}
+              </li>;
+            })}</ul>
             {bundle.lines.filter(line => { const item = view.items.find(row => row.sku_id === line.sku_id); return !item?.snapshot_inconsistent && item?.requirement_conflicts?.length; }).map(line => <div key={line.sku_id} role="note" className="mt-2 rounded border border-amber-600 bg-amber-50 p-2 text-xs dark:bg-amber-950/30">
               <p className="font-semibold">{isEn ? 'Check this item before adding the combination:' : '加入方案前，请核对这件商品：'} {line.name}</p>
               {view.items.find(item => item.sku_id === line.sku_id)?.requirement_conflicts?.map(conflict => <p key={conflict.attribute}>{attributeLabel(conflict.attribute, isEn)}: {isEn ? 'requested' : '你要求'} {conflict.expected} · {isEn ? 'listed' : '商品标注'} {conflict.actual}</p>)}
