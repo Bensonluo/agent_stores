@@ -14,7 +14,7 @@ import jwt
 
 from app.config.settings import settings
 from app.core.exceptions import ExternalServiceError
-from app.services.llm.base import LLMMessage, LLMResponse, LLMServiceBase
+from app.services.llm.base import LLMMessage, LLMResponse, LLMServiceBase, short_inference
 from app.services.llm.token_counter import TokenCounter
 
 # Streaming completions pin one connection for the full SSE duration
@@ -157,6 +157,8 @@ class GLMClient(LLMServiceBase):
 
             # Add any additional parameters
             params.update(kwargs)
+            if short_inference.get() and self.model.lower().startswith("glm-5"):
+                params.setdefault("thinking", {"type": "disabled"})
 
             # Remove None values
             params = {k: v for k, v in params.items() if v is not None}

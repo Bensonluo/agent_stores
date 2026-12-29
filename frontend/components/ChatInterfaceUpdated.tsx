@@ -26,6 +26,7 @@ import {
   type CommerceApproval,
   type ApprovalAction,
   type ShoppingAction,
+  type SupplyScope,
   type OrderAction,
   type CommerceWatch,
   type SourceCitation,
@@ -335,15 +336,19 @@ function isFeedbackEligible(
 export function ChatInterfaceUpdated({
   showExecutionChain = false,
   embeddedInStore = false,
+  isolatedDemo = false,
   entryRequest,
   onApiStatusChange,
+  onStockChange,
 }: {
   showExecutionChain?: boolean;
   /** The public storefront supplies its own title and connection status. */
   embeddedInStore?: boolean;
-  entryRequest?: { kind: "chat" | "shop" | "support"; id: number };
+  isolatedDemo?: boolean;
+  entryRequest?: { kind: "chat" | "shop" | "support"; id: number; prompt?: string };
   /** Reports the live health-probe result upward — the landing header's
    * status line renders the real state instead of a hardcoded "online". */
+  onStockChange?: () => void;
   onApiStatusChange?: (status: ChatApiStatus) => void;
 }) {
   const { locale } = useLanguage();
@@ -367,6 +372,9 @@ export function ChatInterfaceUpdated({
     if (entryRequest.kind === "support") {
       const example = EXAMPLES[2];
       chooseExample(isEn ? example.en : example.zh, "support-entry");
+    } else if (entryRequest.kind === "shop" && entryRequest.prompt) {
+      chooseExample(entryRequest.prompt);
+      inputRef.current?.scrollIntoView({ block: "center" });
     } else if (entryRequest.kind === "shop") {
       clearSupportPrefill();
     }
@@ -390,6 +398,8 @@ export function ChatInterfaceUpdated({
   }, [apiStatus, onApiStatusChange]);
   const [voiceError, setVoiceError] = useState<string | null>(null);
   const [voiceDraftNotice, setVoiceDraftNotice] = useState(false);
+  const [supplyScope, setSupplyScope] = useState<SupplyScope>("mixed");
+  const supplyKey = isolatedDemo ? "agent-store:demo-source" : "agent-store:source";
   const [guest, setGuest] = useState<GuestIdentity | null>(null);
   const guestRef = useRef<GuestIdentity | null>(null);
   // Keep the scope, not a snapshot of the text: the visitor can keep editing
@@ -419,7 +429,7 @@ export function ChatInterfaceUpdated({
   }, [shopping]);
   const [checkedPurchase, setCheckedPurchase] = useState<PurchaseStatus | null>(null);
   const [purchaseCheckError, setPurchaseCheckError] = useState(false);
-  const [purchaseCheckTarget, setPurchaseCheckTarget] = useState<{ purchaseId: string; orderId?: string } | null>(null);
+  const [purchaseCheckTarget, setPurchaseCheckTarget] = useState<{ purchaseId?: string; orderId?: string; empty?: boolean } | null>(null);
   const purchaseCheck = useRef<AbortController | null>(null);
   const purchaseVersions = useRef(new Map<string, number>());
 
@@ -567,6 +577,14 @@ export function ChatInterfaceUpdated({
       )) clearGuestDraft();
       refreshDraftOwner.current = null;
       guestRef.current = identity;
+      // Retain only the scope of this tab's conversation, never cart contents or credentials.
+      let savedScope: SupplyScope = "mixed";
+      try {
+        const stored = sessionStorage.getItem(supplyKey);
+        if (stored === identity.session.id + ":virtual") savedScope = "virtual";
+        if (!isolatedDemo && stored === identity.session.id + ":merchant") savedScope = "merchant";
+      } catch { /* Private browsing can disable storage. */ }
+      setSupplyScope(savedScope);
       setGuest(identity);
       setGuestLoading(false);
       if (guestRequest.current === controller) guestRequest.current = null;
@@ -646,7 +664,7 @@ export function ChatInterfaceUpdated({
         if (mounted.current) setGuestLoading(false);
       }
     }
-  }, [clearGuestDraft]);
+  }, [clearGuestDraft, isolatedDemo, supplyKey]);
   useEffect(() => {
     const onExpired = (event: Event) => {
       const old = (event as CustomEvent<GuestScope>).detail;
@@ -714,7 +732,7 @@ export function ChatInterfaceUpdated({
     void startGuest();
   };
 
-  const checkPurchaseStatus = useCallback(async (purchaseId: string, orderId?: string) => {
+  const checkPurchaseStatus = useCallback(async (purchaseId?: string, orderId?: string) => {
     const identity = guestRef.current;
     if (!identity || activeRequest.current) return;
     purchaseCheck.current?.abort();
@@ -731,19 +749,29 @@ export function ChatInterfaceUpdated({
         : entry,
     ));
     try {
-      const result = await GuestApi.getPurchaseStatus(scope, purchaseId, controller.signal);
+      const result = purchaseId
+        ? await GuestApi.getPurchaseStatus(scope, purchaseId, controller.signal)
+        : await GuestApi.getActivePurchase(scope, controller.signal);
       if (!mounted.current || controller.signal.aborted || purchaseCheck.current !== controller ||
           guestRef.current?.session.session_key !== scope.session_key) return;
-      const knownVersion = purchaseVersions.current.get(purchaseId);
+      if (!result || (!purchaseId && (result.stage === "shopping" || ["paid", "refunded", "expired"].includes(result.stage)))) {
+        setPurchaseCheckTarget({ empty: true });
+        setShopping(previous => previous?.view.has_existing_cart ? { ...previous, stale: true } : previous);
+        return;
+      }
+      const id = result.purchase_id;
+      const knownVersion = purchaseVersions.current.get(id);
       if ((orderId && result.payment?.order_id !== orderId) ||
           (knownVersion !== undefined && result.version < knownVersion)) {
         setPurchaseCheckError(true);
         return;
       }
-      purchaseVersions.current.set(purchaseId, result.version);
+      purchaseVersions.current.set(id, result.version);
+      setShopping(previous => previous?.view.purchase_id === id && previous.view.version !== result.version
+        ? { ...previous, stale: true } : previous);
       setCheckedPurchase(result);
       setApprovals(previous => previous.map(entry =>
-        entry.data.purchase_id === purchaseId && (entry.status === "active" || entry.status === "pending" || entry.status === "unavailable")
+        entry.data.purchase_id === id && (entry.status === "active" || entry.status === "pending" || entry.status === "unavailable")
           ? { ...entry, status: (result.stage === "paid" || result.stage === "refunded" ||
               (entry.data.action === "confirm_order" && ["awaiting_payment", "processing"].includes(result.stage)))
               ? "done" as ApprovalCardStatus : "unavailable" as ApprovalCardStatus }
@@ -761,13 +789,19 @@ export function ChatInterfaceUpdated({
   }, [acceptApproval]);
 
   useEffect(() => {
-    if (!purchaseCheckTarget || (!checkedPurchase && !purchaseCheckError)) return;
+    if (!purchaseCheckTarget || (!checkedPurchase && !purchaseCheckError && !purchaseCheckTarget.empty)) return;
     const el = messagesScrollRef.current;
     const result = el?.querySelector<HTMLElement>('[data-purchase-status-result]');
     if (!el || !result) return;
     result.focus({ preventScroll: true });
     el.scrollTop += result.getBoundingClientRect().top - el.getBoundingClientRect().top - 8;
     programmaticScrollRef.current = el.scrollTop;
+    // Keep both the heading and the composer visible below the sticky mobile header.
+    const panel = el.closest<HTMLElement>("#chat-start");
+    if (panel && window.innerWidth < 640) {
+      panel.scrollIntoView?.({ block: "start", behavior: "instant" });
+      return;
+    }
     const bounds = result.getBoundingClientRect();
     if (bounds.top < 0 || bounds.bottom > window.innerHeight) result.scrollIntoView?.({ block: "nearest" });
   }, [checkedPurchase, purchaseCheckError, purchaseCheckTarget]);
@@ -921,6 +955,9 @@ export function ChatInterfaceUpdated({
             if (SHOW_PRICE_WATCH_CARDS && receipt.watch) acceptWatch(receipt.watch);
             if (receipt.shopping) {
               const receivedShopping = receipt.shopping;
+              if (["awaiting_payment", "paid", "expired", "failed", "refunded"].includes(receivedShopping.stage)) {
+                onStockChange?.();
+              }
               setShopping(previous => {
                 // Viewing or paying a different, already-created order must
                 // not replace the current cart's recoverable snapshot.
@@ -956,7 +993,7 @@ export function ChatInterfaceUpdated({
 
         for await (const chunk of GuestApi.streamChat(
           userQuery,
-          scope,
+          supplyScope === "mixed" ? scope : { ...scope, supplyScope },
           onTraceEvent,
           onCitations,
           request.controller.signal,
@@ -1024,7 +1061,7 @@ export function ChatInterfaceUpdated({
         }
       }
     },
-    [acceptApproval, acceptWatch, showExecutionChain],
+    [acceptApproval, acceptWatch, showExecutionChain, onStockChange, supplyScope],
   );
 
   // Approval cards reuse the ordinary chat channel: the buttons send a
@@ -1365,7 +1402,7 @@ export function ChatInterfaceUpdated({
             className={
               showExecutionChain
                 ? "flex min-h-0 flex-1 flex-col rounded-lg border"
-                : embeddedInStore ? "flex h-[420px] min-h-0 flex-col sm:h-[500px]" : "flex h-[500px] flex-col rounded-lg border"
+                : embeddedInStore ? "flex h-[clamp(390px,calc(100dvh-150px),720px)] min-h-0 flex-col sm:h-[500px]" : "flex h-[500px] flex-col rounded-lg border"
             }
           >
             {/* Messages */}
@@ -1629,12 +1666,16 @@ export function ChatInterfaceUpdated({
                 {message.shopping && (
                   <ShoppingPanel
                     view={message.shopping}
+                    onView={message.scope && message.messageId
+                      ? (skus) => GuestApi.recordViews(message.scope!, message.messageId!, skus)
+                      : undefined}
                     stale={shopping?.stale !== false || shopping.messageId !== message.messageId}
                     canRefresh={shopping?.messageId === message.messageId}
                     policyStale={messages.slice(messageIndex + 1).some(next => next.role === "assistant")}
                     citations={message.citations}
                     isEn={isEn}
                     busy={isLoading}
+                    onOpenCart={() => void checkPurchaseStatus()}
                     onCheckout={() => {
                       if (!shopping || shopping.stale || shopping.messageId !== message.messageId ||
                           !shopping.view.purchase_id || shopping.view.version === null) return;
@@ -1647,10 +1688,21 @@ export function ChatInterfaceUpdated({
                       : reason === 'availability'
                       ? (isEn ? "Please adjust quantities or replace unavailable items, then refresh the combinations for my current needs." : "请调整数量或替换当前不可用的商品，根据我的需求重新核算组合方案。")
                       : (isEn ? "Please refresh the combinations for my current needs." : "请根据我当前的需求重新核算方案。")); }}
+                    onPreviewAdvice={(index, lines) => {
+                      if (!shopping || shopping.stale || !shopping.view.suggestion_only ||
+                          !shopping.messageId || shopping.messageId !== message.messageId) return;
+                      void processMessage(isEn ? "Check the items I selected." : "核对我勾选的商品。", false, undefined, undefined, {
+                        action: "preview_advice", message_id: shopping.messageId,
+                        bundle_index: index, lines,
+                      });
+                    }}
                     onChoose={(_bundle, index) => {
                       if (!shopping || shopping.stale || shopping.messageId !== message.messageId ||
                           shopping.view.version === null || shopping.messageId === null || !shopping.view.purchase_id) return;
-                      void processMessage(isEn ? `Add combination ${index + 1} to cart.` : `将方案 ${index + 1} 加入购物车。`, false, undefined, undefined, {
+                      const actionText = shopping.view.advice_preview
+                        ? (isEn ? "Add the items I selected to my cart." : "确认将我勾选的商品加入购物车。")
+                        : (isEn ? `Add combination ${index + 1} to cart.` : `将方案 ${index + 1} 加入购物车。`);
+                      void processMessage(actionText, false, undefined, undefined, {
                         action: "add_bundle", purchase_id: shopping.view.purchase_id,
                         version: shopping.view.version, message_id: shopping.messageId, bundle_index: index,
                       });
@@ -1755,6 +1807,9 @@ export function ChatInterfaceUpdated({
                 </div>}
               {checkedPurchase && (
                 <PurchaseStatusCard purchase={checkedPurchase} isEn={isEn} busy={isLoading}
+                  supplyScope={supplyScope}
+                  onRefresh={() => void checkPurchaseStatus(checkedPurchase.purchase_id, checkedPurchase.payment?.order_id)}
+                  onEdit={(text, action) => void processMessage(text, false, undefined, undefined, action)}
                   onReturn={async (row,reason) => {
                     const identity = guestRef.current;
                     if (!identity || activeRequest.current) throw new Error();
@@ -1763,14 +1818,21 @@ export function ChatInterfaceUpdated({
                   }}
                   onAction={(message, action) => { void processMessage(message, false, undefined, undefined, undefined, action); }} />
               )}
-              {purchaseCheckTarget && !checkedPurchase && !purchaseCheckError && <p role="status" className="text-sm">{isEn ? "Checking this purchase…" : "正在查询这笔购买…"}</p>}
+              {purchaseCheckTarget?.empty && <p role="status" data-purchase-status-result tabIndex={-1} className="rounded-lg border p-3 text-sm">
+                {isEn ? "Your cart is empty. Tell me what you need, or open Recent orders to check a past purchase." : "购物车还是空的。可以告诉我想买什么，已下单的商品请查看最近订单。"}
+              </p>}
+              {purchaseCheckTarget && !purchaseCheckTarget.empty && !checkedPurchase && !purchaseCheckError && <p role="status" className="text-sm">{isEn ? "Checking this purchase…" : "正在查询这笔购买…"}</p>}
               {purchaseCheckTarget && purchaseCheckError && <div data-purchase-status-result tabIndex={-1} className="rounded-lg border p-3 text-sm">
                 <p role="alert">{isEn ? "Unable to check this purchase. Please try again." : "暂时无法核对这笔购买，请稍后重试。"}</p>
                 <button type="button" className="mt-2 rounded-md border px-2 py-1" disabled={isLoading} onClick={() => void checkPurchaseStatus(purchaseCheckTarget.purchaseId, purchaseCheckTarget.orderId)}>
                   {isEn ? "Retry this lookup" : "重新查询这笔购买"}
                 </button>
               </div>}
-              {renderApprovals(approvals.filter(entry => !entry.messageLocalId && !approvals.some(newer =>
+              {renderApprovals(approvals.filter(entry => !entry.messageLocalId &&
+                !(entry.status === "unavailable" && entry.data.action === "confirm_order" &&
+                  shopping?.view.purchase_id === entry.data.purchase_id && !shopping.stale &&
+                  ["shopping", "cart"].includes(shopping.view.stage) &&
+                  (shopping.view.version ?? -1) > entry.data.purchase_version) && !approvals.some(newer =>
                 newer.data.purchase_id === entry.data.purchase_id && newer.data.action === entry.data.action &&
                 (newer.data.purchase_version > entry.data.purchase_version ||
                   (newer.data.purchase_version === entry.data.purchase_version && newer.data.generation > entry.data.generation))
@@ -1839,7 +1901,33 @@ export function ChatInterfaceUpdated({
             }}>{isEn ? "Back to latest" : "回到最新"}</button>}
             {/* Input */}
             <div id="chat-input" className={`border-t ${embeddedInStore ? "p-3" : "p-4"}`} style={{ scrollMarginTop: 80 }}>
-              <button type="button" disabled={isLoading || guestLoading || !guest} onClick={() => void processMessage(isEn ? "Show my recent orders and their statuses." : "查看我的最近订单和各自状态。 ")} className="mb-2 rounded-md border px-2 py-1 text-xs disabled:opacity-50">{isEn ? "Recent orders" : "查看最近订单"}</button>
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <label className="flex items-center gap-1.5 text-muted-foreground">
+                  {isEn ? "Source" : "货源"}
+                  <select data-supply-scope value={supplyScope} disabled={isLoading || guestLoading || !guest}
+                    onChange={e => {
+                      const next = e.target.value as SupplyScope;
+                      setSupplyScope(next);
+                      try {
+                        if (guest) sessionStorage.setItem(supplyKey, guest.session.id + ":" + next);
+                      } catch { /* Keep this page's in-memory selection. */ }
+                    }}
+                    className="rounded-md border bg-background px-2 py-1 text-foreground disabled:opacity-60">
+                    <option value="mixed">{isEn ? "All products" : "全部商品"}</option>
+                    {!isolatedDemo && <option value="merchant">{isEn ? "Independent stores only" : "仅入驻商户"}</option>}
+                    <option value="virtual">{isEn ? "Virtual catalog only" : "仅虚拟商品"}</option>
+                  </select>
+                </label>
+                <button type="button" data-open-cart disabled={isLoading || guestLoading || !guest}
+                  onClick={() => void checkPurchaseStatus()} className="ml-auto rounded-md border px-2 py-1 text-xs disabled:opacity-50">{isEn ? "Cart" : "购物车"}</button>
+                <button type="button" disabled={isLoading || guestLoading || !guest} onClick={() => void processMessage(isEn ? "Show my recent orders and their statuses." : "查看我的最近订单和各自状态。 ")} className="rounded-md border px-2 py-1 text-xs disabled:opacity-50">{isEn ? "Recent orders" : "查看最近订单"}</button>
+              </div>
+              {supplyScope !== "mixed" && <p role="status" className="mb-2 text-xs text-muted-foreground">
+                {supplyScope === "merchant"
+                  ? (isEn ? "Only listings from independent stores. No generated items." : "只查入驻商户上架的商品，不用虚拟商品补齐。")
+                  : (isEn ? "Only generated product listings." : "只查虚拟目录中的商品。")}
+                {isEn ? " Your existing cart is unchanged." : "已有购物车会保留。"}
+              </p>}
               <div className="flex flex-wrap items-center gap-2">
                 {/* Voice Button */}
                 <VoiceButton

@@ -10,7 +10,7 @@
  * 0.207 on non-zh first visits). The server-exported `page.tsx` keeps the
  * metadata and shells out to this. */
 
-import { Fragment, useState, type MouseEvent, type ReactNode } from "react";
+import { Fragment, useCallback, useState, type MouseEvent, type ReactNode } from "react";
 import { ChatErrorBoundary } from "@/components/ChatErrorBoundary";
 import { ChatInterfaceUpdated } from "@/components/ChatInterfaceUpdated";
 import { type ChatApiStatus } from "@/lib/chat-display";
@@ -21,6 +21,7 @@ import {
   type StoreCopy,
 } from "@/lib/i18n/store-copy";
 import styles from "./page.module.css";
+import DemoOffers from "@/components/merchant/DemoOffers";
 
 function Segments({ parts }: { parts: CopySegment[] }) {
   return (
@@ -63,12 +64,14 @@ function Bi({
 
 type EntryKind = "chat" | "shop" | "support";
 
-export function StoreLanding({ demoShop = false }: { demoShop?: boolean }) {
+export function StoreLanding({ demoShop }: { demoShop?: string }) {
   const { setLocale } = useLanguage();
   // The chat island lifts its health-probe verdict here; the header badge
   // renders the real state instead of a hardcoded "online".
   const [chatStatus, setChatStatus] = useState<ChatApiStatus>("checking");
-  const [entryRequest, setEntryRequest] = useState<{kind: EntryKind; id: number}>();
+  const [stockRevision, setStockRevision] = useState(0);
+  const refreshStock = useCallback(() => setStockRevision(n => n + 1), []);
+  const [entryRequest, setEntryRequest] = useState<{kind: EntryKind; id: number; prompt?: string}>();
   const requestEntry = (kind: EntryKind, event: MouseEvent<HTMLAnchorElement>) => {
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     event.preventDefault();
@@ -130,6 +133,11 @@ export function StoreLanding({ demoShop = false }: { demoShop?: boolean }) {
       {demoShop && <Bi as="p" className={styles.demoNotice}>{(_, locale) => locale === "zh" ? "演示店铺 · 买家视角　订单仅在本次体验中可见。付款后可返回工作台处理订单。" : "Demo shop · Buyer view. Only this demo can see these orders. Return to the workspace after checkout."}</Bi>}
       <section className={styles.hero} id="demo">
         <div className={`${styles.wrap} ${styles.workbench}`}>
+          {demoShop ? (
+            <DemoOffers dataset={demoShop} stockRevision={stockRevision} onAsk={(prompt) =>
+              setEntryRequest(prev => ({ kind: "shop", id: (prev?.id ?? 0) + 1, prompt }))
+            } />
+          ) : (
           <header className={styles.intro}>
             <Bi as="p" className={styles.kicker}>{(copy) => copy.hero.kicker}</Bi>
             <Bi as="h1" className={styles.heroTitle}>{(copy) => copy.hero.sub}</Bi>
@@ -150,6 +158,7 @@ export function StoreLanding({ demoShop = false }: { demoShop?: boolean }) {
             </Bi>
             <Bi as="p" className={styles.heroNote}>{(copy) => copy.hero.note}</Bi>
           </header>
+          )}
 
           <div id="chat-start" className={styles.chatPanel}>
             <div className={styles.chatHead}>
@@ -166,7 +175,8 @@ export function StoreLanding({ demoShop = false }: { demoShop?: boolean }) {
             </div>
             <div className={`${styles.livePad} dark`}>
               <ChatErrorBoundary>
-                <ChatInterfaceUpdated embeddedInStore entryRequest={entryRequest} onApiStatusChange={setChatStatus} />
+                <ChatInterfaceUpdated embeddedInStore entryRequest={entryRequest} onApiStatusChange={setChatStatus}
+                  isolatedDemo={!!demoShop} onStockChange={demoShop ? refreshStock : undefined} />
               </ChatErrorBoundary>
             </div>
           </div>

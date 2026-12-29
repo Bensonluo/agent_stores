@@ -56,9 +56,31 @@ export function productVariant(attributes: unknown, sku: string, isEn = false): 
   return details.join(' / ') || sku;
 }
 
-/** Preserve seller identity independently of truncated variant labels. */
-export function sellerLabel(attrs: Record<string,string> | undefined, sku:string) {
+/** Keep opaque store keys for grouping only, as in the assistant's summary. */
+export function sellerLabel(attrs: Record<string, string> | undefined, sku: string) {
   const id = attrs?.['商户'];
-  if (id) return attrs?.['店铺'] ? attrs['店铺'] + ' · ' + id : id;
-  return /^SKU-\d{8}$/.test(sku) ? 'demo-store' : '';
+  if (!id) return /^SKU-\d{8}$/.test(sku) ? 'demo-store' : '';
+  if (typeof id !== 'string') return '';
+  const name = typeof attrs?.['店铺'] === 'string' ? attrs['店铺'].trim() : '';
+  const label = name !== id && /^[^<>\p{Cc}]{1,80}$/u.test(name) ? name : '';
+  if (!/^[a-z][a-z0-9-]{1,22}[a-z0-9]$/.test(id) || /[0-9a-f]{16,}/.test(id)) return label;
+  return label ? label + ' · ' + id : id;
+}
+
+type SellerLine = { sku_id: string; attributes?: Record<string, string>; subtotal_minor: number };
+
+export function sellerSubtotals(lines: readonly SellerLine[]) {
+  const sellers = new Map<string, { label: string; amount: number }>();
+  for (const line of lines) {
+    const seller = sellerLabel(line.attributes, line.sku_id);
+    // Avoid a partial breakdown that cannot reconcile to the displayed total.
+    if (!seller) return new Map<string, { label: string; amount: number }>();
+    const id = line.attributes?.['商户'] || seller;
+    const previous = sellers.get(id);
+    sellers.set(id, {
+      label: seller !== id ? seller : previous?.label ?? seller,
+      amount: (previous?.amount ?? 0) + line.subtotal_minor,
+    });
+  }
+  return sellers;
 }

@@ -60,6 +60,34 @@ def mentions_other_merchant(message: str) -> bool:
     return bool(_OTHER_MERCHANT.search(message))
 
 
+_OTHER_TASK = re.compile(
+    r"退|换货|投诉|差价|保价|无理由|售后|坏了|故障|维修|保修|质保|物流|快递|"
+    r"发货|到货|运费|包邮|配送|优惠|发票|会员|积分|政策|条款|降价|提醒|订阅|"
+    r"购物车|加购|加进|加入|买|购买|下单|拍下|拿下|地址|寄|送到|结[账算]|试算|取消|确认|删除|清空|支付|付款|"
+    r"记住|忘掉|偏好|上架|商户|工作台|账户|账号|怎么|如何|写[一篇个]|介绍|"
+    r"解释|意思|关系|原因|能力|教程|生成|帮我算|天气|笑话|顺便|另外|同时|然后|还要帮|"
+    r"\b(?:return|track|refund|policy|cart|checkout|shipping|warranty|cancel|pay|buy|"
+    r"remember|forget|compare|explain|write|also|then)\b",
+    re.I,
+)
+
+
+def unsafe_catalog_shortcut(message: str) -> bool:
+    """Defer mixed and write requests. A refusal of a write never authorizes one."""
+    text = re.sub(
+        r"(?:先)?(?:别|不要|不)(?:加购物车|加购|下单|购买|买)(?=[，,。！!？?\s]|$)", "", message
+    )
+    return not independent_reads_allowed(text) or any(
+        pattern.search(text)
+        for pattern in (
+            _ORDER_SERVICE,
+            _NAVIGATION,
+            _ACCESS,
+            _OTHER_TASK,
+        )
+    )
+
+
 def outside_order_scope(message: str) -> bool:
     return (
         mentions_other_merchant(message)
@@ -441,6 +469,12 @@ def partial_refund_scope(message: str) -> bool:
 
 def partial_refund_information(message: str) -> bool:
     """A bounded question about refunding a subset, without authorization."""
+    # “本店退款什么时候到账” names the storefront, not part of an order.
+    # Keep the stricter scope checks for transactional requests unchanged.
+    if re.search(r"本店的?退款", message):
+        request = read_only_service(message)
+        if request and "refund_timeline" in request.topics:
+            return False
     if (
         _LANGUAGE_TASK.search(message)
         or _QUOTE_OR_OTHER_CONTEXT.search(message)

@@ -54,6 +54,7 @@ from app.models.schemas.commerce import (
     CategoryAttribute,
 )
 from app.models.schemas.commerce_taxonomy import RegistryCategory, RegistryTaxonomy
+from app.models.schemas.storefront import DEFAULT_STORE
 
 CommerceSort = Literal["relevance", "price_asc", "price_desc", "newest"]
 
@@ -2768,17 +2769,29 @@ def _diverse_category_order(
     return [entry for row in itertools.zip_longest(*queues) for entry in row if entry is not None]
 
 
-def _encode_page_token(digest: str, offset: int) -> str:
-    raw = json.dumps({"d": digest, "o": offset}, separators=(",", ":")).encode()
+def _encode_page_token(digest: str, offset: int, order: list[int] | None = None) -> str:
+    raw = json.dumps(
+        {"d": digest, "o": offset, **({"p": order} if order else {})}, separators=(",", ":")
+    ).encode()
     return base64.urlsafe_b64encode(raw).decode().rstrip("=")
 
 
-def _decode_page_token(token: str) -> tuple[str, int]:
+def _decode_page_token(token: str) -> tuple[str, int, list[int]]:
+    from app.commerce_provider.ranking import RECALL_WINDOW
+
     padded = token + "=" * (-len(token) % 4)
     try:
         payload = json.loads(base64.urlsafe_b64decode(padded.encode()))
-        return str(payload["d"]), int(payload["o"])
-    except (ValueError, KeyError, TypeError) as exc:
+        order = payload.get("p", [])
+        if (
+            not isinstance(order, list)
+            or len(order) > RECALL_WINDOW
+            or any(type(i) is not int for i in order)
+            or sorted(order) != list(range(len(order)))
+        ):
+            raise ValueError("Invalid shortlist")
+        return str(payload["d"]), int(payload["o"]), order
+    except (ValueError, KeyError, TypeError, AttributeError) as exc:
         raise ProviderRejectedError("翻页令牌无效") from exc
 
 
@@ -2795,24 +2808,41 @@ def _search(
 ) -> CatalogPage:
     if sort not in _SORT_VALUES:
         raise ProviderRejectedError("不支持的排序方式")
+    # Apply supply scope before ranking, counting and paging. A manual listing
+    # in the demo store is neither generated nor independent merchant supply.
+    if filters.supply_scope == "virtual":
+        merchant_items = []
+    elif filters.supply_scope == "merchant":
+        merchant_items = [
+            item
+            for item in merchant_items
+            if item.attributes.get("商户") not in (None, "", DEFAULT_STORE)
+        ]
     page_size = max(1, min(page_size, MAX_PAGE_SIZE))
     tokens = catalog._tokenize(query)
     plan = catalog._plan_tokens(tokens)
 
+    from app.commerce_provider.ranking import RECALL_WINDOW, shortlist_order
+
+    # A later page can be requested without the original visitor message.
+    # Carry only positions within the filtered window, never preference data.
+    order: list[int] = []
     context = {
         "ranking_version": 2,
         "query": query,
-        "filters": filters.model_dump(mode="json"),
+        "filters": filters.model_dump(mode="json", exclude={"boosts"}),
         "sort": sort,
         "page_size": page_size,
     }
+    if merchant_items and sort == "relevance":
+        context["ranking_version"] = 3
     digest = hashlib.sha256(
         json.dumps(context, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
     ).hexdigest()
 
     offset = 0
     if page_token is not None:
-        token_digest, offset = _decode_page_token(page_token)
+        token_digest, offset, order = _decode_page_token(page_token)
         if token_digest != digest:
             raise ProviderRejectedError("翻页令牌与当前查询不匹配")
         if offset < 0 or offset + page_size > MAX_WINDOW:
@@ -2845,7 +2875,11 @@ def _search(
     scanned = 0
     budget_exhausted = False
 
-    generated_pairs = plan.pair_indexes if filters.store_id in (None, "demo-store") else ()
+    generated_pairs = (
+        plan.pair_indexes
+        if filters.supply_scope != "merchant" and filters.store_id in (None, DEFAULT_STORE)
+        else ()
+    )
     for pair_index in generated_pairs:
         category = catalog._category_of_pair(pair_index)
         styles = category.brand_styles
@@ -2984,6 +3018,10 @@ def _search(
         matches = _diverse_category_order(catalog, matches)
 
     # Merge before slicing. Negative indexes address only this immutable search snapshot.
+    total = len(matches) + len(merchant_items)
+    rerank = sort == "relevance" and bool(filters.boosts) and page_token is None
+    window = max(offset + page_size, RECALL_WINDOW if rerank else len(order))
+    signals = {}
     if merchant_items:
         offers = [(-i - 1, item.unit_price_minor, 0) for i, item in enumerate(merchant_items)]
         if sort in ("price_asc", "price_desc"):
@@ -2991,21 +3029,42 @@ def _search(
         elif sort == "newest":
             matches = offers + matches
         else:
-            matches = [
-                v for pair in itertools.zip_longest(offers, matches) for v in pair if v is not None
-            ]
+            from app.commerce_provider.ranking import mixed_prefix
+
+            matches, signals = mixed_prefix(
+                catalog, query, tokens, filters, merchant_items, matches, window
+            )
+    if rerank:
+        candidates = [
+            merchant_items[-n - 1] if n < 0 else catalog.materialize(n, delta)
+            for n, _, delta in matches[:RECALL_WINDOW]
+        ]
+        order = shortlist_order(candidates, filters, query)
+        if order == list(range(len(order))):
+            order = []
+    if order:
+        if sort != "relevance" or len(order) > len(matches):
+            raise ProviderRejectedError("候选已变更，请重新搜索")
+        matches[: len(order)] = [matches[i] for i in order]
     page = matches[offset : offset + page_size]
     items = [
         merchant_items[-n - 1] if n < 0 else catalog.materialize(n, delta)
         for n, _price, delta in page
     ]
+    if signals:
+        items = [
+            item.model_copy(update={"ranking_signals": signals[entry[0]]})
+            for entry, item in zip(page, items, strict=True)
+        ]
     next_token = (
-        _encode_page_token(digest, offset + page_size)
-        if offset + page_size < len(matches)
+        _encode_page_token(
+            digest, offset + page_size, order if offset + page_size < len(order) else None
+        )
+        if offset + page_size < total
         else None
     )
     return CatalogPage(
         items=items,
         next_page_token=next_token,
-        total_estimate=len(matches),
+        total_estimate=total,
     )

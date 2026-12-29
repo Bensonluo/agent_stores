@@ -10,6 +10,7 @@ from app.commerce_provider.catalog import EXTRA_MODELS_PER_PAIR, EXTRA_SKU_START
 from app.commerce_provider.core import request_hash, to_iso
 from app.commerce_provider.errors import ProviderNotFoundError
 from app.commerce_provider.inventory import canonical, merchant_item, product
+from app.commerce_provider.sellers import ACCEPTANCE_OVERDUE
 
 
 def inventory(db, core, keys, store):
@@ -216,7 +217,9 @@ def history(db, core, p, orders, store):
         eq("a.status", p.after_sale)
         eq("s.store_id", store)
         eq("s.sub_id", p.order_id)
-        if p.fulfillment:
+        if p.fulfillment == "overdue":
+            where.append("acceptance_overdue=1")
+        elif p.fulfillment:
             where.append(
                 status + "='paid' AND COALESCE(a.status,'none') NOT IN ('requested','returning')"
             )
@@ -226,7 +229,8 @@ def history(db, core, p, orders, store):
                 "EXISTS (SELECT 1 FROM stock_deltas d LEFT JOIN merchant_products p ON p.sku_id=d.sku_id WHERE d.order_id=o.order_id AND d.sku_id=? AND COALESCE(p.store_id,'demo-store')=s.store_id)"
             )
             args.append(canonical(p.sku))
-        sql = f"""SELECT COALESCE(a.status,'none') after_sale,a.reason,a.requested_at,a.rejection,a.refunded_at,a.restocked,COALESCE(f.fulfillment,'pending') fulfillment, COALESCE(f.revision,0) revision,
+        args.insert(0, to_iso(core.clock()))
+        sql = f"""SELECT {ACCEPTANCE_OVERDUE} acceptance_overdue,COALESCE(a.status,'none') after_sale,a.reason,a.requested_at,a.rejection,a.refunded_at,a.restocked,COALESCE(f.fulfillment,'pending') fulfillment, COALESCE(f.revision,0) revision,
          f.carrier,f.tracking,f.accepted_at,f.shipped_at,f.completed_at,
          s.store_id seller,s.sub_id order_id,o.created_at,o.updated_at,{status} status,s.total_minor,s.lines_json,0 shipping_minor,r.expires_at,
          (SELECT CASE WHEN count(*)>1 THEN 'review' ELSE max(status) END FROM payments WHERE order_id=o.order_id) payment,

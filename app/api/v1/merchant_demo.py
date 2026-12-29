@@ -1,6 +1,6 @@
 """A separate ASGI app so demo dependencies can never grant access on regular routes."""
 
-from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request, Response
 
 from app.api.deps import get_db
 from app.api.deps.merchant import member
@@ -65,6 +65,44 @@ def mount_demo(parent: FastAPI, prefix: str, *, rooms=None, model=configured_mod
         room = rooms.lookup(credential(request))
         return room.info() if room else None
 
+    @session.get("/offers")
+    async def offers(
+        request: Request,
+        room: Room = Depends(lease),
+        sku: str | None = Query(None, pattern=r"^SKU-M[A-F0-9]{20}$"),
+    ):
+        """Only public listing facts from this room. Never substitute another SKU."""
+        if request.headers.get("x-demo-dataset") != room.merchant.store.dataset_id:
+            raise HTTPException(409, "DEMO_CHANGED")
+        if sku:
+            page = await room.merchant.call("inventory", "POST", json={"q": sku})
+        else:
+            page = await room.merchant.call("overview", "POST", json=[])
+        items = [
+            {k: row[k] for k in ("sku", "name", "price", "available")}
+            for row in page["items"]
+            if row["origin"] == "merchant"
+            and row["listed"]
+            and not row["anomaly"]
+            and (not sku or row["sku"] == sku)
+        ]
+        # Keep the overview's low-stock ordering, with sold-out items last.
+        items.sort(key=lambda item: item["available"] == 0)
+        return {"items": items[:3]}
+
+    @session.post("/offers/impressions")
+    async def shelf_views(
+        body: guest.Impressions,
+        page=Depends(offers),
+        room: Room = Depends(lease),
+        principal=Depends(guest.get_guest_principal),
+    ):
+        if not set(body.sku_ids) <= {i["sku"] for i in page["items"]}:
+            raise HTTPException(404, "Listing not found")
+        with guest.commerce_errors():
+            await room.purchases.port.record_impressions(principal.user.id, body.sku_ids, "shelf")
+        return {"recorded": True}
+
     @session.delete("/session")
     async def end(request: Request, response: Response, room: Room = Depends(lease)):
         if request.headers.get("x-demo-dataset") != room.merchant.store.dataset_id:
@@ -107,11 +145,14 @@ def mount_demo(parent: FastAPI, prefix: str, *, rooms=None, model=configured_mod
         )
 
     async def commerce(room: Room = Depends(lease), service: ChatService = Depends(chat)):
+        from app.services.intent.guest_funnel import get_guest_intent_funnel
+
         return CommerceConversation(
             room.purchases,
             room.coordinator,
             room.persister,
             provider=service.llm_service,
+            intent_funnel=get_guest_intent_funnel(),
             coverage_recorder=SqlCommerceCoverageRecorder(CommerceTaxonomyRegistry(room.sessions)),
         )
 
@@ -122,6 +163,7 @@ def mount_demo(parent: FastAPI, prefix: str, *, rooms=None, model=configured_mod
         {
             get_db: database,
             member: operator,
+            merchant.advisor_model: model,
             guest.get_guest_identity_service: identity,
             guest.get_session_coordinator: coordinator,
             guest.get_guest_purchase_service: purchases,

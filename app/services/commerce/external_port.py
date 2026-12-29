@@ -97,6 +97,7 @@ from app.models.schemas.commerce import (
     RefundSnapshot,
     ReturnRequest,
 )
+from app.services.commerce import supply
 from app.services.commerce.port import (
     CommerceSort,
     ProviderOperationReceipt,
@@ -265,6 +266,13 @@ class ExternalCommercePort:
             )
         )
 
+    async def record_impressions(self, owner: int, skus: list[str], source: str) -> None:
+        await self._request(
+            "POST",
+            "/commerce/impressions",
+            json_body={"owner_user_id": owner, "sku_ids": skus, "source": source},
+        )
+
     async def search_products(
         self,
         owner_user_id: int,
@@ -281,13 +289,17 @@ class ExternalCommercePort:
             "sort": sort,
             "page_size": page_size,
         }
+        filters = supply.scoped_filters(filters)
         if filters is not None:
             json_body["filters"] = filters.model_dump(mode="json")
         if page_token is not None:
             json_body["page_token"] = page_token
-        return await self._with_read_retry(
+        page = await self._with_read_retry(
             lambda: self._call("POST", "/commerce/search", model=CatalogPage, json_body=json_body)
         )
+        if supply.current_scope() != "mixed" and any(not supply.eligible(i) for i in page.items):
+            raise ProviderRejected("商城返回的商品与所选货源不符，请重新查询")
+        return page
 
     async def catalog_categories(
         self,

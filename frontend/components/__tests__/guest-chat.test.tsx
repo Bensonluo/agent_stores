@@ -409,6 +409,34 @@ const recent = [
   { purchase_id: '33333333-3333-4333-8333-333333333333', order_id: 'order-earlier' },
 ];
 const orderButtons = () => Array.from(container.querySelectorAll<HTMLButtonElement>('[data-recent-orders] button'));
+test('the cart toolbar reads current state, never commits a cancelled removal or duplicate click', async () => {
+  const purchase_id = recent[0].purchase_id;
+  const active = '/api/v1/guest/commerce/purchases/active';
+  const line = { sku_id: 'S1', name: 'Desk', quantity: 1, unit_price_minor: 5000, subtotal_minor: 5000 };
+  const ui = { mode: 'mock', purchase_id, stage: 'cart', version: 9, blocks: [
+    { type: 'cart', cart: { currency: 'CNY', lines: [line], subtotal_minor: 5000 } },
+  ] };
+  await mount();
+  await click('Cart');
+  expect(container.textContent).toContain('Your cart is empty');
+  override = url => url.pathname.endsWith(active) ? json({ ...scope, ui })
+    : url.pathname.endsWith('/chat/stream') ? streamReply(101, 'Cart updated') : undefined;
+  await click('Cart');
+  const remove = container.querySelector<HTMLButtonElement>('[aria-label="Remove Desk"]')!;
+  const confirm = jest.spyOn(window, 'confirm').mockReturnValue(false);
+  try {
+    await act(async () => remove.click());
+    expect(calls('/api/v1/guest/chat/stream')).toHaveLength(0);
+    const increase = container.querySelector<HTMLButtonElement>('[aria-label="Increase Desk"]')!;
+    await act(async () => { increase.click(); increase.click(); });
+    const sent = calls('/api/v1/guest/chat/stream');
+    expect(sent).toHaveLength(1);
+    expect(JSON.parse(sent[0][1].body).shopping_action).toEqual({
+      action: 'edit_cart_line', purchase_id, version: 9, sku_id: 'S1', quantity: 2,
+    });
+  } finally { confirm.mockRestore(); }
+});
+
 function paidOrder(order: typeof recent[number]) {
   return json({ ...scope, ui: { mode: 'mock', purchase_id: order.purchase_id, stage: 'paid', version: 7,
     blocks: [{ type: 'payment', order_id: order.order_id, payment_id: 'paid', currency: 'CNY', status: 'paid', total_minor: 25000 }] } });
@@ -427,6 +455,9 @@ test('recent orders receipt opens the selected original purchase and ties a refu
   expect(commerceRequests()).toHaveLength(1);
   expect(document.activeElement).toBe(container.querySelector('[data-checked-purchase]'));
   expect(document.activeElement?.textContent).toContain(recent[1].order_id);
+  await click('Refresh status');
+  expect(calls('/api/v1/guest/commerce/purchases/' + recent[1].purchase_id)).toHaveLength(2);
+  expect(calls('/api/v1/guest/chat/stream')).toHaveLength(1);
   await click('Request full-order refund');
   expect(JSON.parse(calls('/api/v1/guest/chat/stream')[1][1].body).order_action)
     .toEqual({ action: 'request_full_refund', purchase_id: recent[1].purchase_id });

@@ -6,8 +6,22 @@ Provides abstract interfaces for LLM providers to implement.
 
 from abc import ABC, abstractmethod
 from collections.abc import AsyncGenerator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any
+
+short_inference: ContextVar[bool] = ContextVar("short_inference", default=False)
+
+
+@contextmanager
+def prefer_short_inference():
+    """A task-scoped hint. Each model adapter decides whether it is supported."""
+    token = short_inference.set(True)
+    try:
+        yield
+    finally:
+        short_inference.reset(token)
 
 
 @dataclass

@@ -1,7 +1,7 @@
 'use client';
 
 import { type CommerceApproval } from '@/lib/api';
-import { productVariant, sellerLabel } from '@/lib/product-variant';
+import { productVariant, sellerLabel, sellerSubtotals } from '@/lib/product-variant';
 
 /**
  * Structured purchase confirmation card.
@@ -44,17 +44,7 @@ function mmss(seconds: number): string {
 }
 
 export function ApprovalCard({ approval, status, busy, now, isEn, onConfirm, onCancel, onCheck }: ApprovalCardProps) {
-  const sellers = new Map<string, { label: string; amount: number }>();
-  for (const line of approval.lines) {
-    const seller = sellerLabel(line.attributes, line.sku_id);
-    if (!seller) continue;
-    const id = line.attributes?.['商户'] || seller;
-    const previous = sellers.get(id);
-    sellers.set(id, {
-      label: line.attributes?.['店铺'] ? seller : previous?.label ?? seller,
-      amount: (previous?.amount ?? 0) + line.subtotal_minor,
-    });
-  }
+  const sellers = sellerSubtotals(approval.lines);
   const orderCard = approval.action === 'confirm_order';
   const deadline = orderCard ? approval.expires_at : approval.reservation_expires_at;
   const remaining = deadline ? countdown(deadline, now) : 0;

@@ -1,4 +1,4 @@
-import { API_ENDPOINTS, ApiClient, ChatStreamError, isUuid as uuid, parseRecentOrders, parseSourceCitations, retryAfterFrom, type ChatCompletion, type ApprovalAction, type ShoppingAction, type OrderAction, type ChatHistoryResponse, type ChatMessage, type SourceCitation, type TraceEvent } from './api';
+import { API_ENDPOINTS, ApiClient, ChatStreamError, isUuid as uuid, parseRecentOrders, parseSourceCitations, retryAfterFrom, type ChatCompletion, type ApprovalAction, type ShoppingAction, type SupplyScope, type OrderAction, type ChatHistoryResponse, type ChatMessage, type SourceCitation, type TraceEvent } from './api';
 import { parseShoppingView } from './shopping-ui';
 import { parsePurchaseStatus, type PurchaseStatus, type SellerProgress } from './purchase-status';
 
@@ -55,6 +55,14 @@ export class GuestApi {
     }
     return withSignal(bootstrapFlight, signal);
   }
+  static async recordViews(scope: GuestScope, messageId: number, skus: string[]): Promise<void> {
+    if (!validScope(scope) || !id(messageId)) return;
+    const query = new URLSearchParams({session_id: String(scope.session_id), expected_session_key: scope.session_key});
+    await this.request(`/commerce/impressions?${query}`, {
+      method: 'POST', keepalive: true,
+      body: JSON.stringify({ message_id: messageId, sku_ids: skus }),
+    });
+  }
   static async healthCheck(): Promise<{ status: string }> {
     let response: Response;
     try { response = await fetch(API_ENDPOINTS.HEALTH, { cache: 'no-store', credentials: 'omit' }); } catch { throw new ChatStreamError('network'); }
@@ -77,6 +85,10 @@ export class GuestApi {
             /^(so|o)_[a-f0-9]{32}$/.test(s.sub_id) && id(s.total_minor) && (s.revision === 0 || id(s.revision)) &&
             ['pending','accepted','shipped','completed'].includes(String(s.fulfillment)) &&
             ['none','requested','returning','refunded','rejected'].includes(String(s.after_sale)) &&
+            (s.cancel_reason == null || (s.after_sale === 'refunded' &&
+              ['cannot_deliver','out_of_stock','other','acceptance_timeout'].includes(String(s.cancel_reason)))) &&
+            (s.acceptance_overdue == null || s.acceptance_overdue === false ||
+              (s.acceptance_overdue === true && s.fulfillment === 'pending' && s.after_sale !== 'refunded')) &&
             [s.carrier,s.tracking,s.rejection].every(v => v == null || typeof v === 'string')) ||
           new Set(rows.map(s => s.sub_id)).size !== rows.length ||
           rows.reduce((total,s) => total+s.total_minor,0) !== parsed.payment.total_minor) return invalid();
@@ -121,9 +133,9 @@ export class GuestApi {
     });
     return { session_id: scope.session_id, session_key: scope.session_key, messages };
   }
-  static async *streamChat(message: string, scope: GuestScope, onTrace?: (event: TraceEvent) => void, onCitations?: (items: SourceCitation[]) => void, signal?: AbortSignal, onCompletion?: (receipt: ChatCompletion) => void, approvalAction?: ApprovalAction, shoppingAction?: ShoppingAction, orderAction?: OrderAction): AsyncGenerator<string> {
+  static async *streamChat(message: string, scope: GuestScope & { supplyScope?: SupplyScope }, onTrace?: (event: TraceEvent) => void, onCitations?: (items: SourceCitation[]) => void, signal?: AbortSignal, onCompletion?: (receipt: ChatCompletion) => void, approvalAction?: ApprovalAction, shoppingAction?: ShoppingAction, orderAction?: OrderAction): AsyncGenerator<string> {
     if (!validScope(scope)) return invalid();
-    try { yield* ApiClient.streamChat(message, scope.session_id, onTrace, onCitations, signal, onCompletion, { endpoint: `${guestBase()}/chat/stream`, headers: HEADERS, credentials: 'include', expectedSessionKey: scope.session_key, approvalAction, shoppingAction, orderAction }); }
+    try { yield* ApiClient.streamChat(message, scope.session_id, onTrace, onCitations, signal, onCompletion, { endpoint: `${guestBase()}/chat/stream`, headers: HEADERS, credentials: 'include', expectedSessionKey: scope.session_key, supplyScope: scope.supplyScope, approvalAction, shoppingAction, orderAction }); }
     catch (error) { if (error instanceof ChatStreamError && error.status === 401) expired(scope); throw error; }
   }
   static async submitFeedback(messageId: number, rating: -1 | 0 | 1, scope: GuestScope, signal?: AbortSignal): Promise<void> {

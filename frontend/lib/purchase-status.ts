@@ -6,6 +6,8 @@ export interface PurchaseCart { lines: PurchaseLine[]; subtotal_minor: number }
 export interface PurchaseQuote extends PurchaseCart { shipping_minor: number; total_minor: number; expires_at: string }
 export interface PurchasePayment { order_id: string; payment_id: string | null; status: string; total_minor: number }
 export interface SellerProgress {
+  acceptance_overdue?: boolean;
+  cancel_reason?: 'cannot_deliver' | 'out_of_stock' | 'other' | 'acceptance_timeout';
   sub_id:string; store_id:string; total_minor:number; revision:number;
   fulfillment:string; after_sale:string; carrier?:string; tracking?:string; rejection?:string;
 }

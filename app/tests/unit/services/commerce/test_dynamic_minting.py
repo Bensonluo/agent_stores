@@ -657,16 +657,22 @@ async def real_catalog_shop(shop, tmp_path, monkeypatch):
     return service, maker
 
 
+@pytest.mark.parametrize(
+    "message",
+    [
+        "下午茶用的糖果巧克力，20 以内，先看看。",
+        "我想买一个糖果巧克力，看看有哪些款式和价格，20 以内，暂时不加购物车。",
+    ],
+)
 async def test_minting_single_direct_target_supersedes_exploratory_candidates(
     real_catalog_shop,
+    message,
 ) -> None:
     from app.models.schemas.commerce import CatalogBlock
 
     service, _maker = real_catalog_shop
     views: list[CommerceView] = []
-    registry = create_commerce_tools(
-        service, OWNER, views, None, user_message="下午茶用的糖果巧克力，20 以内，先看看。"
-    )
+    registry = create_commerce_tools(service, OWNER, views, None, user_message=message)
     initial = await registry.execute(
         "commerce:search_products",
         {"query": "文具", "group_by_model": True},

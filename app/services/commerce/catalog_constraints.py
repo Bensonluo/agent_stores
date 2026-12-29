@@ -29,7 +29,7 @@ _SEARCH = re.compile(
 _UNITS = r"(?:\d{1,3}(?:,\d{3})+|\d{1,9})(?:\.\d{1,2})?"
 _CAP = re.compile(
     rf"(?<![\d,.-])({_UNITS})\s*(?:元|块)\s*(?:以内|之内|以下|内|封顶)|"
-    rf"(?:不超过|最多(?:能花)?|上限(?:为|是)?|\b(?:under|at most|up to)\s+)\s*"
+    rf"(?:不超过|(?<![能是不])不能超过|最多(?:能花)?|上限(?:为|是)?|\b(?:under|at most|up to)\s+)\s*"
     rf"(?:[¥￥]\s*)?({_UNITS})\s*(?:元|块|yuan\b|rmb\b|cny\b)",
     re.I,
 )
@@ -53,12 +53,19 @@ _BUDGET_UPDATE_CAP = re.compile(
 _SUBTYPE_AXIS = re.compile(
     r"^(?:产品)?(?:类型|品类|类别|种类|品种)$|^(?:product\s+)?(?:type|kind|category)$", re.I
 )
+_STATED_BUDGET = re.compile(
+    rf"(?:我的|本次)?预算\s*(?:为|是|[：:])?\s*[¥￥]?\s*({_UNITS})\s*(?:元|块)"
+)
 _BARE_CAP = re.compile(
     rf"(?:(?:预算|上限)\s*)?(?:[¥￥]\s*)?({_UNITS})\s*(?:以内|之内|以下|内|封顶)",
     re.I,
 )
+# A request for product facts does not introduce another product. Only accept
+# whole clauses made of known fields, leaving comparisons and other nouns open.
+_BROWSE_FIELD = r"(?:款式|型号|规格|颜色|价格|价钱|库存)"
 _BROWSE_COMMAND = re.compile(
-    r"(?:请)?(?:先)?(?:给我|帮我|我想)?(?:看看|看一下|找找|推荐(?:几款)?|选几款|挑几款)(?:吧|呢)?",
+    r"(?:请)?(?:先)?(?:给我|帮我|我想)?(?:看看|看一下|找找|推荐(?:几款)?|选几款|挑几款)"
+    rf"(?:(?:有哪些|有什么)?{_BROWSE_FIELD}(?:(?:和|及|、){_BROWSE_FIELD}){{0,3}})?(?:吧|呢)?",
     re.I,
 )
 _POLICY_TOPIC = re.compile(
@@ -132,7 +139,7 @@ def existing_catalog_only(message: str) -> bool:
     )
 
 
-def explicit_price_cap(message: str) -> int | None:
+def explicit_price_cap(message: str, *, category_name: str = "") -> int | None:
     """Recognize one monetary or explicit shopping ceiling, never a bare spec."""
     values = {
         int(Decimal((left or right).replace(",", "")) * 100)
@@ -147,6 +154,14 @@ def explicit_price_cap(message: str) -> int | None:
     values.update(
         int(Decimal(value.replace(",", "")) * 100) for value in _BUDGET_UPDATE_CAP.findall(message)
     )
+    for clause in _CLAUSES.split(message):
+        clause = clause.strip()
+        # Bind a category-prefixed budget only to the selected catalog noun.
+        # Other categories and combined budgets must retain their own scope.
+        if category_name and clause.startswith(category_name):
+            clause = clause[len(category_name) :].strip().removeprefix("的")
+        if match := _STATED_BUDGET.fullmatch(clause):
+            values.add(int(Decimal(match[1].replace(",", "")) * 100))
     # A standalone amount without a currency is accepted only alongside
     # a single clear shopping request, not as an arbitrary count.
     if _direct_target(message):
@@ -173,6 +188,11 @@ def _direct_target(message: str) -> str | None:
         clause
         for clause in clauses
         if not _BARE_CAP.fullmatch(clause)
+        and not _STATED_BUDGET.fullmatch(clause)
+        and not re.fullmatch(
+            r"(?:只|仅)(?:看|列|展示)(?:有现货|有货)的?|(?:先|暂时)?(?:不要|别|不)(?:下单|加购|加购物车)",
+            clause,
+        )
         and not (
             _POLICY_TOPIC.search(clause)
             and _POLICY_QUESTION.search(clause)
@@ -197,17 +217,17 @@ def _direct_target(message: str) -> str | None:
         re.I,
     ):
         return None
-    if object_first:
-        return requests[0].casefold()
     match = re.fullmatch(
-        r"(?:(?:请)?(?:你们|帮我|给我|我)?(?:想)?(?:推荐|寻找|找|买|选购|挑|选|看看|有什么|有没有|有)"
+        r"(?:(?:请)?(?:你们|帮我|给我|我)?(?:想|要)?(?:推荐|寻找|找|买|选购|挑|选|看看|有什么|有没有|有)"
         r"\s*(?:[一二两三四五六七八九十几\d]+(?:个|台|件|款|副|把|套|只|双|本|部|条|张)|(?:个|款|台|副|件|把)|(?:双|套)\s+)?"
         r"|(?:please\s+)?(?:find|show|recommend)\s+(?:me\s+)?(?:an?\s+)?)"
         r"\s*的?\s*(.{2,100}?)(?:吗|呢|吧)?",
         requests[0],
         re.I,
     )
-    return match[1].strip().casefold() if match else None
+    if match:
+        return match[1].strip().casefold()
+    return requests[0].casefold() if object_first else None
 
 
 def _target_subtypes(category: CatalogCategory, target: str) -> set[str]:
@@ -471,6 +491,10 @@ def _complete_modifiers(category: CatalogCategory, modifier: str) -> dict[str, s
                 {normalized, *_count_aliases(axis.name, value)} if measurement is None else set()
             )
             if measurement is not None:
+                # An exact Chinese unit may border the next catalog token
+                # (e.g. 1米USB-C). The complete parse must consume both.
+                if normalized.endswith(("米", "升", "克")):
+                    aliases.add(normalized)
                 for text, actual in measurements:
                     if actual == measurement:
                         aliases.update({text, text + "大小", text + "尺寸", text + "规格"})
@@ -1067,9 +1091,19 @@ def _scoped_requirement_list(category: CatalogCategory, message: str) -> dict[st
     if len(name) < 2:
         return {}
     for index, clause in enumerate(clauses):
-        if _WEAK.search(clause) or _LIST_NEGATION.search(clause) or _WITHDRAWN.search(clause):
+        if _WEAK.search(clause) or _WITHDRAWN.search(clause):
             continue
         clause = re.sub(r"(?:好了|就行|吧|呢|吗)$", "", clause).strip()
+        # "有没有" asks for availability. Check negation in the modifiers
+        # separately so "没有" in the question itself cannot suppress them.
+        if clause.casefold().startswith(name):
+            scoped = re.fullmatch(
+                r"(?:里|中)?(?:有哪些|有什么|有没有)\s*(.{2,100})", clause[len(name) :]
+            )
+            if scoped and (attrs := _complete_modifiers(category, scoped[1])):
+                return _neighboring_axis_clauses(category, clauses, index, attrs)
+        if _LIST_NEGATION.search(clause):
+            continue
         compact_target = _compact_value_target(category, clause)
         if compact_target:
             return _neighboring_axis_clauses(category, clauses, index, compact_target)
@@ -1223,6 +1257,15 @@ def requested_category(message: str, categories: list[CatalogCategory]) -> Catal
         matches = [
             category for category in categories if len(_target_subtypes(category, target)) == 1
         ]
+        if len(matches) == 1:
+            # A subtype can also be the head noun of another shelf (e.g.
+            # instrument type 键盘 and 机械键盘). Preserve the planner's scope.
+            noun = next(iter(_target_subtypes(matches[0], target))).casefold()
+            if len(noun) >= 2 and any(
+                other.category_id != matches[0].category_id and other.name.casefold().endswith(noun)
+                for other in categories
+            ):
+                return None
     if len(matches) > 1:
         return _strongest_nested_scope(matches, message)
     return matches[0] if matches else None
@@ -1356,7 +1399,7 @@ def constrain_search(
     if not category or not message:
         return filters, {}
     original = filters or CatalogFilters()
-    cap = explicit_price_cap(message)
+    cap = explicit_price_cap(message, category_name=category.name)
     alternatives = _exclusive_alternatives(category, message)
     if cap is None and (alternatives or _scoped_requirement_list(category, message)):
         caps = {
@@ -1401,6 +1444,37 @@ _REVISION_MARKER = re.compile(
 _AXIS_CORRECTION = re.compile(r"弄错|搞错|选错|说错|记错|改错|不对", re.I)
 _REPEATED_REQUIREMENT = re.compile(r"^\s*(?:我(?:们)?)?(?:还是|仍然|仍要|继续要)", re.I)
 _CONTINUATION_CEILING = re.compile(rf"^(?:最多|不超过|上限(?:为|是)?)\s*({_UNITS})$", re.I)
+_RESTORED_VALUE = re.compile(r"^(?:还是)?(?:回到|恢复|改回)(?:原来|最初|最开始|之前)的(.{1,32})$")
+
+
+def _history_target(turn: str, categories: list[CatalogCategory]) -> CatalogCategory | None:
+    """Allow a branded noun as a history anchor, never as an unqualified new search."""
+    target = requested_category(turn, categories)
+    if target or _BUNDLE_SIGNAL.search(turn):
+        return target
+    clauses = [part.strip() for part in _CLAUSES.split(turn) if part.strip()]
+    # Leave a product the visitor explicitly put aside out of the new task.
+    active = [p for p in clauses if not re.fullmatch(r".{2,32}(?:先)?不看了", p)]
+    heads = [noun for p in active if (noun := _direct_target(p))]
+    if len(heads) != 1:
+        return None
+    matches = [
+        cat
+        for cat in categories
+        if len(cat.name) >= 2 and any(cat.name.casefold() in p.casefold() for p in active)
+    ]
+    if len(matches) != 1 or not heads[0].endswith(matches[0].name.casefold()):
+        return None
+    return matches[0]
+
+
+def _retained_values(category: CatalogCategory, message: str) -> dict[str, str]:
+    """Resolve a single explicit '要…的' clause only on a later request to keep criteria."""
+    clauses = [part.strip() for part in _CLAUSES.split(message) if part.strip()]
+    values = [match[1] for part in clauses if (match := re.fullmatch(r"要(.{1,32})的", part))]
+    if len(values) != 1 or any(_WEAK.search(p) or _WITHDRAWN.search(p) for p in clauses):
+        return {}
+    return _complete_modifiers(category, values[0]) or {}
 
 
 def _explicit_axis_continuation(category: CatalogCategory, message: str) -> dict[str, str]:
@@ -1415,6 +1489,9 @@ def _explicit_axis_continuation(category: CatalogCategory, message: str) -> dict
     explicit: dict[str, str] = {}
     for clause in clauses:
         attrs = _independent_axis_clause(category, clause)
+        if restore := _RESTORED_VALUE.fullmatch(clause):
+            attrs = _complete_modifiers(category, restore[1]) or {}
+            repeated.update(attrs)
         if any(key in explicit and explicit[key] != value for key, value in attrs.items()):
             return {}
         explicit.update(attrs)
@@ -1461,12 +1538,12 @@ def retained_search_scope(
     prior = history[-6:]
     if prior and prior[-1].strip() == message.strip():
         prior = prior[:-1]
-    current_target = requested_category(message, categories)
+    current_target = _history_target(message, categories)
     category: CatalogCategory | None = current_target
     anchor: str | None = None
     continuations: list[str] = []
     for turn in reversed(prior):
-        target = requested_category(turn, categories)
+        target = _history_target(turn, categories)
         continued = bool(
             _KEEP_MARKER.search(turn)
             or _RESTORE_REQUIREMENTS.search(turn)
@@ -1499,6 +1576,7 @@ def retained_search_scope(
     if not restoring and not keep_clauses and not independent:
         return None
     initial_filters, initial_attrs = constrain_search(category, anchor, None)
+    initial_attrs = {**_retained_values(category, anchor), **initial_attrs}
     initial_budget = initial_filters.max_price_minor if initial_filters else None
     attrs = dict(initial_attrs)
     budget = initial_budget

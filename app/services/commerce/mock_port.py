@@ -46,6 +46,7 @@ from app.models.schemas.commerce import (
     QuoteSnapshot,
     RefundSnapshot,
 )
+from app.services.commerce import supply
 from app.services.commerce.port import (
     CommerceSort,
     ProviderOperationReceipt,
@@ -403,6 +404,8 @@ class MockCommercePort:
 
     @staticmethod
     def _passes(item: CatalogItem, filters: CatalogFilters) -> bool:
+        if supply.current_scope() == "merchant" or filters.supply_scope == "merchant":
+            return False
         if filters.store_id not in (None, "demo-store"):
             return False
         if filters.in_stock and item.available_quantity <= 0:
@@ -655,7 +658,9 @@ class MockCommercePort:
         request_key: str,
     ) -> CartSnapshot:
         await self._seed()
-        if not isinstance(lines, list) or not lines:
+        if not isinstance(lines, list) or (
+            not lines and (not cart_id or not expected_cart_version)
+        ):
             raise ProviderRejected("模拟购物车至少需要一行商品")
         if len({line.sku_id for line in lines}) != len(lines):
             raise ProviderRejected("同一规格不能拆成多行，请合并数量")
@@ -753,6 +758,8 @@ class MockCommercePort:
             if cart.version != expected_cart_version or cart.payload.get("ordered"):
                 raise ProviderRejected("模拟购物车版本变化")
             data = CartSnapshot.model_validate(cart.payload)
+            if not data.lines:
+                raise ProviderRejected("模拟购物车为空")
             for line in data.lines:
                 stock = await self._object(db, "stock:" + line.sku_id, 0, "stock")
                 item = CatalogItem.model_validate(stock.payload)

@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useState, type FormEvent } from "react";
-import { Store, LogOut, ShoppingBag, ArrowRight } from "lucide-react";
+import { Store, LogOut, ShoppingBag, ArrowRight, ArrowLeft, ChevronRight } from "lucide-react";
 import { useLanguage } from "@/lib/i18n/context";
 import {
   demoSession,
@@ -29,6 +29,8 @@ export default function Merchant() {
   const [ready, setReady] = useState(false);
   const [available, setAvailable] = useState(false);
   const [disabled, setDisabled] = useState(false);
+  const [signingIn, setSigningIn] = useState(false);
+  const showLogin = disabled || signingIn;
   const demoId = session?.credential.demo;
   const expired = t(
     "体验已结束，请重新进入演示店铺。",
@@ -36,6 +38,7 @@ export default function Merchant() {
   );
   function logout(reason = "") {
     if (demoId) window.history.replaceState(null, "", root + "merchant/");
+    setSigningIn(false);
     setSession(null);
     setError(reason);
   }
@@ -259,8 +262,8 @@ export default function Merchant() {
             </p>
             <p>
               {t(
-                "试试搜索「枫叶灵动显示器」，也可以先创建并上架自己的商品。",
-                "Try searching for 枫叶灵动显示器 or publish a product of your own.",
+                "上架后，在商品详情中选择「买家预览」。付款后可回到「订单与退款」发货。",
+                "List a product, then select Buyer preview. After payment, ship it from Orders.",
               )}
             </p>
           </div>
@@ -274,43 +277,45 @@ export default function Merchant() {
       {session && error && <p role="alert">{error}</p>}
       {!session ? (
         <div className="entry">
-          <form className="signin" method="post" onSubmit={login}>
-            <h1>{t("登录商户工作台", "Merchant sign in")}</h1>
-            <p>
-              {t(
-                "使用已获店铺授权的账号查看商品和订单。",
-                "Use an assigned store account to manage inventory and orders.",
-              )}
-            </p>
-            <label>
-              {t("邮箱", "Email")}
-              <input
-                disabled={!ready}
-                type="email"
-                required
-                name="email"
-                autoComplete="username"
-              />
-            </label>
-            <label>
-              {t("密码", "Password")}
-              <input
-                disabled={!ready}
-                type="password"
-                required
-                name="password"
-                autoComplete="current-password"
-              />
-            </label>
-            {error && <p role="alert">{error}</p>}
-            <button className="primary" disabled={!ready || busy}>
-              {busy ? "…" : t("进入工作台", "Sign in")}
-            </button>
-          </form>
-          {!disabled && (
+          {showLogin ? (
+            <form className="signin" method="post" onSubmit={login}>
+              <h1>{t("正式商户登录", "Merchant sign in")}</h1>
+              <p>
+                {t(
+                  "使用已获店铺授权的账号查看商品和订单。",
+                  "Use an assigned store account to manage inventory and orders.",
+                )}
+              </p>
+              <label>
+                {t("邮箱", "Email")}
+                <input
+                  disabled={!ready}
+                  autoFocus={signingIn}
+                  type="email"
+                  required
+                  name="email"
+                  autoComplete="username"
+                />
+              </label>
+              <label>
+                {t("密码", "Password")}
+                <input
+                  disabled={!ready}
+                  type="password"
+                  required
+                  name="password"
+                  autoComplete="current-password"
+                />
+              </label>
+              {error && <p role="alert">{error}</p>}
+              <button className="primary" disabled={!ready || busy}>
+                {busy ? "…" : t("进入工作台", "Sign in")}
+              </button>
+            </form>
+          ) : (
             <section className="tryStore">
               <Store size={30} />
-              <h2>{t("体验演示店铺", "Try a demo store")}</h2>
+              <h1>{t("体验演示店铺", "Try a demo store")}</h1>
               <p>
                 {t(
                   "无需注册。上架商品，切换到买家视角下单，再回来发货、处理退款和查看经营看板。",
@@ -330,6 +335,30 @@ export default function Merchant() {
                 <ArrowRight size={17} />
               </button>
             </section>
+          )}
+          {!showLogin && error && <p role="alert">{error}</p>}
+          {!disabled && (
+            <button
+              type="button"
+              className="switchEntry"
+              disabled={!ready || busy}
+              onClick={() => {
+                setError("");
+                setSigningIn(!signingIn);
+              }}
+            >
+              {signingIn ? (
+                <>
+                  <ArrowLeft size={15} aria-hidden />
+                  {t("返回演示店铺", "Back to demo")}
+                </>
+              ) : (
+                <>
+                  {t("正式商户登录", "Merchant sign in")}
+                  <ChevronRight size={15} aria-hidden />
+                </>
+              )}
+            </button>
           )}
         </div>
       ) : session.me ? (

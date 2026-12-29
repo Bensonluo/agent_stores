@@ -1,22 +1,14 @@
+import { useState } from "react";
 import { money, type Translate } from "./Workspace";
 import { Fulfillment, stages, type Delivery } from "./Fulfillment";
 import type { Access } from "@/lib/merchant-api";
 type Order = Delivery & {
-  order_id: string;
   status: string;
   payment: string;
   released: boolean;
-  total_minor: number;
   shipping_minor: number;
   created_at: string;
   expires_at: string;
-  lines: {
-    sku_id: string;
-    name: string;
-    attributes: Record<string, string>;
-    quantity: number;
-    unit_price_minor: number;
-  }[];
 };
 export type Movement = {
   ref: string;
@@ -38,9 +30,11 @@ export function History({
   visit,
   correct,
   access,
+  blocked,
   refresh,
 }: {
   access?: Access;
+  blocked?: boolean;
   refresh: () => void;
   path: string;
   t: Translate;
@@ -50,6 +44,7 @@ export function History({
 }) {
   const orders = path.startsWith("/orders"),
     p = new URLSearchParams(path.split("?")[1]);
+  const [updated, setUpdated] = useState("");
   const states: Record<string, string> = {
     awaiting_payment: t("待付款", "Awaiting payment"),
     processing: t("处理中", "Processing"),
@@ -115,6 +110,7 @@ export function History({
             defaultValue={p.get("fulfillment") || ""}
           >
             <option value="">{t("全部履约进度", "All stages")}</option>
+            <option value="overdue">{t("接单超时", "Overdue acceptance")}</option>
             {Object.entries(stages(t)).map(([id, label]) => (
               <option value={id} key={id}>
                 {label}
@@ -162,6 +158,14 @@ export function History({
           "Order ID, pending payment and fulfillment filters include older orders.",
         )}
       </p>
+      {orders && updated && !items.some((row) => (row as Order).order_id === updated) && (
+        <div role="status" className="line">
+          {t("操作成功，该订单已移出当前列表。", "Order updated and moved out of this list.")}
+          <button onClick={() => visit("/orders?order_id=" + encodeURIComponent(updated))}>
+            {t("继续查看这笔订单", "View updated order")}
+          </button>
+        </div>
+      )}
       {!items.length && (
         <section className="empty">{t("暂无记录", "No records")}</section>
       )}
@@ -206,7 +210,11 @@ export function History({
                   order={o}
                   t={t}
                   access={access}
-                  refresh={refresh}
+                  blocked={blocked}
+                  refresh={() => {
+                    setUpdated(o.order_id);
+                    refresh();
+                  }}
                 />
               )}
               <button

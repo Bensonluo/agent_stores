@@ -101,6 +101,9 @@ class CatalogItem(CommerceModel):
     # Keep the existing provider wire shape for ordinary products. These
     # extensions appear only when the provider has an actual fact to expose.
     catalog_origin: Literal["generated_category"] | None = None
+    ranking_signals: list[Literal["exact", "title", "attributes", "budget", "stock", "saved"]] = (
+        Field(default_factory=list, max_length=5, exclude_if=lambda v: not v)
+    )
     policy_evidence: list[ItemPolicyEvidence] = Field(default_factory=list, max_length=8)
     requirement_conflicts: list[RequirementConflict] = Field(default_factory=list, max_length=8)
     requirement_conditions: list[RequirementCondition] = Field(default_factory=list, max_length=8)
@@ -124,7 +127,23 @@ class CatalogItem(CommerceModel):
         return data
 
 
+class RankingHint(CommerceModel):
+    category: str = Field(min_length=1, max_length=64)
+    attribute: str = Field(min_length=1, max_length=64)
+    prefer: list[Annotated[str, Field(min_length=1, max_length=128)]] = Field(max_length=8)
+    avoid: list[Annotated[str, Field(min_length=1, max_length=128)]] = Field(max_length=8)
+    source: Literal["task", "use", "saved"]
+
+
+SupplyScope = Literal["mixed", "merchant", "virtual"]
+
+
 class CatalogFilters(CommerceModel):
+    # Preserve the original wire shape and pagination context for mixed search.
+    supply_scope: SupplyScope = Field(default="mixed", exclude_if=lambda scope: scope == "mixed")
+    boosts: list[RankingHint] = Field(
+        default_factory=list, max_length=8, exclude_if=lambda v: not v
+    )
     store_id: str | None = Field(
         default=None, min_length=3, max_length=48, exclude_if=lambda v: v is None
     )
@@ -246,10 +265,14 @@ class QuoteSnapshot(CommerceModel):
 class ReturnRequest(CommerceModel):
     sub_id: str = Field(pattern=r"^(so|o)_[a-f0-9]{32}$")
     revision: int = Field(strict=True, ge=0)
-    reason: Literal["changed_mind", "quality", "wrong_item", "other"]
+    reason: Literal["changed_mind", "quality", "wrong_item", "other", "acceptance_timeout"]
 
 
 class SellerOrder(CommerceModel):
+    acceptance_overdue: bool = Field(default=False, exclude_if=lambda v: not v)
+    cancel_reason: (
+        Literal["cannot_deliver", "out_of_stock", "other", "acceptance_timeout"] | None
+    ) = Field(default=None, exclude_if=lambda v: v is None)
     revision: int = 0
     fulfillment: Literal["pending", "accepted", "shipped", "completed"] = "pending"
     after_sale: Literal["none", "requested", "returning", "refunded", "rejected"] = "none"
@@ -505,6 +528,9 @@ class PolicyCheck(CommerceModel):
 
 
 class CommerceView(CommerceModel):
+    suggestion_only: bool = Field(default=False, exclude_if=lambda v: not v)
+    advice_preview: bool = Field(default=False, exclude_if=lambda v: not v)
+    search_recovery: Literal["budget"] | None = Field(default=None, exclude_if=lambda v: v is None)
     schema_version: Literal[1] = 1
     purchase_id: str
     version: int

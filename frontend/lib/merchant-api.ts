@@ -81,3 +81,32 @@ export async function demoSession(
     throw new Error("Invalid demo session");
   return data;
 }
+
+export type DemoOffer = {
+  sku: string;
+  name: string;
+  price: number;
+  available: number;
+};
+
+export async function demoOffers(dataset: string, sku: string | null): Promise<DemoOffer[]> {
+  const query = sku === null ? "" : "?sku=" + encodeURIComponent(sku);
+  const res = await fetch(base + "/demo/offers" + query, {
+    credentials: "include",
+    cache: "no-store",
+    headers: { "X-Rag-Guest": "1", "X-Demo-Dataset": dataset },
+    signal: AbortSignal.timeout(10000),
+  });
+  if (!res.ok) throw new StoreError(res.status, "DEMO_OFFERS");
+  return (await res.json()).items;
+}
+
+export async function recordShelfViews(dataset: string, sku: string | null, skus: string[]) {
+  const query = sku === null ? "" : "?sku=" + encodeURIComponent(sku);
+  const res = await fetch(base + "/demo/offers/impressions" + query, {
+    method: "POST", credentials: "include", keepalive: true,
+    headers: { "Content-Type": "application/json", "X-Rag-Guest": "1", "X-Demo-Dataset": dataset },
+    body: JSON.stringify({ sku_ids: skus }),
+  });
+  if (!res.ok) throw new StoreError(res.status, "DEMO_IMPRESSIONS");
+}

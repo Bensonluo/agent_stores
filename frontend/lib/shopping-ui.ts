@@ -14,7 +14,19 @@ export interface FitHint {
   status: 'matched' | 'conflict' | 'unknown';
 }
 
+export const rankLabels = {
+  exact: ['名称或编号一致', 'Exact name or ID'],
+  title: ['名称匹配', 'Name match'],
+  attributes: ['符合筛选规格', 'Matches filters'],
+  budget: ['预算内', 'Within budget'],
+  saved: ['符合已记住的偏好', 'Matches saved preference'],
+  stock: ['有现货', 'In stock'],
+} as const;
+export type RankSignal = keyof typeof rankLabels;
+
 export interface ShoppingItem {
+  category_id?: string;
+  ranking_signals?: RankSignal[];
   sku_id: string; name: string; unit_price_minor: number; available_quantity: number;
   max_order_quantity: number; attributes: Record<string, string>;
   catalog_origin?: 'generated_category';
@@ -48,6 +60,8 @@ export interface ShoppingComparisonItem {
 }
 export interface ShoppingView {
   purchase_id: string | null; version: number | null;
+  suggestion_only?: boolean;
+  advice_preview?: boolean;
   stage: string; items: ShoppingItem[]; context: ShoppingContext | null; bundles: ShoppingBundle[];
   has_existing_cart: boolean;
   bundles_stale: boolean;
@@ -63,6 +77,17 @@ const amount = (value: unknown): value is number => typeof value === 'number' &&
 const short = (value: unknown): value is string => typeof value === 'string' && value.length > 0 && value.length <= 500;
 const keys = ['goal', 'budget', 'budget_scope', 'must_have', 'preferences', 'open_questions'] as const;
 const integer = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value);
+
+function parseAttributes(value: unknown): Record<string, string> {
+  const attributes: Record<string, string> = {};
+  if (!object(value)) return attributes;
+  // Merchant listings append these fields after the product specifications.
+  for (const key of [...Object.keys(value).slice(0, 17), '商户', '店铺']) {
+    const item = value[key];
+    if (short(key) && short(item)) attributes[key] = item;
+  }
+  return attributes;
+}
 
 function parseFitHints(row: Record<string, unknown>, attributes: Record<string, string>): FitHint[] {
   if (!short(row.category_id) || !row.category_id.trim() || !Array.isArray(row.need_checks)) return [];
@@ -110,16 +135,14 @@ function parseCartPreview(value: unknown, budget: number | null, addedMinor: num
 
 export function parseShoppingView(value: unknown): ShoppingView | null {
   if (!object(value) || value.mode !== 'mock' || typeof value.stage !== 'string' || !Array.isArray(value.blocks)) return null;
+  if (value.suggestion_only !== undefined && typeof value.suggestion_only !== 'boolean') return null;
   const items: ShoppingItem[] = [];
   for (const block of value.blocks) {
     if (!object(block) || block.type !== 'catalog' || !Array.isArray(block.items)) continue;
     for (const row of block.items.slice(0, 5)) {
       if (!object(row) || !short(row.sku_id) || !short(row.name) || !amount(row.unit_price_minor) ||
           !amount(row.available_quantity) || !amount(row.max_order_quantity) || !object(row.attributes)) continue;
-      const attributes: Record<string, string> = {};
-      for (const [key, item] of Object.entries(row.attributes).slice(0, 17)) {
-        if (short(key) && short(item)) attributes[key] = item;
-      }
+      const attributes = parseAttributes(row.attributes);
       // A condition only covers its mapped attribute. Unmapped needs are not
       // proof of a match, even if the server returned no explicit conflicts.
       const conditions: NonNullable<ShoppingItem['requirement_conditions']> = [];
@@ -133,10 +156,15 @@ export function parseShoppingView(value: unknown): ShoppingView | null {
       }
       const hints = parseFitHints(row, attributes);
       const candidate: ShoppingItem = {
+        ...(short(row.category_id) ? { category_id: row.category_id } : {}),
         ...(hints.length ? { need_checks: hints } : {}),
         ...(conditions.length ? { requirement_conditions: conditions } : {}),
         sku_id: row.sku_id, name: row.name, unit_price_minor: row.unit_price_minor,
         available_quantity: row.available_quantity, max_order_quantity: row.max_order_quantity, attributes,
+        ...(Array.isArray(row.ranking_signals) ? {
+          ranking_signals: row.ranking_signals.slice(0, 5).filter((k): k is RankSignal =>
+            typeof k === 'string' && Object.hasOwn(rankLabels, k)),
+        } : {}),
         ...(row.catalog_origin === 'generated_category' ? { catalog_origin: 'generated_category' as const } : {}),
         ...(Array.isArray(row.requirement_conflicts) ? { requirement_conflicts: row.requirement_conflicts.slice(0, 8).filter((entry: unknown): entry is { attribute: string; expected: string; actual: string } =>
           object(entry) && short(entry.attribute) && short(entry.expected) && short(entry.actual)) } : {}),
@@ -189,8 +217,17 @@ export function parseShoppingView(value: unknown): ShoppingView | null {
       if (!object(row) || !short(row.sku_id) || !short(row.name) || !amount(row.quantity) || row.quantity < 1 ||
           !amount(row.unit_price_minor) || !amount(row.subtotal_minor) || typeof row.orderable !== 'boolean' ||
           row.unit_price_minor * row.quantity !== row.subtotal_minor) break;
+      const attributes = parseAttributes(row.attributes);
+      const candidate = items.find(item => item.sku_id === row.sku_id);
+      const catalog = candidate?.attributes;
+      // Older lines omit seller facts. Never join two different sellers by SKU.
+      if (catalog?.['商户'] && !candidate?.snapshot_inconsistent) {
+        if (attributes['商户'] && attributes['商户'] !== catalog['商户']) break;
+        attributes['商户'] = catalog['商户'];
+        if (catalog['店铺']) attributes['店铺'] = catalog['店铺'];
+      }
       lines.push({ sku_id: row.sku_id, name: row.name, quantity: row.quantity, unit_price_minor: row.unit_price_minor,
-        subtotal_minor: row.subtotal_minor, orderable: row.orderable, ...(object(row.attributes) ? { attributes: row.attributes as Record<string, string> } : {}) });
+        subtotal_minor: row.subtotal_minor, orderable: row.orderable, ...(Object.keys(attributes).length ? { attributes } : {}) });
     }
     if (lines.length !== option.lines.length || lines.reduce((sum, line) => sum + line.subtotal_minor, 0) !== option.total_minor) continue;
     const preview = option.cart_preview == null ? null : parseCartPreview(option.cart_preview, option.budget_minor as number | null, option.total_minor);
@@ -253,5 +290,15 @@ export function parseShoppingView(value: unknown): ShoppingView | null {
     }
   }
   const can_restore_candidates = integer(value.candidate_page_message_id) && value.candidate_page_message_id > 0;
-  return { can_restore_candidates, purchase_id: short(value.purchase_id) ? value.purchase_id : null, version: amount(value.version) ? value.version : null, stage: value.stage, items: items.slice(0, 5), context, bundles, has_existing_cart, bundles_stale: value.bundles_stale === true || invalidPreview, comparison, policy_checks, cart_lines, replacement_preview };
+  // A recommendation never supplies an actionable purchase, even on a mixed snapshot.
+  const suggestionOnly = value.suggestion_only === true;
+  return {
+    ...(suggestionOnly ? { suggestion_only: true } : {}),
+    ...(value.advice_preview === true && !suggestionOnly ? { advice_preview: true } : {}),
+    purchase_id: !suggestionOnly && short(value.purchase_id) ? value.purchase_id : null,
+    version: amount(value.version) ? value.version : null, stage: value.stage,
+    items: items.slice(0, 5), context, bundles, has_existing_cart,
+    bundles_stale: value.bundles_stale === true || invalidPreview,
+    comparison, policy_checks, cart_lines, replacement_preview, can_restore_candidates,
+  };
 }

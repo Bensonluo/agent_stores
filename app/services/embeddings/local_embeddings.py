@@ -42,6 +42,8 @@ class LocalEmbeddingService(EmbeddingServiceBase):
         model: str = "bge-m3",
         device: str = "cpu",
         dimensions: int | None = None,
+        *,
+        local_files_only: bool = False,
     ) -> None:
         """
         Initialize local embedding service.
@@ -63,6 +65,7 @@ class LocalEmbeddingService(EmbeddingServiceBase):
         self.model_name = model
         self.hf_model_id = model_mapping.get(model, model)
         self.device = device
+        self.local_files_only = local_files_only
 
         # Auto-detect dimensions if not provided
         if dimensions is None:
@@ -89,12 +92,14 @@ class LocalEmbeddingService(EmbeddingServiceBase):
                 return self._model
 
             try:
-                # Import here to avoid unnecessary import if not used;
-                # a missing torch raises ImportError from this import too.
-                from sentence_transformers import SentenceTransformer
-
-                # Load model in thread pool
+                # The torch import itself can take seconds on a cold worker.
                 def _download() -> SentenceTransformer:
+                    from sentence_transformers import SentenceTransformer
+
+                    if self.local_files_only:
+                        return SentenceTransformer(
+                            self.hf_model_id, device=self.device, local_files_only=True
+                        )
                     return SentenceTransformer(self.hf_model_id, device=self.device)
 
                 loop = asyncio.get_event_loop()

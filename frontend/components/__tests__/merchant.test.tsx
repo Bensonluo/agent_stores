@@ -3,7 +3,7 @@ import { createRoot } from "react-dom/client";
 import Commands from "../merchant/Commands";
 import type { Identity } from "@/lib/merchant-api";
 import { request } from "@/lib/merchant-api";
-import type { Item } from "../merchant/Workspace";
+import Workspace, { type Item } from "../merchant/Workspace";
 
 jest.mock("@/lib/merchant-api", () => ({
   request: jest.fn(),
@@ -67,6 +67,70 @@ function render(identity: Identity) {
 afterEach(() => {
   sessionStorage.clear();
 });
+
+test("open a paid order, follow it after acceptance and retain shipping drafts during refresh", async () => {
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  const order = {
+    order_id: "shop-order",
+    status: "paid",
+    lines: [],
+    fulfillment: "pending",
+    revision: 0,
+    after_sale: "none",
+    total_minor: 1200,
+    shipping_minor: 0,
+  };
+  let resume: (() => void) | undefined;
+  let pause = false;
+  const api = jest.mocked(request).mockImplementation(async (_access, path) => {
+    if (path === "/categories") return { items: [] };
+    if (path === "/overview") return { items: [], tasks: { pending: 1 } };
+    if (path === "/orders/shop-order/actions") {
+      order.fulfillment = "accepted";
+      order.revision++;
+      return {};
+    }
+    if (path === "/orders?fulfillment=pending")
+      return { items: order.revision ? [] : [{ ...order }] };
+    if (path === "/orders?order_id=shop-order") {
+      if (pause) await new Promise<void>((resolve) => { resume = resolve; });
+      return { items: [{ ...order }] };
+    }
+    throw new Error("Unexpected path: " + path);
+  });
+  const confirm = jest.spyOn(window, "confirm").mockReturnValue(true);
+  const find = (text: string) =>
+    Array.from(host.querySelectorAll("button")).find((b) => b.textContent === text)!;
+  const click = (text: string) => act(async () => find(text).click());
+  const tracking = () => host.querySelector<HTMLInputElement>("[name=tracking]")!;
+  try {
+    await act(async () => root.render(
+      <Workspace me={me} token="test" t={(z) => z} logout={jest.fn()} />,
+    ));
+    await click("待接单1");
+    await click("接单");
+    await click("继续查看这笔订单");
+    tracking().value = "TEST-123";
+    pause = true;
+    await click("刷新");
+    expect(find("确认发货").disabled).toBe(true);
+    await act(async () => resume!());
+    expect(find("确认发货").disabled).toBe(false);
+    expect(tracking().value).toBe("TEST-123");
+    pause = false;
+    order.revision++;
+    await click("刷新");
+    expect(tracking().value).toBe("");
+  } finally {
+    act(() => root.unmount());
+    host.remove();
+    api.mockReset();
+    confirm.mockRestore();
+  }
+});
+
 test("viewer cannot list or adjust stock", () => {
   const ui = render({ ...me, role: "viewer", write: false });
   expect(ui.host.querySelector("button")).toBeNull();

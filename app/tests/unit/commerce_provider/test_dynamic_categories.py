@@ -47,6 +47,13 @@ async def test_dynamic_catalog_and_extended_skus_coexist_after_restart(
     await _mint(core, "extra-mint")
     dynamic = (await core.search_products(OWNER, "巧克力")).items[0]
     assert dynamic.catalog_origin == "generated_category"
+    generated = await core.search_products(
+        OWNER, "巧克力", filters=CatalogFilters(supply_scope="virtual")
+    )
+    independent = await core.search_products(
+        OWNER, "巧克力", filters=CatalogFilters(supply_scope="merchant")
+    )
+    assert dynamic == generated.items[0] and independent.total_estimate == 0
     extended = (
         await core.search_products(
             OWNER,

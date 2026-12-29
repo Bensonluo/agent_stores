@@ -241,6 +241,9 @@ async def test_empty_target_cannot_drift_to_neighbouring_shelf(
     "message,expected",
     [
         ("帮我选一款智能手表", "智能手表"),
+        ("我想买一款手表，看看价格和库存。", "手表"),
+        ("手机，看看有哪些型号、颜色和价格，暂时不下单。", "手机"),
+        ("我想买手机，看看手表和手机的价格。", None),
         ("500 元内找一个耐用的手表", "手表"),
         ("我想买手机和手表", None),
         ("比较手表与智能手表", None),
@@ -1452,3 +1455,22 @@ async def test_mixed_read_queries_do_not_drop_implicit_target_specifications(
         and i["unit_price_minor"] <= 4000
         for i in items
     )
+
+
+@pytest.mark.parametrize("stream", [False, True])
+async def test_price_recovery_keeps_over_budget_cards_private(
+    shop: ShopHttp, _catalog: VirtualCatalog, stream: bool
+):
+    client = shop.browsers.first
+    browser = await _boot(client)
+    response = await _chat(
+        client,
+        browser,
+        "预算1元，帮我找台显示器。",
+        shop=shop,
+        stream=stream,
+        plan={"tool": "search_products", "arguments": {"query": "显示器", "max_price": 1}},
+    )
+    data, content = _turn_payload(response, stream=stream)
+    assert "更高价的现货" in content and "SKU-" not in content
+    assert not any(b.get("items") for b in _ui(data)["blocks"])

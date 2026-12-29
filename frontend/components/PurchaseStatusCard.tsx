@@ -1,9 +1,9 @@
 'use client';
 
-import type { OrderAction } from '@/lib/api';
+import type { OrderAction, ShoppingAction, SupplyScope } from '@/lib/api';
 import { SellerReturns } from './SellerReturns';
 import type { PurchaseStatus, SellerProgress } from '@/lib/purchase-status';
-import { productVariant } from '@/lib/product-variant';
+import { productVariant, sellerLabel } from '@/lib/product-variant';
 
 // The status endpoint currently supplies Chinese prose. Derive English copy
 // from the typed stage, not from the wording of a particular server message.
@@ -45,20 +45,65 @@ function statusText(purchase: PurchaseStatus, isEn: boolean) {
 const price = (minor: number) => `¥${(minor / 100).toFixed(2)}`;
 const actionStyle = 'rounded-md border px-2 py-1 disabled:opacity-50';
 
-export function PurchaseStatusCard({ purchase, isEn, busy, onAction, onReturn }: {
+export function PurchaseStatusCard({ purchase, isEn, busy, onAction, onReturn, onRefresh, onEdit, supplyScope = 'mixed' }: {
   onReturn?:(row:SellerProgress,reason:string)=>Promise<void>;
+  onRefresh?: () => void;
+  onEdit?: (message: string, action: ShoppingAction) => void;
+  supplyScope?: SupplyScope;
   purchase: PurchaseStatus; isEn: boolean; busy: boolean;
   onAction: (message: string, action: OrderAction) => void;
 }) {
   const { purchase_id, stage, cart, quote, payment, version } = purchase;
   const resumeCart = stage === 'cart' && !!cart?.lines.length;
-  const canQuote = !purchase.approval && !purchase.blocked_approval_reason && (resumeCart || stage === 'quoted');
+  const editable = onEdit && !payment && purchase.blocked_approval_reason !== 'inactive_purchase'
+    && ['cart', 'quoted', 'failed'].includes(stage) && cart?.lines.length ? cart.lines : null;
+  const wrongSource = editable?.some(line => {
+    const store = line.attributes?.['商户'];
+    return supplyScope === 'merchant' ? !store || store === 'demo-store'
+      : supplyScope === 'virtual' && (!!store || line.sku_id.startsWith('SKU-M'));
+  });
+  const canQuote = !wrongSource && !purchase.approval && !purchase.blocked_approval_reason && (resumeCart || stage === 'quoted');
   const quoteLabel = resumeCart ? (isEn ? 'Continue to checkout' : '继续结算') : (isEn ? 'Refresh this quote' : '为这笔重新报价');
   return (
     <section data-checked-purchase data-purchase-status-result tabIndex={-1} className="w-full min-w-0 rounded-lg border p-3 text-sm [overflow-wrap:anywhere]">
-      <h3 className="font-medium">{isEn ? 'Current purchase status' : '当前购买状态'}</h3>
+      <div className="flex items-center justify-between gap-2">
+        <h3 className="font-medium">{isEn ? 'Current purchase status' : '当前购买状态'}</h3>
+        {onRefresh && <button type="button" className={actionStyle} disabled={busy} onClick={onRefresh}>
+          {isEn ? 'Refresh status' : '刷新进度'}
+        </button>}
+      </div>
       <p>{statusText(purchase, isEn)}</p>
-      {!purchase.sellers?.length && (quote?.lines ?? cart?.lines ?? []).map(line =>
+      {editable && <div data-cart-editor className="my-2 divide-y rounded-md border px-3">
+        {editable.map((line, index) => {
+          const update = (quantity: number) => {
+            if (!quantity && !window.confirm(isEn ? `Remove ${line.name} from your cart?` : `从购物车移除「${line.name}」？`)) return;
+            const label = quantity === 0
+              ? (isEn ? `Remove cart item ${index + 1}.` : `移除购物车第 ${index + 1} 项。`)
+              : (isEn ? `Set cart item ${index + 1} to ${quantity}.` : `将购物车第 ${index + 1} 项改为 ${quantity} 件。`);
+            onEdit?.(label, {action: 'edit_cart_line', purchase_id, version, sku_id: line.sku_id, quantity});
+          };
+          return <div className="py-2" key={line.sku_id}>
+            <div className="flex justify-between gap-2">
+              <strong>{line.name}</strong><span>{price(line.subtotal_minor)}</span>
+            </div>
+            <p className="text-xs text-muted-foreground">{[sellerLabel(line.attributes, line.sku_id), productVariant(line.attributes, line.sku_id, isEn)].filter(Boolean).join(' · ')}</p>
+            <div className="mt-2 flex items-center gap-3">
+              <button type="button" className={actionStyle} disabled={busy || line.quantity === 1}
+                aria-label={(isEn ? 'Decrease ' : '减少') + line.name} onClick={() => update(line.quantity - 1)}>−</button>
+              <span>{line.quantity}</span>
+              <button type="button" className={actionStyle} disabled={busy || line.quantity >= 50}
+                aria-label={(isEn ? 'Increase ' : '增加') + line.name} onClick={() => update(line.quantity + 1)}>+</button>
+              <button type="button" disabled={busy} className="ml-auto py-1 text-xs underline"
+                aria-label={(isEn ? 'Remove ' : '移除') + line.name} onClick={() => update(0)}>{isEn ? 'Remove' : '移除'}</button>
+            </div>
+          </div>;
+        })}
+      </div>}
+      {editable && quote && <p className="text-xs">{isEn ? 'Editing the cart invalidates this quote.' : '修改购物车后，原报价将失效。'}</p>}
+      {wrongSource && <p role="status" className="my-2 text-sm">{isEn
+        ? 'Some items are outside the selected source. Remove them or choose All products before checkout.'
+        : '购物车中有其他货源的商品，请移除这些商品或切换到「全部商品」后再结算。'}</p>}
+      {!editable && !purchase.sellers?.length && (quote?.lines ?? cart?.lines ?? []).map(line =>
         <p key={line.sku_id}>{line.name} · {productVariant(line.attributes, line.sku_id, isEn)} × {line.quantity} · {price(line.subtotal_minor)}</p>)}
       {quote && (!purchase.sellers?.length || quote.shipping_minor > 0) && <p>{isEn ? 'Shipping: ' : '配送费：'}{price(quote.shipping_minor)} · {isEn ? 'Total: ' : '总计：'}{price(quote.total_minor)}</p>}
       {payment && <p>{isEn ? 'Order' : '订单'} {payment.order_id} · {isEn ? 'Original total ' : '原订单金额 '}{price(payment.total_minor)}</p>}
@@ -72,6 +117,11 @@ export function PurchaseStatusCard({ purchase, isEn, busy, onAction, onReturn }:
       <div className="mt-2 flex flex-wrap gap-2">
         {canQuote && <button type="button" className={actionStyle} disabled={busy}
           onClick={() => onAction(quoteLabel, { action: 'refresh_quote', purchase_id, purchase_version: version })}>{quoteLabel}</button>}
+        {editable && editable.length > 1 && <button type="button" className={actionStyle} disabled={busy}
+          onClick={() => {
+            if (window.confirm(isEn ? 'Remove all items from this cart?' : '确定移除购物车中的所有商品？'))
+              onEdit?.(isEn ? 'Clear my cart.' : '清空购物车。', { action: 'clear_cart', purchase_id, version });
+          }}>{isEn ? 'Clear cart' : '清空购物车'}</button>}
         <button type="button" className={actionStyle} disabled={busy}
           onClick={() => onAction(isEn ? 'View return policy for this order.' : '查看这笔订单的退货政策。', { action: 'view_return_policy', purchase_id })}>
           {isEn ? 'View return policy' : '查看退货政策'}

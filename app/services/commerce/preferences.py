@@ -1,9 +1,7 @@
 """Visitor preference memory: save / recall / forget per-visitor preferences.
 
-Service-layer module only — conversation integration (injecting preferences
-into the commerce context and registering the tools) is deliberately out of
-scope this phase; see ``docs/design/visitor-preference-memory.md`` for the
-wiring points.
+The commerce planner receives delimited memory. Confirmed catalog values
+can also contribute soft ranking hints scoped to the current visitor.
 
 Storage contract (``visitor_preferences``): one row per
 ``(visitor_id, pref_key)``, optional per-key TTL, ``source`` marking how the

@@ -163,6 +163,7 @@ class AgentService:
         system_prompt: str | None = None,
         tool_selector: Any | None = None,
         full_injection_threshold: int = 30,
+        after_batch: Callable[[list[dict[str, Any]]], str | None] | None = None,
     ) -> None:
         """
         Args:
@@ -188,6 +189,7 @@ class AgentService:
         self._system_prompt = SYSTEM_PROMPT if system_prompt is None else system_prompt
         self._tool_selector = tool_selector
         self._full_injection_threshold = max(1, full_injection_threshold)
+        self._after_batch = after_batch
 
     async def run(
         self,
@@ -513,6 +515,13 @@ class AgentService:
                         else OUTCOME_HANDOFF_FAILED,
                         handoff_ticket_id=ticket_id,
                     )
+
+            # Only the owning domain can decide when the completed batch is
+            # sufficient. Never skip a later call or a confirmation in it.
+            if self._after_batch is not None:
+                summary = self._after_batch(trace)
+                if summary:
+                    return AgentResult(response=summary, executed_tools=executed, tool_trace=trace)
 
         logger.warning(
             "Agent loop ended after %d steps with pending work (outcome=steps_exhausted)",

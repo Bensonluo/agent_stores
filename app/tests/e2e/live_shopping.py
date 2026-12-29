@@ -1,12 +1,15 @@
-"""Opt-in real model run. Local synthetic catalog and ephemeral visitor identities only."""
+"""Browser journeys with either scripted or opt-in live models and disposable stores."""
 
 import asyncio
+import json
 import logging
 import os
 import sqlite3
 from collections import Counter
 from contextlib import closing
+from contextvars import ContextVar
 from pathlib import Path
+from time import perf_counter
 
 from sqlalchemy import select
 
@@ -23,7 +26,10 @@ from app.services.commerce.external_port import ExternalCommercePort
 from app.services.commerce.service import PurchaseService
 from app.services.commerce.taxonomy import CommerceTaxonomyRegistry
 from app.services.guest_identity import GuestIdentityService
+from app.services.intent.guest_funnel import get_guest_intent_funnel
 from app.services.llm.factory import LLMFactory
+
+_ROUTING = ContextVar("measured_shopping_router", default=False)
 
 
 class Measured:
@@ -32,17 +38,82 @@ class Measured:
     def __init__(self):
         self.inner = LLMFactory.create_from_settings()
         self.calls = 0
+        self.usages = []
         self.tools = Counter()
+        self.timings = []
+        self.turn = 0
+        self._seen_turn = None
+        self._seen_tools = set()
 
     def __getattr__(self, name):
         return getattr(self.inner, name)
+
+    def _repetitions(self, calls):
+        """Compare requests in memory only. Emit no arguments, keys, or digests."""
+        if self._seen_turn != self.turn:
+            self._seen_tools.clear()
+            self._seen_turn = self.turn
+        duplicates = []
+        unparsed = 0
+        for call in calls:
+            args = call.get("arguments")
+            try:
+                if isinstance(args, str):
+                    args = json.loads(args)
+                if not isinstance(args, dict):
+                    unparsed += 1
+                    continue
+                key = (call["name"], json.dumps(args, sort_keys=True, allow_nan=False))
+            except (TypeError, ValueError, RecursionError):
+                unparsed += 1
+                continue
+            if key in self._seen_tools:
+                duplicates.append(call["name"])
+            self._seen_tools.add(key)
+        return duplicates, unparsed
 
     async def call(self, method, *args, **kwargs):
         self.calls += 1
         if self.calls > 30:
             raise RuntimeError("Live smoke call limit")
-        result = await getattr(self.inner, method)(*args, **kwargs)
+        tools = kwargs.get("tools") or (
+            args[1] if len(args) > 1 and method == "generate_with_tools" else []
+        )
+        event = {
+            "turn": self.turn,
+            "phase": "route" if method == "generate" else "plan",
+            # Preserve the historical phase field for compare_shopping_speed.
+            # A plain generation outside route() can also be a fit/cart check.
+            "auxiliary": method == "generate" and not _ROUTING.get(),
+            "tool_count": len(tools),
+            "schema_chars": len(json.dumps(tools, ensure_ascii=False, default=str)) if tools else 0,
+        }
+        self.timings.append(event)
+        start = perf_counter()
+        try:
+            result = await getattr(self.inner, method)(*args, **kwargs)
+        except BaseException as exc:
+            event["error"] = type(exc).__name__
+            raise
+        finally:
+            event["ms"] = round((perf_counter() - start) * 1000, 2)
+        self.usages.append(result.usage or {})
         names = [item["name"] for item in (result.tool_calls or [])]
+        duplicates, unparsed = self._repetitions(result.tool_calls or [])
+        finish = getattr(result, "finish_reason", None)
+        if method == "generate_with_tools" and not names:
+            event["phase"] = "reply"
+        event.update(
+            model=result.model,
+            tools=names,
+            repeated_tools=duplicates,
+            unparsed_tools=unparsed,
+            truncated=finish in {"length", "max_tokens", "max_output_tokens"} if finish else None,
+            **{
+                k: (result.usage or {}).get(k)
+                for k in ("prompt_tokens", "completion_tokens", "cached_tokens")
+            },
+        )
         self.tools.update(names)
         print(
             "LLM",
@@ -62,23 +133,65 @@ class Measured:
         return await self.call("generate_with_tools", *args, **kwargs)
 
 
-def install(app, sessions, url, token):
+class MeasuredCommerce(CommerceConversation):
+    async def route(self, *args, **kwargs):
+        prior_calls = self.provider.calls if isinstance(self.provider, Measured) else 0
+        start = perf_counter()
+        token = _ROUTING.set(True)
+        try:
+            response = await super().route(*args, **kwargs)
+        finally:
+            _ROUTING.reset(token)
+        if isinstance(self.provider, Measured):
+            self.provider.timings.append(
+                {
+                    "turn": self.provider.turn,
+                    "phase": "funnel",
+                    "layer": response.layer
+                    or (
+                        "fallback"
+                        if response.fallback
+                        else "semantic"
+                        if self.provider.calls > prior_calls
+                        else "state"
+                    ),
+                    "ms": round((perf_counter() - start) * 1000, 2),
+                }
+            )
+        return response
+
+
+def install(app, sessions, url, token, *, offline=False, client=None):
     # The visitor origin and both databases belong to this isolated run.
     settings.RATE_LIMIT_ENABLED = False
     settings.GUEST_COOKIE_SECURE = False
     settings.CORS_ORIGINS = []
     logging.getLogger("httpx").setLevel(logging.WARNING)
-    llm = Measured()
-    port = ExternalCommercePort(url, token=token)
+    if offline:
+        from app.tests.evaluation.test_guest_commerce_flow import ScriptedShoppingLLM
+
+        llm = ScriptedShoppingLLM()
+        # The model selects the search and recent-order tools only. Cart, checkout
+        # and return actions must come from the actual browser controls.
+        llm.plans = [
+            {"tool": "search_products", "arguments": {"query": "海盐晴空显示器"}},
+            None,
+            {"tool": "list_recent_orders", "arguments": {}},
+            None,
+        ]
+    else:
+        llm = Measured()
+    port = ExternalCommercePort(url, token=token, client=client)
     purchases = PurchaseService(sessions, port)
     coordinator = SessionCoordinator(sessions)
     persister = ChatMessagePersister(sessions)
     service = ChatService(graph=None, llm_service=llm, coordinator=coordinator, persister=persister)
-    commerce = CommerceConversation(
+    commerce = MeasuredCommerce(
         purchases,
         coordinator,
         persister,
         provider=llm,
+        intent_funnel=get_guest_intent_funnel(),
         coverage_recorder=SqlCommerceCoverageRecorder(CommerceTaxonomyRegistry(sessions)),
     )
     identity = GuestIdentityService(sessions)
@@ -176,7 +289,7 @@ def verify_provider(path: Path) -> None:
     print("PASS ledger: one payment, two sellers, one return and restock")
 
 
-async def run_demo(front, llm):
+async def run_demo(front, llm, *, offline=False):
     env = {
         k: os.environ[k]
         for k in (
@@ -190,7 +303,11 @@ async def run_demo(front, llm):
         if k in os.environ
     }
     proc = await asyncio.create_subprocess_exec(
-        "node", str(Path(__file__).with_name("demo_store.cjs")), front + "/", env=env
+        "node",
+        str(Path(__file__).with_name("demo_store.cjs")),
+        front + "/",
+        *(["--buttons"] if offline else []),
+        env=env,
     )
     try:
         code = await asyncio.wait_for(proc.wait(), timeout=420)
@@ -198,6 +315,11 @@ async def run_demo(front, llm):
         proc.terminate()
         await proc.wait()
         raise
+    if offline:
+        if code or not llm.tool_messages:
+            raise RuntimeError("Offline demo browser check failed")
+        print("PASS isolated demo with scripted model")
+        return
     if (
         code
         or not llm.tools.get("commerce_search_products")

@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, type FormEvent } from "react";
-import Dashboard, { type Report } from "./Dashboard";
+import Dashboard, { OrderTasks, type Report } from "./Dashboard";
 import Commands from "./Commands";
 import { History, type Movement } from "./History";
 import { Boxes, LayoutDashboard, Star, RefreshCw, Search } from "lucide-react";
@@ -42,6 +42,8 @@ type Data = {
   backlog: boolean;
   missing?: number;
   counts?: Record<string, number>;
+  tasks?: Report["tasks"];
+  overdue?: number;
 };
 type Props = {
   token: Access;
@@ -52,7 +54,11 @@ type Props = {
 export const money = (n: number) => "¥" + (n / 100).toFixed(2);
 export default function Workspace({ token, me, t, logout }: Props) {
   const [correction, setCorrection] = useState<Movement>();
-  const [path, go] = useState("/overview"),
+  const [path, go] = useState(() =>
+    typeof token !== "string" && token.demo && window.location.hash === "#orders"
+      ? "/orders"
+      : "/overview",
+  ),
     [seq, refresh] = useState(0),
     [cats, setCats] = useState<Category[]>([]);
   const [page, setPage] = useState<{ path: string; data: Data | Report }>(),
@@ -249,6 +255,7 @@ export default function Workspace({ token, me, t, logout }: Props) {
         result &&
         "totals" in result && (
           <Dashboard
+            access={token}
             data={result}
             t={t}
             demo={me.id === "demo-store"}
@@ -262,7 +269,9 @@ export default function Workspace({ token, me, t, logout }: Props) {
         )
       ) : historyView ? (
         <History
-          access={me.write && !err && !busy ? token : undefined}
+          key={path}
+          access={me.write ? token : undefined}
+          blocked={busy || !!err}
           refresh={() => refresh((s) => s + 1)}
           correct={
             me.write
@@ -282,6 +291,9 @@ export default function Workspace({ token, me, t, logout }: Props) {
         <>
           {home ? (
             <>
+              {data?.tasks && (
+                <OrderTasks tasks={data.tasks} overdue={data.overdue} t={t} visit={visit} />
+              )}
               <h2>
                 {t("重点规格", "Focus")} · {rows.length}{" "}
                 {data?.missing ? t("部分商品不可用", "Some unavailable") : ""}
@@ -387,6 +399,11 @@ export default function Workspace({ token, me, t, logout }: Props) {
                 {t("限购", "Limit")} {item.cap}
               </p>
               <div className="line">
+                {typeof token !== "string" && token.demo && item.origin === "merchant" && item.listed && (
+                  <a className="buyerPreview" href={`${process.env.NEXT_PUBLIC_BASE_PATH ?? ""}/merchant/shop/?sku=${encodeURIComponent(item.sku)}`}>
+                    {t("买家预览", "Buyer preview")}
+                  </a>
+                )}
                 <button onClick={() => visit("/orders?sku=" + item.sku)}>
                   {t("相关订单", "Orders")}
                 </button>

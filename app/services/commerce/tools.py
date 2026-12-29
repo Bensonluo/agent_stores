@@ -26,6 +26,7 @@ from typing import Any, cast
 from pydantic import ValidationError as PydanticValidationError
 from sqlalchemy import select
 
+from app.config.settings import settings
 from app.core.exceptions import NotFoundError, ValidationError
 from app.models.database.commerce import PurchaseSession
 from app.models.schemas.commerce import (
@@ -43,6 +44,8 @@ from app.models.schemas.commerce import (
     RequirementCondition,
     RequirementConflict,
 )
+from app.services.commerce.basket_planning import BasketSearch, read_request
+from app.services.commerce.basket_planning import select as select_basket
 from app.services.commerce.bundles import (
     BudgetError,
     annotate_bundle_replacements,
@@ -70,6 +73,7 @@ from app.services.commerce.comparison import compare_selection, register_compari
 from app.services.commerce.coverage import CommerceCoverageRecorder
 from app.services.commerce.fit_review import FitReview
 from app.services.commerce.graph_service import CommerceGraphService
+from app.services.commerce.guidance import TurnCatalog, explain_empty, guided_context, ranking_hints
 from app.services.commerce.port import CommerceSort, ProviderRejected
 from app.services.commerce.service import PurchaseService
 from app.services.commerce.shopping_needs import assess_candidates, fit_rank
@@ -723,6 +727,9 @@ def create_commerce_tools(
     search_criteria: dict[str, str] | None = None,
     shopping_history: list[str] | None = None,
     fit_review: FitReview | None = None,
+    saved_preferences: dict[str, str] | None = None,
+    turn_catalog: TurnCatalog | None = None,
+    basket: BasketSearch | None = None,
 ) -> ToolRegistry:
     """Bind one verified principal in a local closure, never a model argument.
 
@@ -741,6 +748,7 @@ def create_commerce_tools(
     search_requirements: list[tuple[list[CatalogItem], Any]] = []
     requirement_taxonomy: Any = None
     taxonomy_attempted = False
+    recovery_checked = False
     grouped_batches: dict[str, bool] = {}
     catalog_total_estimates: dict[str, int] = {}
     seen_catalog_skus: set[str] = set()
@@ -752,13 +760,16 @@ def create_commerce_tools(
     minted_category_names: set[str] = set()
     graph_upsert_tasks: set[Any] = set()
 
+    catalog_reader = turn_catalog or TurnCatalog(service, owner)
+    taxonomy_for_turn = catalog_reader.read
+
     async def load_requirement_taxonomy() -> None:
         nonlocal requirement_taxonomy, taxonomy_attempted
         if taxonomy_attempted or not user_message:
             return
         taxonomy_attempted = True
         try:
-            requirement_taxonomy = await service.discover_catalog(owner)
+            requirement_taxonomy = await taxonomy_for_turn()
         except Exception:
             logger.warning("Catalog vocabulary unavailable for requirement checks", exc_info=True)
 
@@ -1518,6 +1529,28 @@ def create_commerce_tools(
                 label_english=not any("\u4e00" <= char <= "\u9fff" for char in user_message or ""),
             )
 
+        # Full-planner retries (including an active cart) must enforce the
+        # same seller and item limits as the compact multi-shelf search.
+        checked = read_request(user_message or "", getattr(requirement_taxonomy, "categories", []))
+        if checked and (
+            checked.sellers != "any"
+            or checked.split
+            or any(line.limit is not None or line.shop for line in checked.lines)
+        ):
+            allowance = checked.ceiling.minor
+            if scope == "cart" and cart:
+                allowance -= cart.subtotal_minor
+            plan = select_basket(
+                checked, [candidates] * len(checked.lines), existing=existing, allowance=allowance
+            )
+            return base.model_copy(
+                update={
+                    "bundles": build(plan.options) if plan.options else [],
+                    "bundles_context": context,
+                    "bundles_stale": False,
+                }
+            )
+
         bundles = []
         if proposals is not None:
             try:
@@ -1558,7 +1591,11 @@ def create_commerce_tools(
         )
 
     async def search(args: dict[str, Any]) -> CommerceView:
-        nonlocal catalog_total_estimates, search_batches, zero_result_queries
+        nonlocal catalog_total_estimates, search_batches, zero_result_queries, recovery_checked
+        if basket and basket.accepts(args):
+            base = await target({}, create=True)
+            context = await shopping_context_reader() if shopping_context_reader else {}
+            return await basket.preview(service, owner, base, await bind_bundle_budget(context))
         query = args.get("query", "")
         if not isinstance(query, str) or len(query) > 500:
             raise ValidationError("Search query must be a bounded string")
@@ -1581,7 +1618,12 @@ def create_commerce_tools(
             raise ValidationError("Model overview has no cursor; use SKU search for paging")
         await load_requirement_taxonomy()
         categories = getattr(requirement_taxonomy, "categories", [])
-        bundle_needs = catalog_bundle_needs(user_message or "", categories)
+        checked = read_request(user_message or "", categories)
+        bundle_needs = (
+            [line.need for line in checked.lines]
+            if checked
+            else catalog_bundle_needs(user_message or "", categories)
+        )
         # The same shortlist goes to the planner, the visitor and subsequent card actions.
         # Keep bundle coverage and provider cursor semantics independent of this request.
         visible_limit = _VISIBLE_CANDIDATES_MAX
@@ -1609,6 +1651,9 @@ def create_commerce_tools(
             requested
             and page_token is None
             and requested.name.casefold() != query.strip().casefold()
+            # Keep the planner's more specific brand/model search for a
+            # retained category. Refine after confirming the returned category.
+            and not (retained_scope and requested.name.casefold() in query.casefold())
         ):
             query = requested.name
         normalized_query = " ".join(query.strip().lower().split())
@@ -1661,6 +1706,25 @@ def create_commerce_tools(
                     updates["min_price_minor"] = None
             return resolved.model_copy(update=updates), attrs
 
+        try:
+            context = (
+                await shopping_context_reader() if shopping_context_reader is not None else None
+            )
+        except Exception:
+            logger.warning("Shopping context unavailable for candidate checks", exc_info=True)
+            context = None
+
+        boosts = []
+        if (
+            not page_token
+            and not bundle_needs
+            and sort == "relevance"
+            and not settings.COMMERCE_EXTERNAL_PROVIDER_URL
+            and user_message
+        ):
+            boosts = ranking_hints(user_message, context, categories, filters, saved_preferences)
+            if boosts:
+                filters = (filters or CatalogFilters()).model_copy(update={"boosts": boosts})
         filters, literal_attrs = scoped_filters(category, filters)
         provider_page_size = (
             _MODEL_SEARCH_WINDOW
@@ -1717,14 +1781,20 @@ def create_commerce_tools(
                     for key, value in literal_attrs.items()
                 }
             )
-        try:
-            context = (
-                await shopping_context_reader() if shopping_context_reader is not None else None
-            )
-        except Exception:
-            logger.warning("Shopping context unavailable for candidate checks", exc_info=True)
-            context = None
-
+        if (
+            not recovery_checked
+            and not page_token
+            and not bundle_needs
+            and not search_batches
+            and filters
+            and filters.max_price_minor is not None
+            and not any(b.items for b in result.blocks if isinstance(b, CatalogBlock))
+        ):
+            recovery_checked = True
+            if await explain_empty(service, owner, result, query, filters):
+                result = result.model_copy(update={"search_recovery": "budget"})
+        if boosts:
+            context = guided_context(user_message or "", context, boosts)
         if category and fit_review and not page_token and not bundle_needs:
             sample = [
                 item
@@ -1773,7 +1843,18 @@ def create_commerce_tools(
                 # Never replace the explicit provider ordering with a ranking.
                 by_sku = {item.sku_id: item for item in checked}
                 return assessed([by_sku[item.sku_id] for item in items], context, literal_attrs)
-            return sorted(assessed(checked, context, literal_attrs), key=fit_rank)
+            ranked = sorted(assessed(checked, context, literal_attrs), key=fit_rank)
+            return [
+                item.model_copy(update={"ranking_signals": ["saved", *item.ranking_signals][:5]})
+                if any(
+                    h.source == "saved"
+                    and h.category == item.category_id
+                    and item.attributes.get(h.attribute) in h.prefer
+                    for h in boosts
+                )
+                else item
+                for item in ranked
+            ]
 
         result = result.model_copy(
             update={
@@ -1832,7 +1913,12 @@ def create_commerce_tools(
         result_count = sum(
             len(block.items) for block in result.blocks if isinstance(block, CatalogBlock)
         )
-        if page_token is None and result_count == 0 and normalized_query and filters is None:
+        if (
+            page_token is None
+            and result_count == 0
+            and normalized_query
+            and (filters is None or filters.model_copy(update={"boosts": []}) == CatalogFilters())
+        ):
             zero_result_queries.add(normalized_query)
         elif result_count and normalized_query:
             zero_result_queries.discard(normalized_query)
@@ -2014,11 +2100,40 @@ def create_commerce_tools(
             if bundle_needs
             else balanced_catalog_candidates(visible_limit)
         )
+        if (
+            sort == "relevance"
+            and search_batches > 1
+            and not page_token
+            and not bundle_needs
+            and user_message
+            and len(catalog_batches) > 1
+        ):
+            # A model-specific query may follow a broader category search.
+            # Keep explicit names ahead of unrelated hits without changing facts.
+            words = " ".join(user_message.casefold().split())
+
+            def named(item):
+                name = " ".join(item.name.casefold().split())
+                return (
+                    len(name) >= 4
+                    and name in words
+                    and not item.requirement_conflicts
+                    and item.available_quantity > 0
+                )
+
+            named_items = [
+                item for batch in catalog_batches.values() for item in batch if named(item)
+            ]
+            if named_items:
+                visible_candidates = (
+                    named_items + [i for i in visible_candidates if not named(i)]
+                )[:visible_limit]
         # A single open need can span several standard categories. The model
         # chooses the categories; this presentation-only round-robin keeps the
         # guest-facing typed set bounded while preserving category diversity.
         # Per-query page tokens cannot be combined, so a merged page has none.
         if search_batches > 1 or any(bundle_supplements.values()):
+            result = result.model_copy(update={"search_recovery": None})
             result = result.model_copy(
                 update={
                     "blocks": [
@@ -2058,7 +2173,7 @@ def create_commerce_tools(
         # first, then a bounded detail pull only for chosen categories.
         raw_ids = args.get("category_ids")
         if raw_ids is None:
-            taxonomy = await service.discover_catalog(owner)
+            taxonomy = await taxonomy_for_turn()
             return {
                 "source": "provider-data",
                 "notice": PROVIDER_DATA_NOTICE,
@@ -2088,9 +2203,7 @@ def create_commerce_tools(
             raise ValidationError(
                 "category_ids must be a list of 1 to 16 non-empty category id strings"
             )
-        taxonomy = await service.discover_catalog(
-            owner, category_ids={item.strip() for item in raw_ids}
-        )
+        taxonomy = await taxonomy_for_turn({item.strip() for item in raw_ids})
         return {
             "source": "provider-data",
             "notice": PROVIDER_DATA_NOTICE,
@@ -2423,8 +2536,12 @@ def create_commerce_tools(
         if retained_budget is not None:
             budget = retained_budget
         await load_requirement_taxonomy()
-        needs = catalog_bundle_needs(
-            user_message or "", getattr(requirement_taxonomy, "categories", [])
+        categories = getattr(requirement_taxonomy, "categories", [])
+        checked = read_request(user_message or "", categories)
+        needs = (
+            [line.need for line in checked.lines]
+            if checked
+            else catalog_bundle_needs(user_message or "", categories)
         )
         if needs:
             context = await bind_bundle_budget(context)
@@ -2932,6 +3049,7 @@ def create_commerce_tools(
         )
         normalized = " ".join(outcome.category.name.strip().lower().split())
         minted_category_names.add(normalized)
+        catalog_reader.full = None
         # The provider's outcome establishes the newly available shelf even
         # if the next taxonomy refresh fails. Later searches resolve literal
         # targets against this authoritative receipt.

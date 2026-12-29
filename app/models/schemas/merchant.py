@@ -22,7 +22,7 @@ class History(BaseModel):
         "", "awaiting_payment", "processing", "paid", "failed", "expired", "refunded"
     ] = ""
     after_sale: Literal["", "requested", "returning", "refunded", "rejected"] = ""
-    fulfillment: Literal["", "pending", "accepted", "shipped", "completed"] = ""
+    fulfillment: Literal["", "pending", "accepted", "shipped", "completed", "overdue"] = ""
     kind: Literal["", "reserve", "release", "adjust"] = ""
     until: date | None = Field(default=None, ge=date(1970, 1, 1), le=date(9999, 12, 30))
     days: int = Field(default=7, ge=1, le=31)
@@ -67,7 +67,14 @@ class ProductEdit(BaseModel):
 
 class OrderAction(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
-    action: Literal["accept", "ship", "complete", "approve", "reject", "receive", "write_off"]
+    action: Literal[
+        "accept", "ship", "complete", "approve", "reject", "receive", "write_off", "cancel"
+    ]
+    # Preserve the original command digest for existing replay keys.
+    cancel_reason: Literal["cannot_deliver", "out_of_stock", "other"] | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
+    unavailable_sku: Label | None = Field(default=None, exclude_if=lambda v: v is None)
     revision: int = Field(ge=0)
     rejection: Label | None = None
     carrier: Label | None = None

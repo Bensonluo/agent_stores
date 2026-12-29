@@ -10,10 +10,12 @@ from app.services.commerce.catalog_constraints import bundle_ceiling, explicit_p
 def recommendation_budget(context: Any, message: str) -> int | None:
     """The projection can recover a literal price ceiling missed by the planner."""
     cap = explicit_price_cap(message)
-    if cap is None and "预算" in message:
+    if "预算" in message:
         # A scoped budget can supersede a prior item limit without an
         # "under" suffix. A past cart total by itself is not such a limit.
         combined = bundle_ceiling(message)
+        # A price bound on one shelf cannot be applied to its neighbours.
+        # Keep ordinary per-item limits when there is no combined budget.
         if combined and "预算" in combined.evidence:
             cap = combined.minor
     return cap if cap is not None else shopping_budget(context)[0]

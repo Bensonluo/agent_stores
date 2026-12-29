@@ -28,7 +28,15 @@ from app.api.v1 import feedback as feedback_api
 from app.api.v1.openapi import make_error_responses
 from app.config.settings import settings
 from app.core.exceptions import ConflictError, NotFoundError, ValidationError
-from app.models.schemas.commerce import CommerceView, PaymentBlock, ReturnRequest
+from app.models.database.message import Message
+from app.models.enums.message import MessageRole
+from app.models.schemas.commerce import (
+    CatalogBlock,
+    CommerceView,
+    PaymentBlock,
+    ReturnRequest,
+    SupplyScope,
+)
 from app.models.schemas.feedback import FeedbackCreate, FeedbackResponse
 from app.models.schemas.session_key import SessionKey
 from app.services.chat.chat_service import ChatService
@@ -53,6 +61,7 @@ from app.services.commerce.order_actions import OrderAssistanceAction, blocked_a
 from app.services.commerce.policy_applicability import require_supported_cart
 from app.services.commerce.port import ProviderRejected, ProviderUnknown
 from app.services.commerce.service import PurchaseService
+from app.services.commerce.supply import supply_scope
 from app.services.commerce.turn_plan import TurnPlan, split_order_read
 from app.services.dialogue.tools import valid_order_id_token
 from app.services.guest_identity import (
@@ -61,6 +70,7 @@ from app.services.guest_identity import (
     GuestIdentityUnavailableError,
     GuestPrincipal,
 )
+from app.services.intent.guest_funnel import get_guest_intent_funnel
 from app.services.observability.trace_events import TraceEvent, TraceSequence
 from app.services.session_service import SessionService
 
@@ -120,6 +130,17 @@ _error_responses = make_error_responses(
 
 class GuestBootstrapRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", json_schema_extra={"examples": [{}]})
+
+
+class Impressions(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    sku_ids: list[Annotated[str, Field(min_length=1, max_length=64)]] = Field(
+        min_length=1, max_length=5
+    )
+
+
+class SearchImpressions(Impressions):
+    message_id: int = Field(gt=0, strict=True)
 
 
 class GuestApprovalAction(BaseModel):
@@ -203,6 +224,22 @@ class GuestBundleReplacementAction(BaseModel):
     bundle_index: int = Field(ge=0, le=2, strict=True)
 
 
+class GuestClearCartAction(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    action: Literal["clear_cart"]
+    purchase_id: SessionKey
+    version: int = Field(ge=0, strict=True)
+
+
+class GuestCartLineAction(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    action: Literal["edit_cart_line"]
+    purchase_id: SessionKey
+    version: int = Field(ge=0, strict=True)
+    sku_id: str = Field(min_length=1, max_length=64)
+    quantity: int = Field(ge=0, le=50, strict=True)
+
+
 class GuestBundleAddAction(BaseModel):
     model_config = ConfigDict(extra="forbid")
     action: Literal["add_bundle"]
@@ -210,6 +247,22 @@ class GuestBundleAddAction(BaseModel):
     version: int = Field(ge=0, strict=True)
     message_id: int = Field(gt=0, strict=True)
     bundle_index: int = Field(ge=0, le=2, strict=True)
+
+
+class AdviceChoice(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    sku_id: str = Field(min_length=1, max_length=64)
+    quantity: int = Field(ge=1, le=50, strict=True)
+
+
+class GuestAdvicePreviewAction(BaseModel):
+    """A visitor requests an estimate. Only the saved advice supplies prices and scope."""
+
+    model_config = ConfigDict(extra="forbid")
+    action: Literal["preview_advice"]
+    message_id: int = Field(gt=0, strict=True)
+    bundle_index: int = Field(ge=0, le=2, strict=True)
+    lines: list[AdviceChoice] = Field(min_length=1, max_length=4)
 
 
 class GuestChatRequest(BaseModel):
@@ -228,6 +281,7 @@ class GuestChatRequest(BaseModel):
     )
 
     message: str = Field(min_length=1, max_length=8000)
+    supply_scope: SupplyScope = "mixed"
     session_id: int = Field(gt=0, le=2_147_483_647, strict=True)
     expected_session_key: SessionKey
     max_tokens: int | None = Field(None, gt=0, le=4096)
@@ -242,6 +296,9 @@ class GuestChatRequest(BaseModel):
         | GuestReplacementApplyAction
         | GuestBundleReplacementAction
         | GuestBundleAddAction
+        | GuestAdvicePreviewAction
+        | GuestCartLineAction
+        | GuestClearCartAction
         | None
     ) = None
     order_action: OrderAssistanceAction | None = None
@@ -260,7 +317,9 @@ class GuestChatRequest(BaseModel):
 
     def chat_request(self) -> chat_api.ChatRequest:
         return chat_api.ChatRequest(
-            **self.model_dump(exclude={"approval_action", "shopping_action", "order_action"})
+            **self.model_dump(
+                exclude={"approval_action", "shopping_action", "order_action", "supply_scope"}
+            )
         )
 
 
@@ -312,7 +371,7 @@ def _commerce_options(
     """Forward identical action and policy inputs on HTTP and SSE."""
     options: _CommerceOptions = {}
     decision = plan.decision
-    if plan.order_read:
+    if plan.order_read or decision.catalog is not None or decision.purpose_advice:
         options["turn_plan"] = plan
     if decision.refund_scope:
         options["refund_scope"] = decision.refund_scope
@@ -386,6 +445,7 @@ def get_guest_commerce_conversation(
         coordinator,
         chat_service.persister or ChatMessagePersister(coordinator.sessions),
         provider=chat_service.llm_service,
+        intent_funnel=get_guest_intent_funnel(),
         commerce_graph_service=getattr(chat_service, "commerce_graph_service", None),
         coverage_recorder=SqlCommerceCoverageRecorder(taxonomy_registry),
     )
@@ -673,13 +733,14 @@ async def chat(
                     question, body.session_id, principal.user.id
                 )
 
-            reply = await commerce.respond(
-                principal.user.id,
-                body.session_id,
-                body.expected_session_key,
-                body.message,
-                **_commerce_options(body, plan, answer_policy),
-            )
+            with supply_scope(body.supply_scope):
+                reply = await commerce.respond(
+                    principal.user.id,
+                    body.session_id,
+                    body.expected_session_key,
+                    body.message,
+                    **_commerce_options(body, plan, answer_policy),
+                )
             return chat_api.ChatResponse(
                 content=reply.content,
                 session_id=body.session_id,
@@ -788,6 +849,8 @@ async def chat_stream(
         route = decision.route
         if decision.fallback:
             router_source = "rule_fallback"
+        elif decision.layer:
+            router_source = decision.layer
         yield chat_api._sse_trace_frame(
             TraceEvent(
                 stage="cs.intent",
@@ -886,14 +949,15 @@ async def chat_stream(
                         question, body.session_id, principal.user.id
                     )
 
-                return await commerce.respond(
-                    principal.user.id,
-                    body.session_id,
-                    body.expected_session_key,
-                    body.message,
-                    on_trace=record,
-                    **_commerce_options(body, plan, answer_policy),
-                )
+                with supply_scope(body.supply_scope):
+                    return await commerce.respond(
+                        principal.user.id,
+                        body.session_id,
+                        body.expected_session_key,
+                        body.message,
+                        on_trace=record,
+                        **_commerce_options(body, plan, answer_policy),
+                    )
             finally:
                 events.put_nowait(None)
 
@@ -1074,6 +1138,44 @@ async def _guest_purchase_view(
         except Exception:
             return blocked_approval_view(view, "policy_unverified")
     return view
+
+
+@router.post("/commerce/impressions")
+async def product_impressions(
+    body: SearchImpressions,
+    principal: Annotated[GuestPrincipal, Depends(get_guest_principal)],
+    commerce: Annotated[CommerceConversation, Depends(get_guest_commerce_conversation)],
+    session_id: int = Query(gt=0, le=2_147_483_647),
+    expected_session_key: SessionKey = Query(),
+):
+    """An exposure can name only products actually sent to this private conversation."""
+    port = commerce.purchases.port
+    if not isinstance(port, ExternalCommercePort) or not (
+        port.isolated_demo
+        or (settings.MERCHANT_ENABLED and not settings.COMMERCE_EXTERNAL_PROVIDER_URL)
+    ):
+        return {"recorded": False}
+    owner = principal.user.id
+    with commerce_errors():
+        await commerce.validate(owner, session_id, expected_session_key, write=False)
+        async with commerce.coordinator.sessions() as db:
+            row = await db.get(Message, body.message_id)
+            if not row or row.session_id != session_id or row.role != MessageRole.ASSISTANT:
+                raise HTTPException(404, "Listing not found")
+            try:
+                view = CommerceView.model_validate((row.message_metadata or {}).get("commerce_ui"))
+            except ValueError as exc:
+                raise HTTPException(404, "Listing not found") from exc
+        allowed = {
+            i.sku_id
+            for block in view.blocks
+            if isinstance(block, CatalogBlock)
+            for i in block.items
+        }
+        if not set(body.sku_ids) <= allowed:
+            raise HTTPException(404, "Listing not found")
+        await port.record_impressions(owner, body.sku_ids, "search")
+    return {"recorded": True}
 
 
 @router.get(

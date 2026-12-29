@@ -2,8 +2,32 @@
 
 from datetime import UTC, datetime, time, timedelta
 
+from app.commerce_provider.analytics import funnel
 from app.commerce_provider.core import to_iso
 from app.commerce_provider.merchant_queries import focus, inventory
+from app.commerce_provider.sellers import ACCEPTANCE_OVERDUE
+
+
+def order_tasks(db, core, store):
+    """Current shop queues, independent of the sales window and favorite products."""
+    tasks = dict(
+        db.execute(
+            """SELECT CASE WHEN r.status IN ('requested','returning') THEN r.status
+        ELSE COALESCE(f.fulfillment,'pending') END task,count(*)
+        FROM seller_orders s JOIN orders o USING(order_id) LEFT JOIN seller_state f USING(sub_id)
+        LEFT JOIN seller_returns r USING(sub_id)
+        WHERE s.store_id=? AND o.status='paid' AND COALESCE(r.status,'none')!='refunded'
+        GROUP BY task""",
+            (store,),
+        )
+    )
+    overdue = db.execute(
+        f"""SELECT count(*) FROM seller_orders s JOIN orders o USING(order_id)
+        LEFT JOIN seller_state f USING(sub_id) LEFT JOIN seller_returns a USING(sub_id)
+        WHERE s.store_id=? AND {ACCEPTANCE_OVERDUE}""",
+        (store, to_iso(core.clock())),
+    ).fetchone()[0]
+    return {"tasks": tasks, "overdue": overdue}
 
 
 def dashboard(db, core, store, days, favorites):
@@ -67,17 +91,6 @@ def dashboard(db, core, store, days, favorites):
             window,
         )
     ]
-    tasks = dict(
-        db.execute(
-            """SELECT CASE WHEN r.status IN ('requested','returning') THEN r.status
-        ELSE COALESCE(f.fulfillment,'pending') END task,count(*)
-        FROM seller_orders s JOIN orders o USING(order_id) LEFT JOIN seller_state f USING(sub_id)
-        LEFT JOIN seller_returns r USING(sub_id)
-        WHERE s.store_id=? AND o.status='paid' AND COALESCE(r.status,'none')!='refunded'
-        GROUP BY task""",
-            (store,),
-        )
-    )
     keys = [
         r[0]
         for r in db.execute(
@@ -99,11 +112,45 @@ def dashboard(db, core, store, days, favorites):
             if item["available"] <= 5
         )
     alerts.sort(key=lambda a: (a["available"], a["sku"]))
+    # Only this shop's own listed products can be diagnosed as unseen.
+    unseen = [
+        dict(r)
+        for r in db.execute(
+            """SELECT sku_id sku,name FROM merchant_products m
+           WHERE store_id=? AND listed=1 AND NOT EXISTS (
+             SELECT 1 FROM product_views v WHERE v.store_id=m.store_id
+             AND v.sku=m.sku_id AND v.seen>=? AND v.seen<?)
+           ORDER BY created_at DESC,sku_id LIMIT 5""",
+            window,
+        )
+    ]
+    # Count historical activity independently of exposure attribution. Current
+    # stock is a snapshot; cumulative adds are not outstanding orders.
+    demand = [
+        dict(r)
+        for r in db.execute(
+            """SELECT a.sku, count(DISTINCT a.owner) shoppers, sum(a.units) added_units
+           FROM product_adds a WHERE a.store_id=? AND a.added>=? AND a.added<?
+           GROUP BY a.sku ORDER BY shoppers DESC,added_units DESC,a.sku LIMIT 10""",
+            window,
+        )
+    ]
+    now = {
+        i["sku"]: i for i in inventory(db, core, [r["sku"] for r in demand], store) if i["listed"]
+    }
+    supply = [
+        {**r, "available": now[r["sku"]]["available"], "name": now[r["sku"]]["name"]}
+        for r in demand
+        if r["sku"] in now
+    ]
     return {
+        "supply": supply,
+        "unseen": unseen,
+        "funnel": funnel(db, window),
         "totals": totals,
         "daily": list(daily.values()),
         "top": top,
-        "tasks": tasks,
+        **order_tasks(db, core, store),
         "checked": len(keys),
         "alerts": alerts[:10],
         "low": len(alerts),

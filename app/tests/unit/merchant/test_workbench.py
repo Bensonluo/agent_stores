@@ -171,7 +171,7 @@ async def test_orders(store, outcome):
     result = (await api.get(path)).json()
     assert result["status"] == outcome and result["lines"][0]["unit_price_minor"] == 90500
     rows = (await api.get("movements?order_id=" + order.order_id)).json()["items"]
-    assert sum(r["delta"] for r in rows) == (0 if outcome in ("expired", "failed") else -1)
+    assert sum(r["delta"] for r in rows) == (-1 if outcome == "paid" else 0)
     assert len((await api.get("orders?sku=" + sku)).json()["items"]) == 1
 
 
@@ -429,7 +429,7 @@ async def onboard(api, user, store_id):
     user.is_admin = False
 
 
-async def publish(api, store_id, price=15000):
+async def publish(api, store_id, price=15000, *, suffix=""):
     body = {
         "name": "同款高清显示器",
         "category": "monitor",
@@ -438,12 +438,12 @@ async def publish(api, store_id, price=15000):
         "cap": 2,
         "attributes": {"品牌": "星河", "颜色": "黑色"},
     }
-    draft = await api.post("products", headers=scoped(store_id, "create"), json=body)
+    draft = await api.post("products", headers=scoped(store_id, "create" + suffix), json=body)
     assert draft.is_success, draft.text
     sku = draft.json()["sku"]
     listing = await api.post(
         "inventory/" + sku + "/listing",
-        headers=scoped(store_id, "list"),
+        headers=scoped(store_id, "list" + suffix),
         json={"listed": True, "revision": 1},
     )
     assert listing.is_success, listing.text
@@ -556,10 +556,10 @@ async def test_cross_store_purchase(store, outcome):
         assert (await api.get("orders/" + sub, headers=scoped(stores[1 - i]))).status_code == 404
         assert not (await api.get("orders?sku=" + skus[1 - i], headers=h)).json()["items"]
         moves = (await api.get("movements", headers=h)).json()["items"]
-        assert {m["ref"] for m in moves} == {sub}
-        assert len(moves) == (2 if outcome == "expired" else 1)
+        assert {m["return_order"] or m["ref"] for m in moves} == {sub}
+        assert len(moves) == (1 if outcome == "paid" else 2)
         assert (await core.get_product(1, skus[i])).available_quantity == (
-            2 if outcome == "expired" else 1
+            1 if outcome == "paid" else 2
         )
 
 
@@ -593,6 +593,45 @@ async def act_on(api, sub, action, revision, *, key=None, seller="shop-a", **det
 async def test_payment_gate(store):
     _, subs, _ = await mixed_order(store, paid=False)
     assert (await act_on(store[0], subs["shop-a"], "accept", 0)).status_code == 409
+
+
+async def test_overview_tasks_match_shop_queues_after_each_transition(store):
+    from app.commerce_provider.sellers import request_return
+    from app.models.schemas.commerce import ReturnRequest
+
+    api, core, *_ = store
+    order, subs, _ = await mixed_order(store)
+    sub = subs["shop-a"]
+    headers = scoped("shop-a")
+    # A shop must see older actionable orders past the history's default seven days.
+    later = core.clock() + timedelta(days=8)
+    core.clock = lambda: later
+
+    async def check(stage, overdue=0):
+        home = (await api.get("overview", headers=headers)).json()
+        report = (await api.get("dashboard", headers=headers)).json()
+        assert home["tasks"] == report["tasks"] == ({stage: 1} if stage else {})
+        assert home["overdue"] == report["overdue"] == overdue
+        if stage:
+            field = "after_sale" if stage in ("requested", "returning") else "fulfillment"
+            orders = (await api.get("orders", headers=headers, params={field: stage})).json()
+            assert [row["order_id"] for row in orders["items"]] == [sub]
+
+    await check("pending", overdue=1)
+    assert (await act_on(api, sub, "accept", 0)).is_success
+    await check("accepted")
+    assert (await act_on(api, sub, "ship", 1, carrier="模拟", tracking="SIM-01")).is_success
+    await check("shipped")
+    await request_return(
+        core, 1, order.order_id, ReturnRequest(sub_id=sub, reason="quality", revision=2)
+    )
+    await check("requested")
+    assert (await act_on(api, sub, "approve", 3)).is_success
+    await check("returning")
+    assert (await act_on(api, sub, "receive", 4)).is_success
+    await check(None)
+    other = (await api.get("overview", headers=scoped("demo-store"))).json()
+    assert other["tasks"] == {"pending": 1} and other["overdue"] == 1
 
 
 async def test_fulfillment(store):
@@ -733,11 +772,12 @@ async def test_dashboard_full_refund_and_zero_stock(store):
     await core.refund_order(1, order.order_id, "full")
     h = scoped("shop-a")
     stock = (await api.get("inventory/" + sku, headers=h)).json()["items"][0]
+    assert stock["available"] == 2
     assert (
         await api.post(
             f"inventory/{sku}/adjustments",
             headers=scoped("shop-a", "loss"),
-            json={"delta": -1, "reason": "loss", "expected_version": stock["version"]},
+            json={"delta": -2, "reason": "loss", "expected_version": stock["version"]},
         )
     ).is_success
     data = (await api.get("dashboard", headers=h)).json()
@@ -760,3 +800,353 @@ def test_seller_specific_requests_never_authorize_whole_cart(monkeypatch):
         monkeypatch.setattr(settings, key, value)
     assert "申请本店售后" in public_capability_overview(english=False)
     assert "one seller" in public_capability_overview(english=True)
+
+
+async def test_relevance_stable_pages_price_override_and_generated_stream(store):
+    api, core, user, *_ = store
+    original = await core.search_products(1, "显示器", page_size=12)
+    await onboard(api, user, "shop-a")
+    await onboard(api, user, "shop-b")
+    cheaper = await publish(api, "shop-a", price=17000)
+    other = await publish(api, "shop-b", price=26000)
+    # Cheaper offer wins a relevance tie despite being published first.
+    exact = await core.search_products(1, "同款高清显示器")
+    assert [i.sku_id for i in exact.items[:2]] == [cheaper, other]
+    assert exact.items[0].ranking_signals == ["exact", "stock"]
+    assert (await core.search_products(1, other)).items[0].sku_id == other
+    for sort, first in (("price_asc", cheaper), ("price_desc", other), ("newest", other)):
+        explicit = await core.search_products(1, "星河", sort=sort)
+        assert explicit.items[0].sku_id == first
+        assert "ranking_signals" not in explicit.items[0].model_dump()
+    filtered = await core.search_products(
+        1, "显示器", filters=CatalogFilters(max_price_minor=18000, attributes={"颜色": ["黑色"]})
+    )
+    assert cheaper in {i.sku_id for i in filtered.items}
+    assert other not in {i.sku_id for i in filtered.items}
+    assert {"attributes", "budget"} <= set(
+        next(i.ranking_signals for i in filtered.items if i.sku_id == cheaper)
+    )
+    pages, token = [], None
+    for _ in range(4):
+        page = await core.search_products(1, "显示器", page_size=3, page_token=token)
+        pages.extend(page.items)
+        token = page.next_page_token
+    combined = await core.search_products(1, "显示器", page_size=12)
+    assert pages == combined.items and len({i.sku_id for i in pages}) == len(pages)
+    virtual = [i for i in pages if i.sku_id not in {cheaper, other}]
+    assert 0 < len(virtual) < len(pages)
+    assert [i.model_dump(exclude={"ranking_signals"}) for i in virtual] == [
+        i.model_dump() for i in original.items[: len(virtual)]
+    ]
+    # Even a mixed catalog leaves other searches byte-for-byte unchanged.
+    isolated = await core.search_products(
+        1, "显示器", filters=CatalogFilters(store_id="demo-store"), page_size=12
+    )
+    assert isolated.items == original.items
+    assert all(not i.ranking_signals for i in isolated.items)
+    assert (
+        await api.post(
+            "inventory/" + cheaper + "/adjustments",
+            headers=scoped("shop-a", "out"),
+            json={"delta": -2, "reason": "loss", "expected_version": 0},
+        )
+    ).is_success
+    result = await core.search_products(1, "星河", filters=CatalogFilters(in_stock=False))
+    assert [i.sku_id for i in result.items[:2]] == [other, cheaper]
+    assert "stock" not in result.items[1].ranking_signals
+    assert cheaper not in {
+        i.sku_id for i in (await core.search_products(1, "同款高清显示器")).items
+    }
+
+
+async def test_similar_offers_rotate_stores_across_pages(store):
+    api, core, user, *_ = store
+    await onboard(api, user, "shop-a")
+    await onboard(api, user, "shop-b")
+    first = await publish(api, "shop-a", price=17000)
+    second = await publish(api, "shop-a", price=18000, suffix="-second")
+    other = await publish(api, "shop-b", price=19000)
+    page = await core.search_products(1, "星河", page_size=1)
+    assert page.items[0].sku_id == first and page.next_page_token
+    page2 = await core.search_products(1, "星河", page_size=1, page_token=page.next_page_token)
+    assert page2.items[0].sku_id == other
+    price_order = await core.search_products(1, "星河", sort="price_asc")
+    assert [i.sku_id for i in price_order.items[:3]] == [first, second, other]
+
+
+async def test_conversion_cohorts_per_shop_and_replay(store):
+    api, core, user, *_ = store
+
+    async def metrics(shop, days=7):
+        res = await api.get("dashboard", params={"days": days}, headers=scoped(shop))
+        assert res.is_success
+        return res.json()["funnel"]
+
+    await onboard(api, user, "shop-a")
+    await onboard(api, user, "shop-b")
+    a = await publish(api, "shop-a")
+    b = await publish(api, "shop-b")
+    assert not (await metrics("shop-a"))["products"]
+    # Search alone is never an impression. Retry, repeated SKU and source are deduplicated.
+    await core.search_products(1, "显示器")
+    await asyncio.gather(*(core.record_impressions(1, [a, a], "search") for _ in range(3)))
+    await core.record_impressions(2, [a], "search")
+    await core.record_impressions(1, [a], "shelf")
+    assert (await metrics("shop-a"))["views"] == 3
+    assert (await metrics("shop-b"))["views"] == 0
+
+    def lines(n):
+        return [CartLineSelection(sku_id=a, quantity=n), CartLineSelection(sku_id=b, quantity=1)]
+
+    cart = await core.update_cart_lines(1, None, None, lines(1), "first")
+    assert cart == await core.update_cart_lines(1, None, None, lines(1), "first")
+    for version, n in enumerate([1, 2, 1], 1):
+        cart = await core.update_cart_lines(1, cart.cart_id, version, lines(n), f"edit-{version}")
+    quote_view = await core.prepare_checkout(1, cart.cart_id, cart.cart_version, "q")
+    order = await core.create_order(1, quote_view.quote_id, "o")
+    assert (await metrics("shop-a"))["converted"] == 0
+    pay = await core.create_payment(1, order.order_id, "p")
+    await core.mock_pay(1, pay.payment_id, "paid")
+    await core.mock_pay(1, pay.payment_id, "paid")
+    report = await metrics("shop-a")
+    product = report.pop("products")[0]
+    assert report == {
+        "views": 3,
+        "searches": 2,
+        "shelf": 1,
+        "visitors": 2,
+        "cart_visitors": 1,
+        "cart_units": 2,
+        "buyers": 1,
+        "reached_cart": 1,
+        "converted": 1,
+    }
+    assert product == dict(report, name="同款高清显示器", sku=a)
+    later = core.clock() + timedelta(seconds=1)
+    core.clock = lambda: later
+    await core.record_impressions(1, [b], "search")
+    direct = await metrics("shop-b")
+    assert direct["buyers"] == direct["cart_visitors"] == direct["visitors"] == 1
+    assert direct["converted"] == direct["reached_cart"] == 0
+    assert direct["products"][0]["sku"] == b
+    assert (await metrics("demo-store"))["products"] == []
+    await core.refund_order(1, order.order_id, "refund")
+    await core.database.startup()
+    assert (await metrics("shop-a"))["converted"] == 1
+    tomorrow = later + timedelta(days=1)
+    core.clock = lambda: tomorrow
+    await core.record_impressions(1, [a], "search")
+    today = await metrics("shop-a", 1)
+    assert today["views"] == 1 and not today["converted"]
+    week = await metrics("shop-a")
+    assert (week["views"], week["visitors"], week["converted"]) == (4, 2, 1)
+    later_month = tomorrow + timedelta(days=33)
+    core.clock = lambda: later_month
+    await core.record_impressions(1, [a], "search")
+    assert await core.database.read(
+        lambda db: tuple(
+            db.execute(
+                "SELECT (SELECT count(*) FROM product_views), (SELECT count(*) FROM product_adds),"
+                " (SELECT count(*) FROM order_paid_at)"
+            ).fetchone()
+        )
+    ) == (1, 0, 1)
+
+
+async def test_conversion_does_not_cross_carts_or_products(store):
+    api, core, *_ = store
+    sku = "SKU-00000032"
+    old = await quote(core, sku, "old")
+    await core.record_impressions(1, [sku], "search")
+    await quote(core, sku, "new")
+    different = next(i for i in (await core.search_products(1, "显示器")).items if i.sku_id != sku)
+    await quote(core, different.sku_id, "different")
+    order = await core.create_order(1, old.quote_id, "ordered")
+    payment = await core.create_payment(1, order.order_id, "payment")
+    await core.mock_pay(1, payment.payment_id, "paid")
+    f = (await api.get("dashboard")).json()["funnel"]
+    assert f["cart_units"] == 3 and f["cart_visitors"] == 1
+    assert f["reached_cart"] == f["buyers"] == 1
+    assert f["converted"] == 0
+
+
+async def test_shop_advisor_scoped_read_only_and_untrusted_model_output(store):
+    from types import SimpleNamespace
+
+    from app.api.v1.merchant import advisor_model
+
+    api, core, user, _, _, app, _ = store
+    await onboard(api, user, "shop-a")
+    await onboard(api, user, "shop-b")
+    sku = await publish(api, "shop-a")
+    other = await publish(api, "shop-b")
+    await core.record_impressions(9, [sku], "search")
+    called = []
+
+    async def generate(messages):
+        called.append(messages[-1].content)
+        return SimpleNamespace(content='{"index":99,"sku":"other","action":"edit"}')
+
+    app.dependency_overrides[advisor_model] = lambda: SimpleNamespace(generate=generate)
+
+    async def ask(store_id, question):
+        response = await api.post(
+            "assistant", headers=scoped(store_id), json={"question": question, "use_model": True}
+        )
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    a = await ask("shop-a", "怎么提高加购？")
+    assert a["items"][0]["sku"] == sku and a["items"][0]["reason"] == "interest"
+    assert a["source"] == "fallback" and other not in str(a)
+    b = await ask("shop-b", "曝光情况")
+    assert b["items"][0]["sku"] == other and b["items"][0]["reason"] == "unseen"
+    assert sku not in str(b) and b["summary"]["visitors"] == 0
+    assert len(called) == 2 and all(
+        "SKU" not in t and "shop-" not in t and "加购" not in t for t in called
+    )
+    assert (await core.get_product(1, sku)).available_quantity == 2
+    assert (
+        await api.post(
+            "assistant", headers=scoped("shop-a"), json={"question": "库存", "store": "shop-b"}
+        )
+    ).status_code == 422
+
+
+async def test_whole_and_seller_refunds_post_the_same_stock_once(store):
+    api, core, *_ = store
+    order, _, sku = await mixed_order(store)
+    first = await core.refund_order(1, order.order_id, "refund-all")
+    assert await core.refund_order(1, order.order_id, "refund-all") == first
+    assert await core.refund_order(1, order.order_id, "other-refund") == first
+    await core.database.startup()
+    closed = await core.get_order(1, order.order_id)
+    assert closed.status == "refunded" and len(closed.seller_orders) == 2
+    for seller in closed.seller_orders:
+        assert seller.after_sale == "refunded" and seller.cancel_reason is None
+        h = scoped(seller.store_id)
+        history = (await api.get("movements?order_id=" + seller.sub_id, headers=h)).json()["items"]
+        assert len(history) == 2 and sum(m["delta"] for m in history) == 0
+        assert sum(m["reason"] == "return" for m in history) == 1
+        totals = (await api.get("dashboard", headers=h)).json()["totals"]
+        assert totals["net"] == 0 and totals["refunds"] == seller.total_minor
+    assert (await core.get_product(1, sku)).available_quantity == 2
+
+
+async def test_legacy_refund_replay_does_not_guess_a_physical_return(store):
+    _, core, *_ = store
+    order, _, sku = await mixed_order(store)
+
+    def legacy(db):
+        for table in ("orders", "payments"):
+            db.execute(f"UPDATE {table} SET status='refunded' WHERE order_id=?", (order.order_id,))
+
+    await core.database.write(legacy)
+    await core.database.startup()
+    await core.refund_order(1, order.order_id, "historical")
+    assert (await core.get_product(1, sku)).available_quantity == 1
+    assert not await core.database.read(
+        lambda db: db.execute("SELECT * FROM return_stock").fetchone()
+    )
+
+
+@pytest.mark.parametrize("reason", ["out_of_stock", "cannot_deliver"])
+async def test_cancel_one_unshipped_store_without_touching_other_shipment(store, reason):
+    api, core, *_ = store
+    order, subs, sku = await mixed_order(store)
+    sub, other = subs["shop-a"], subs["demo-store"]
+    assert (await act_on(api, sub, "cancel", 0, key="missing-reason")).status_code == 422
+    assert (await act_on(api, sub, "accept", 0)).is_success
+    assert (await act_on(api, other, "accept", 0, seller="demo-store")).is_success
+    assert (
+        await act_on(api, other, "ship", 1, seller="demo-store", carrier="配送", tracking="T-001")
+    ).is_success
+    assert (
+        await act_on(api, other, "cancel", 2, seller="demo-store", cancel_reason=reason)
+    ).status_code == 409
+    with pytest.raises(ProviderRejectedError):
+        await core.refund_order(1, order.order_id, "already-shipped")
+    assert (await core.get_product(1, sku)).available_quantity == 1
+    for replay in (False, True):
+        result = await act_on(api, sub, "cancel", 1, cancel_reason=reason)
+        assert result.is_success, result.text
+        assert result.json()["replayed"] == replay
+    assert (await act_on(api, sub, "cancel", 2, cancel_reason=reason)).status_code == 409
+    view = await core.get_order(1, order.order_id)
+    assert view.status == "paid"
+    progress = {x.store_id: x for x in view.seller_orders}
+    assert (
+        progress["shop-a"].cancel_reason == reason and progress["shop-a"].after_sale == "refunded"
+    )
+    assert (
+        progress["demo-store"].tracking == "T-001" and progress["demo-store"].after_sale == "none"
+    )
+    stock = (await api.get("inventory/" + sku, headers=scoped("shop-a"))).json()["items"][0]
+    assert stock["available"] == 2 and stock["listed"] == (reason != "out_of_stock")
+    if reason == "out_of_stock":
+        with pytest.raises(ProviderNotFoundError):
+            await core.get_product(1, sku)
+    assert (await act_on(api, other, "complete", 2, seller="demo-store")).is_success
+    report = (await api.get("dashboard", headers=scoped("shop-a"))).json()
+    assert (
+        not report["tasks"]
+        and report["totals"]["net"] == 0
+        and report["totals"]["refunds"] == 15000
+    )
+
+
+async def test_acceptance_timeout_requires_buyer_consent_and_current_revision(store):
+    from app.commerce_provider.sellers import request_return
+    from app.models.schemas.commerce import ReturnRequest
+
+    api, core, *_ = store
+    order, subs, sku = await mixed_order(store)
+    sub = subs["shop-a"]
+    body = ReturnRequest(sub_id=sub, reason="acceptance_timeout", revision=0)
+    h = scoped("shop-a")
+    with pytest.raises(ProviderRejectedError):
+        await request_return(core, 1, order.order_id, body)
+    assert (await api.get("dashboard", headers=h)).json()["overdue"] == 0
+    later = core.clock() + timedelta(hours=24)
+    core.clock = lambda: later
+    assert (await api.get("dashboard", headers=h)).json()["overdue"] == 1
+    due = (await api.get("orders?fulfillment=overdue&days=1", headers=h)).json()["items"]
+    assert len(due) == 1 and due[0]["order_id"] == sub and due[0]["acceptance_overdue"]
+    assert (await core.get_product(1, sku)).available_quantity == 1
+    assert all(
+        s.acceptance_overdue for s in (await core.get_order(1, order.order_id)).seller_orders
+    )
+    with pytest.raises(ProviderRejectedError):
+        await request_return(core, 2, order.order_id, body)
+    assert (await act_on(api, subs["demo-store"], "accept", 0, seller="demo-store")).is_success
+    with pytest.raises(ProviderRejectedError):
+        await request_return(
+            core, 1, order.order_id, body.model_copy(update={"sub_id": subs["demo-store"]})
+        )
+    for _ in range(2):
+        closed = await request_return(core, 1, order.order_id, body)
+        assert closed.status == "paid"
+        assert not any(s.acceptance_overdue for s in closed.seller_orders)
+        assert (
+            next(s for s in closed.seller_orders if s.sub_id == sub).cancel_reason
+            == "acceptance_timeout"
+        )
+    assert (await core.get_product(1, sku)).available_quantity == 2
+    assert (await api.get("dashboard", headers=h)).json()["overdue"] == 0
+
+
+async def test_racing_cancel_and_ship_only_one_can_win(store):
+    api, core, *_ = store
+    order, subs, sku = await mixed_order(store)
+    sub = subs["shop-a"]
+    assert (await act_on(api, sub, "accept", 0)).is_success
+    cancel, ship = await asyncio.gather(
+        act_on(api, sub, "cancel", 1, cancel_reason="cannot_deliver"),
+        act_on(api, sub, "ship", 1, carrier="配送", tracking="T-222"),
+    )
+    assert sorted([cancel.status_code, ship.status_code]) == [200, 409]
+    assert (await core.get_product(1, sku)).available_quantity == (2 if cancel.is_success else 1)
+    view = await core.get_order(1, order.order_id)
+    row = next(s for s in view.seller_orders if s.sub_id == sub)
+    assert (row.after_sale == "refunded") == cancel.is_success
+    assert (row.fulfillment == "shipped") == ship.is_success

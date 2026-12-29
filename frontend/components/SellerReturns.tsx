@@ -37,6 +37,12 @@ export function SellerReturns({ purchase, isEn, busy, onReturn }: Props) {
     refunded: t("已退款", "Refunded"),
     rejected: t("申请已驳回", "Declined"),
   };
+  const cancellations = {
+    cannot_deliver: t("商户无法配送，已取消本店订单。", "The seller cancelled this order because delivery was unavailable."),
+    out_of_stock: t("商品缺货，商户已取消本店订单。", "The seller cancelled this order because an item was out of stock."),
+    other: t("商户无法履约，已取消本店订单。", "The seller was unable to fulfill this store order and cancelled it."),
+    acceptance_timeout: t("接单超时，已按你的确认取消本店订单。", "You cancelled this order after the seller missed the acceptance deadline."),
+  };
   const lines = purchase.quote?.lines ?? purchase.cart?.lines ?? [];
   return (
     <div className="my-3 space-y-2">
@@ -50,6 +56,23 @@ export function SellerReturns({ purchase, isEn, busy, onReturn }: Props) {
           .join(" · ");
         const refunded =
           purchase.stage === "refunded" || row.after_sale === "refunded";
+        const overdue = !refunded && row.acceptance_overdue;
+        const canRequest = purchase.returnsEnabled && purchase.stage === "paid" && !!onReturn;
+        async function submit(reason: string) {
+          const confirmation = reason === "acceptance_timeout"
+            ? t("取消超时店铺的全部商品并立即模拟退款？", "Cancel this overdue store order for an immediate simulated refund?")
+            : t("申请退还该店全部商品？", "Return all items from this store?");
+          if (!onReturn || sending || busy || !window.confirm(confirmation + " " + store + " · " + amount)) return;
+          send(true);
+          report(false);
+          try {
+            await onReturn(row, reason);
+          } catch {
+            report(true);
+          } finally {
+            send(false);
+          }
+        }
         return (
           <section className="rounded-lg border p-3" key={row.sub_id}>
             <b>
@@ -61,6 +84,16 @@ export function SellerReturns({ purchase, isEn, busy, onReturn }: Props) {
                 row.after_sale !== "none" &&
                 " · " + labels[row.after_sale]}
             </p>
+            {refunded && row.cancel_reason && <p role="status">{cancellations[row.cancel_reason]}</p>}
+            {overdue && <div className="mt-2 rounded border p-2">
+              <p>{t("付款已满 24 小时，这家店仍未接单。", "This store has not accepted the order within 24 hours of payment.")}</p>
+              {canRequest && <button
+                type="button"
+                disabled={sending || busy}
+                className="mt-1 rounded border px-2 py-1"
+                onClick={() => void submit("acceptance_timeout")}
+              >{t("取消本店订单并退款", "Cancel and refund this store order")}</button>}
+            </div>}
             {own.map((l) => (
               <p key={l.sku_id}>
                 {l.name} · {productVariant(l.attributes, l.sku_id, isEn)} × {l.quantity}
@@ -72,41 +105,13 @@ export function SellerReturns({ purchase, isEn, busy, onReturn }: Props) {
               </p>
             )}
             {row.rejection && <p>{row.rejection}</p>}
-            {onReturn &&
-              purchase.returnsEnabled &&
-              purchase.stage === "paid" &&
+            {!overdue && canRequest &&
               ["none", "rejected"].includes(row.after_sale) && (
                 <form
                   className="mt-2 flex flex-wrap gap-2"
-                  onSubmit={async (e) => {
+                  onSubmit={(e) => {
                     e.preventDefault();
-                    const reason = String(
-                      new FormData(e.currentTarget).get("reason"),
-                    );
-                    if (
-                      sending ||
-                      busy ||
-                      !window.confirm(
-                        t(
-                          "申请退还该店全部商品？",
-                          "Return all items from this store?",
-                        ) +
-                          " " +
-                          store +
-                          " · " +
-                          amount,
-                      )
-                    )
-                      return;
-                    send(true);
-                    report(false);
-                    try {
-                      await onReturn(row, reason);
-                    } catch {
-                      report(true);
-                    } finally {
-                      send(false);
-                    }
+                    void submit(String(new FormData(e.currentTarget).get("reason")));
                   }}
                 >
                   <select

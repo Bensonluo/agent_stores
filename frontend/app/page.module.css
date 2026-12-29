@@ -475,3 +475,31 @@
   .card p, .miniCard p { font-size: 13px; }
   .bounds { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+
+.shelf {
+  min-width: 0;
+  display: grid;
+  gap: 14px;
+  font-size: 14px;
+  color: var(--ink-mute);
+  overflow-wrap: anywhere;
+}
+.shelf > div, .shelf article {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.shelf h1 { color: var(--ink); font-size: 22px; font-weight: 650; }
+.shelf article {
+  background: var(--panel-2);
+  border: 1px solid var(--line-strong);
+  border-radius: 12px;
+  padding: 14px;
+}
+.shelf h2 { width: 100%; color: var(--ink); font-size: 17px; font-weight: 600; }
+.shelf article p { color: var(--green); }
+.shelf button, .shelf a { color: var(--ink-sub); padding-block: 6px; }
+.shelf article button { background: var(--indigo); color: var(--bg); padding: 8px 10px; border-radius: 8px; font-weight: 600; }
+.shelf button:hover, .shelf a:hover { text-decoration: underline; text-underline-offset: 4px; }

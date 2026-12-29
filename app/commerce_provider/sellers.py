@@ -6,6 +6,14 @@ from uuid import uuid4
 from app.commerce_provider.errors import ProviderRejectedError
 from app.models.schemas.storefront import DEFAULT_STORE
 
+# Evaluated against provider time, never the browser clock. Expiry creates an
+# option for the buyer, not a scheduled cancellation. Use the same test for
+# the merchant queue, buyer progress and the transaction admitting a refund.
+ACCEPTANCE_OVERDUE = """(o.status='paid' AND COALESCE(f.fulfillment,'pending')='pending'
+    AND COALESCE(a.status,'none') NOT IN ('returning','refunded')
+    AND EXISTS (SELECT 1 FROM order_paid_at paid WHERE paid.order_id=o.order_id
+        AND paid.estimated=0 AND julianday(paid.paid_at)+1<=julianday(?)))"""
+
 
 def upgrade(db):
     # Previous local builds enforced demo-store via an inline SQLite check.
@@ -102,16 +110,19 @@ def split(db, quote_id, order_id, lines):
         )
 
 
-def breakdown(db, order_id):
+def breakdown(db, order_id, now):
     return [
         dict(row)
         for row in db.execute(
-            """SELECT s.store_id,s.sub_id,s.total_minor,COALESCE(f.revision,0) revision,
+            f"""SELECT s.store_id,s.sub_id,s.total_minor,COALESCE(f.revision,0) revision,
             COALESCE(f.fulfillment,'pending') fulfillment,f.carrier,f.tracking,
-            COALESCE(r.status,'none') after_sale,r.rejection
-            FROM seller_orders s LEFT JOIN seller_state f USING(sub_id)
-            LEFT JOIN seller_returns r USING(sub_id) WHERE s.order_id=? ORDER BY store_id""",
-            (order_id,),
+            COALESCE(a.status,'none') after_sale,a.rejection,
+            {ACCEPTANCE_OVERDUE} acceptance_overdue,
+            CASE WHEN a.reason IN ('seller_cannot_deliver','seller_out_of_stock','seller_other')
+                THEN substr(a.reason,8) WHEN a.reason='acceptance_timeout' THEN a.reason END cancel_reason
+            FROM seller_orders s JOIN orders o USING(order_id) LEFT JOIN seller_state f USING(sub_id)
+            LEFT JOIN seller_returns a USING(sub_id) WHERE s.order_id=? ORDER BY store_id""",
+            (now, order_id),
         )
     ]
 
@@ -120,24 +131,30 @@ async def request_return(core, owner, order_id, body):
     from app.commerce_provider.core import to_iso
 
     def work(db):
+        now = to_iso(core.clock())
         row = db.execute(
-            """SELECT o.status,COALESCE(f.revision,0) revision,r.status AS after_sale,
-            r.request_revision,r.reason FROM seller_orders s JOIN orders o USING(order_id)
-            LEFT JOIN seller_state f USING(sub_id) LEFT JOIN seller_returns r USING(sub_id)
+            f"""SELECT s.*,o.status,COALESCE(f.revision,0) revision,COALESCE(a.status,'none') after_sale,
+            a.request_revision,a.reason, COALESCE(f.fulfillment,'pending') fulfillment,
+            {ACCEPTANCE_OVERDUE} acceptance_overdue FROM seller_orders s JOIN orders o USING(order_id)
+            LEFT JOIN seller_state f USING(sub_id) LEFT JOIN seller_returns a USING(sub_id)
             WHERE o.owner_user_id=? AND s.order_id=? AND s.sub_id=?""",
-            (owner, order_id, body.sub_id),
+            (now, owner, order_id, body.sub_id),
         ).fetchone()
         if not row:
             raise ProviderRejectedError("订单不可用")
         if row["request_revision"] == body.revision and row["reason"] == body.reason:
             return
-        if (
-            row["status"] != "paid"
-            or row["revision"] != body.revision
-            or row["after_sale"] not in (None, "rejected")
-        ):
+        if row["status"] != "paid" or row["revision"] != body.revision:
             raise ProviderRejectedError("请刷新订单并核对售后进度")
-        now = to_iso(core.clock())
+        if body.reason == "acceptance_timeout":
+            if not row["acceptance_overdue"]:
+                raise ProviderRejectedError("该店铺订单未超出接单时限")
+            from app.commerce_provider.fulfillment import cancel_unshipped
+
+            cancel_unshipped(db, core, row, "buyer", body.reason, now)
+            return
+        if row["after_sale"] not in ("none", "rejected"):
+            raise ProviderRejectedError("请刷新订单并核对售后进度")
         db.execute(
             """INSERT INTO seller_returns(sub_id,status,reason,request_revision,requested_at)
             VALUES (?,'requested',?,?,?) ON CONFLICT(sub_id) DO UPDATE SET status='requested',

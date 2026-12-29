@@ -194,12 +194,11 @@ function parseCompletion(value: unknown, sessionId: number, sessionKey?: string)
   // CommerceView `ui` payload; an invalid or absent card never invalidates
   // the receipt itself.
   const ui = receipt.ui;
-  const approval = ui && typeof ui === 'object' && !Array.isArray(ui)
-    ? parseCommerceApproval((ui as Record<string, unknown>).approval)
-    : null;
-  const watch = ui && typeof ui === 'object' && !Array.isArray(ui)
-    ? parseCommerceWatch((ui as Record<string, unknown>).watch)
-    : null;
+  const cards = ui && typeof ui === 'object' && !Array.isArray(ui) ? ui as Record<string, unknown> : null;
+  // Suggestion turns never create purchase or watch actions, even in a mixed receipt.
+  const actionable = cards && (cards.suggestion_only === undefined || cards.suggestion_only === false);
+  const approval = actionable ? parseCommerceApproval(cards.approval) : null;
+  const watch = actionable ? parseCommerceWatch(cards.watch) : null;
   const shopping = parseShoppingView(ui);
   const recent_orders = sessionKey ? parseRecentOrders(receipt.recent_orders) : undefined;
   // The confirmation and view must describe the same server snapshot.
@@ -252,7 +251,10 @@ class SseFrameParser {
   }
 }
 
+export type SupplyScope = 'mixed' | 'merchant' | 'virtual';
+
 export interface ChatStreamTransport {
+  supplyScope?: SupplyScope;
   endpoint: string;
   headers: Record<string, string>;
   credentials: RequestCredentials;
@@ -268,6 +270,13 @@ export type OrderAction = { purchase_id: string } & (
 );
 
 export type ShoppingAction = {
+  action: 'edit_cart_line'; purchase_id: string; version: number; sku_id: string; quantity: number;
+} | {
+  action: 'clear_cart'; purchase_id: string; version: number;
+} | {
+  action: 'preview_advice'; message_id: number; bundle_index: number;
+  lines: { sku_id: string; quantity: number }[];
+} | {
   purchase_id: string; version: number; message_id: number;
 } & ({ action: 'preview_single'; sku_id: string; quantity: number } |
      { action: 'add_bundle'; bundle_index: number } |
@@ -372,7 +381,7 @@ export class ApiClient {
       response = await fetch(transport?.endpoint ?? API_ENDPOINTS.CHAT_STREAM, {
         method: 'POST',
         headers: { ...(transport?.headers ?? this.getHeaders()), Accept: 'text/event-stream' },
-        body: JSON.stringify({ message, session_id: sessionId, include_citations: Boolean(onCitations), include_completion: Boolean(onCompletion), ...(transport ? { expected_session_key: transport.expectedSessionKey, ...(transport.approvalAction ? { approval_action: transport.approvalAction } : {}), ...(transport.shoppingAction ? { shopping_action: transport.shoppingAction } : {}), ...(transport.orderAction ? { order_action: transport.orderAction } : {}) } : {}) }),
+        body: JSON.stringify({ message, session_id: sessionId, include_citations: Boolean(onCitations), include_completion: Boolean(onCompletion), ...(transport ? { expected_session_key: transport.expectedSessionKey, ...(transport.supplyScope && transport.supplyScope !== "mixed" ? { supply_scope: transport.supplyScope } : {}), ...(transport.approvalAction ? { approval_action: transport.approvalAction } : {}), ...(transport.shoppingAction ? { shopping_action: transport.shoppingAction } : {}), ...(transport.orderAction ? { order_action: transport.orderAction } : {}) } : {}) }),
         ...(transport ? { credentials: transport.credentials } : {}),
         signal,
         cache: 'no-store',

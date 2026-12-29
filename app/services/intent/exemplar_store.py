@@ -57,6 +57,15 @@ class IntentExemplar:
     texts: list[str] = field(default_factory=list)
 
 
+@dataclass(frozen=True)
+class ExemplarMatch:
+    """Keep guest routing labels out of the support graph's Intent enum."""
+
+    label: str
+    confidence: float
+    metadata: dict[str, Any]
+
+
 def load_intent_exemplars(path: str | Path) -> list[IntentExemplar]:
     """Load exemplar entries from JSON, degrading to empty on failure.
 
@@ -127,7 +136,18 @@ class IntentExemplarStore:
         # An empty table can never match; skip all downstream work.
         self._disabled = not self._entries
 
+    async def warmup(self) -> bool:
+        if not self._disabled:
+            await self._ensure_table()
+        return bool(self._vectors)
+
     async def match(self, query: str) -> IntentResult | None:
+        hit = await self.match_label(query)
+        if hit is None:
+            return None
+        return IntentResult(Intent(hit.label), hit.confidence, hit.metadata)
+
+    async def match_label(self, query: str) -> ExemplarMatch | None:
         """Return the recalled intent at/above threshold with margin, else None.
 
         ``None`` means "no verdict from this layer" — the caller falls
@@ -177,8 +197,8 @@ class IntentExemplarStore:
         if top_score < self._threshold or (top_score - runner_up) < self._margin:
             return None
 
-        return IntentResult(
-            intent=Intent(top_label),
+        return ExemplarMatch(
+            label=top_label,
             confidence=min(top_score, 1.0),
             metadata={
                 "method": "vector_recall",

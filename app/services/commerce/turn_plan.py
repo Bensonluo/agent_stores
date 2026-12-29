@@ -61,7 +61,7 @@ class TurnPlan:
 
     def catalog_tools(self, tools: ToolRegistry) -> ToolRegistry:
         """Separate capability set, enforced at execution as well as in the prompt."""
-        if not self.order_read:
+        if not self.order_read and self.decision.catalog is None:
             return tools
         allowed = {
             "commerce_discover_catalog",

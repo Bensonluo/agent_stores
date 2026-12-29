@@ -9,6 +9,7 @@ import "./merchant.css";
 
 export default function DemoBuyer() {
   const { locale } = useLanguage();
+  const [room, setRoom] = useState("");
   const [status, setStatus] = useState<
     "checking" | "open" | "ended" | "offline"
   >("checking");
@@ -31,6 +32,7 @@ export default function DemoBuyer() {
           end,
           Math.max(0, Date.parse(session.expires_at) - Date.now()),
         );
+        setRoom(session.dataset);
         setStatus("open");
       } catch {
         if (active) setStatus("offline");
@@ -48,7 +50,7 @@ export default function DemoBuyer() {
       window.removeEventListener(GUEST_EXPIRED, end);
     };
   }, []);
-  if (status === "open") return <StoreLanding demoShop />;
+  if (status === "open") return <StoreLanding demoShop={room} />;
   const zh = locale === "zh";
   const message =
     status === "checking"

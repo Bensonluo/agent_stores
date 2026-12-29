@@ -23,6 +23,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 from uuid import uuid4
 
+from app.commerce_provider.analytics import record_adds, record_views
 from app.commerce_provider.catalog import CommerceSort, VirtualCatalog
 from app.commerce_provider.errors import (
     ProviderConflictError,
@@ -301,7 +302,9 @@ class CommerceProviderCore:
         return result
 
     # --- catalog ------------------------------------------------------------
-    async def _search_snapshot(self) -> tuple[dict[str, int], list[sqlite3.Row]]:
+    async def _search_snapshot(
+        self, *, include_listings: bool
+    ) -> tuple[dict[str, int], list[sqlite3.Row]]:
         cached = self._stock_delta_cache
         offers: list[sqlite3.Row] = []
 
@@ -314,11 +317,12 @@ class CommerceProviderCore:
                     "SELECT generation FROM stock_generation WHERE singleton = 1"
                 ).fetchone()["generation"]
             )
-            offers.extend(
-                connection.execute(
-                    "SELECT * FROM merchant_products WHERE listed=1 ORDER BY rowid DESC LIMIT 1000"
+            if include_listings:
+                offers.extend(
+                    connection.execute(
+                        "SELECT * FROM merchant_products WHERE listed=1 ORDER BY rowid DESC LIMIT 1000"
+                    )
                 )
-            )
             if cached is not None and cached[0] == generation:
                 return cached
             rows = connection.execute(
@@ -353,7 +357,10 @@ class CommerceProviderCore:
     ) -> CatalogPage:
         self._require_owner(owner_user_id)
         await self._expire_reservations()
-        deltas, offers = await self._search_snapshot()
+        filters = filters or CatalogFilters()
+        deltas, offers = await self._search_snapshot(
+            include_listings=filters.supply_scope != "virtual"
+        )
         return await asyncio.to_thread(
             self.catalog.search,
             query=query,
@@ -362,9 +369,15 @@ class CommerceProviderCore:
             page_size=page_size,
             page_token=page_token,
             stock_deltas=deltas,
-            merchant_items=eligible(
-                offers, self.catalog, query, filters or CatalogFilters(), deltas
-            ),
+            merchant_items=eligible(offers, self.catalog, query, filters, deltas),
+        )
+
+    async def record_impressions(self, owner_user_id: int, skus: list[str], source: str) -> None:
+        self._require_owner(owner_user_id)
+        if source not in {"shelf", "search"} or not 1 <= len(skus) <= 5:
+            raise ProviderRejectedError("Invalid product impression")
+        await self.database.write(
+            lambda db: record_views(db, self.catalog, owner_user_id, skus, source, self.clock())
         )
 
     async def catalog_categories(
@@ -707,7 +720,8 @@ class CommerceProviderCore:
         def work(connection: sqlite3.Connection, _processing: bool) -> dict[str, Any]:
             validated = self._validated_lines(connection, lines)
             subtotal = sum(line.subtotal_minor for line in validated)
-            now = to_iso(self.clock())
+            moment = self.clock()
+            now = to_iso(moment)
             if cart_id is None:
                 if expected_cart_version is not None:
                     raise ProviderRejectedError("模拟购物车版本变化")
@@ -734,6 +748,7 @@ class CommerceProviderCore:
                 if changed.rowcount != 1:
                     raise ProviderRejectedError("模拟购物车并发变化")
                 effective_cart_id = cart_id
+            record_adds(connection, owner_user_id, effective_cart_id, version, validated, moment)
             connection.execute("DELETE FROM cart_lines WHERE cart_id = ?", (effective_cart_id,))
             connection.executemany(
                 "INSERT INTO cart_lines (cart_id, line_no, sku_id, name, attributes_json, "
@@ -954,7 +969,7 @@ class CommerceProviderCore:
                 (order_id, to_iso(deadline)),
             )
             return OrderSnapshot(
-                seller_orders=breakdown(connection, order_id),
+                seller_orders=breakdown(connection, order_id, now),
                 order_id=order_id,
                 quote_id=quote_id,
                 total_minor=total,
@@ -986,7 +1001,7 @@ class CommerceProviderCore:
             return {
                 "order_id": str(row["order_id"]),
                 "quote_id": str(row["quote_id"]),
-                "seller_orders": breakdown(connection, order_id),
+                "seller_orders": breakdown(connection, order_id, to_iso(self.clock())),
                 "total_minor": int(row["total_minor"]),
                 "currency": "CNY",
                 "status": str(row["status"]),
@@ -1139,23 +1154,9 @@ class CommerceProviderCore:
                 }
             if status != "paid":
                 raise ProviderRejectedError("只有已支付订单可以退款")
-            if connection.execute(
-                """SELECT 1 FROM seller_orders s
-                LEFT JOIN seller_returns r USING(sub_id) LEFT JOIN seller_state f USING(sub_id)
-                WHERE order_id=? AND (r.status IN ('requested','returning','refunded')
-                OR f.fulfillment IN ('shipped','completed')) LIMIT 1""",
-                (order_id,),
-            ).fetchone():
-                raise ProviderRejectedError("请在购买状态中按店铺处理售后")
-            now = to_iso(self.clock())
-            connection.execute(
-                "UPDATE payments SET status = 'refunded', updated_at = ? WHERE payment_id = ?",
-                (now, str(payment_row["payment_id"])),
-            )
-            connection.execute(
-                "UPDATE orders SET status = 'refunded', updated_at = ? WHERE order_id = ?",
-                (now, order_id),
-            )
+            from app.commerce_provider.fulfillment import refund_unshipped_order
+
+            refund_unshipped_order(connection, self, order_id, to_iso(self.clock()))
             return {
                 "refund_id": "ref_" + order_id,
                 "order_id": order_id,

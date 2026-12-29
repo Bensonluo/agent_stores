@@ -1,3 +1,6 @@
+import Advisor from "./Advisor";
+import type { Access } from "@/lib/merchant-api";
+import Conversion, { type Funnel } from "./Conversion";
 import { money, type Translate } from "./Workspace";
 import { ChartNoAxesColumn, PackageOpen, ArrowUpRight } from "lucide-react";
 
@@ -11,9 +14,11 @@ type Sales = {
 };
 type Product = { name: string; sku: string };
 export type Report = {
+  funnel?: Funnel;
   totals: Sales & { net: number };
   daily: (Sales & { date: string })[];
   tasks: Record<string, number>;
+  overdue?: number;
   top: (Product & { units: number; gross: number })[];
   alerts: (Product & { available: number })[];
   checked: number;
@@ -23,14 +28,59 @@ export type Report = {
   backlog: boolean;
 };
 
+export function OrderTasks({
+  tasks,
+  overdue,
+  t,
+  visit,
+}: Pick<Report, "tasks" | "overdue"> & {
+  t: Translate;
+  visit: (url: string) => void;
+}) {
+  return (
+    <div data-order-tasks>
+      <h2>{t("当前待办", "Open now")}</h2>
+      {!!overdue && (
+        <button className="late-order" onClick={() => visit("/orders?fulfillment=overdue")}>
+          {t("付款满 24 小时仍未接单", "Still unaccepted 24 hours after payment")} · {overdue}
+          <ArrowUpRight size={16} aria-hidden />
+        </button>
+      )}
+      <div className="numbers">
+        {[
+          ["pending", t("待接单", "To accept")],
+          ["accepted", t("待发货", "To ship")],
+          ["shipped", t("已发货", "Shipped")],
+          ["requested", t("售后待审核", "Return requests")],
+          ["returning", t("退货待验收", "To inspect")],
+        ].map(([k, label], idx) => (
+          <button
+            key={k}
+            onClick={() =>
+              visit(
+                "/orders?" + (idx < 3 ? "fulfillment" : "after_sale") + "=" + k,
+              )
+            }
+          >
+            {label}
+            <b>{tasks[k] || 0}</b>
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export default function Dashboard({
   data,
+  access,
   t,
   change,
   visit,
   inspect,
   demo,
 }: {
+  access: Access;
   data: Report;
   t: Translate;
   change: (days: number) => void;
@@ -91,6 +141,16 @@ export default function Dashboard({
           · {s.estimated}
         </p>
       )}
+      {data.funnel && (
+        <Advisor
+          key={range}
+          access={access}
+          days={daily.length}
+          t={t}
+          inspect={inspect}
+        />
+      )}
+      {data.funnel && <Conversion data={data.funnel} t={t} inspect={inspect} />}
       <section className="detail">
         <div className="line">
           <h2>{t("每日趋势", "Daily trends")}</h2>
@@ -143,28 +203,7 @@ export default function Dashboard({
           ))}
         </details>
       </section>
-      <h2>{t("当前待办", "Open now")}</h2>
-      <div className="numbers">
-        {[
-          ["pending", t("待接单", "To accept")],
-          ["accepted", t("待发货", "To ship")],
-          ["shipped", t("已发货", "Shipped")],
-          ["requested", t("售后待审核", "Return requests")],
-          ["returning", t("退货待验收", "To inspect")],
-        ].map(([k, label], idx) => (
-          <button
-            key={k}
-            onClick={() =>
-              visit(
-                "/orders?" + (idx < 3 ? "fulfillment" : "after_sale") + "=" + k,
-              )
-            }
-          >
-            {label}
-            <b>{tasks[k] || 0}</b>
-          </button>
-        ))}
-      </div>
+      <OrderTasks tasks={tasks} overdue={data.overdue} t={t} visit={visit} />
       <div className="reports">
         <section className="detail">
           <strong>

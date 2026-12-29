@@ -136,13 +136,14 @@ async def test_expiry_racing_late_payment_cannot_sell_released_stock(core, clock
     ).available_quantity == item.available_quantity
 
 
-async def test_refund_alone_does_not_assert_a_physical_return(core, clock) -> None:
+async def test_refund_before_shipment_releases_inventory_exactly_once(core, clock) -> None:
     item, order, payment = await make_order(core, "refund")
     assert payment is not None
     await core.mock_pay(OWNER, payment.payment_id, "refund-pay")
     await core.refund_order(OWNER, order.order_id, "refund-request")
     clock.advance(1800)
     assert (await core.get_order(OWNER, order.order_id)).status == "refunded"
+    await core.refund_order(OWNER, order.order_id, "refund-request-again")
     assert (
         await core.get_product(OWNER, item.sku_id)
-    ).available_quantity == item.available_quantity - 1
+    ).available_quantity == item.available_quantity

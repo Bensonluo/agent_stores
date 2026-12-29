@@ -179,7 +179,22 @@ async def main():
         action="store_true",
         help="Run two browser contexts with the configured model in a private demo",
     )
+    parser.add_argument(
+        "--demo-offline",
+        action="store_true",
+        help="Exercise the demo UI and local transaction services with scripted model decisions",
+    )
+    parser.add_argument(
+        "--pilot",
+        action="store_true",
+        help="Two independent stores and a guest. Add --live-model for model calls.",
+    )
     args = parser.parse_args()
+    if args.pilot and (args.demo_offline or args.demo_live or args.preview):
+        parser.error("--pilot requires independent stores")
+    if args.demo_offline and (args.demo_live or args.live_model or args.preview):
+        parser.error("--demo-offline runs without preview or a live model")
+    demo = args.demo_live or args.demo_offline
     if args.demo_live:
         args.live_model = True
     if args.live_model and args.preview:
@@ -188,7 +203,7 @@ async def main():
     token = secrets.token_urlsafe()
     settings.SECRET_KEY = secrets.token_urlsafe(48)
     settings.MERCHANT_TOKEN = secrets.token_urlsafe()
-    settings.MERCHANT_ENABLED = settings.MERCHANT_WRITE_ENABLED = not args.demo_live
+    settings.MERCHANT_ENABLED = settings.MERCHANT_WRITE_ENABLED = not demo
     settings.COMMERCE_PROVIDER_MODE = "external"
     settings.COMMERCE_EXTERNAL_PROVIDER_URL = ""
     settings.COMMERCE_PROVIDER_TOKEN = token
@@ -200,7 +215,7 @@ async def main():
             merchant_write_enabled=True,
         )
     )
-    if args.live_model:
+    if args.live_model or demo or args.pilot:
         from app.tests.e2e import live_shopping
     engine = create_async_engine("sqlite+aiosqlite:///" + str(tmp / "domain.db"))
     sessions = async_sessionmaker(engine, expire_on_commit=False)
@@ -239,19 +254,48 @@ async def main():
                     ),
                 ]
             )
+            if args.pilot:
+                for uid in (43, 44):
+                    db.add(
+                        User(
+                            id=uid,
+                            email=f"shop{uid}@example.org",
+                            hashed_password=hash_password(password),
+                        )
+                    )
             await db.commit()
             await assign(db, 42, dataset, "operator", "smoke")
-        if args.live_model:
-            llm, port = live_shopping.install(app, sessions, url, token)
-        if args.demo_live:
+        if args.live_model or demo or args.pilot:
+            llm, port = live_shopping.install(
+                app,
+                sessions,
+                url,
+                token,
+                offline=args.demo_offline or (args.pilot and not args.live_model),
+            )
+        if demo or args.pilot:
             from app.api.v1.merchant_demo import mount_demo
 
             mount_demo(app, "/api/v1", model=lambda: llm)
         app.mount(prefix or "/", StaticFiles(directory="frontend/out", html=True))
         async with server(app) as front:
-            if args.demo_live:
+            if args.pilot:
+                from app.tests.e2e.marketplace_pilot import run_pilot
+
                 try:
-                    await live_shopping.run_demo(front + prefix, llm)
+                    await run_pilot(
+                        front + prefix + "/",
+                        password,
+                        llm,
+                        provider.state.commerce_core,
+                        live=args.live_model,
+                    )
+                finally:
+                    await app.state.demo_rooms.close()
+                    await port.aclose()
+            elif demo:
+                try:
+                    await live_shopping.run_demo(front + prefix, llm, offline=args.demo_offline)
                     assert not app.state.demo_rooms.rooms
                     assert (
                         await provider.state.commerce_core.database.read(
@@ -268,7 +312,11 @@ async def main():
             if args.preview:
                 print(f"{front}{prefix}/merchant/  ·  store@example.org  ·  local simulation only")
                 await asyncio.sleep(7200)
-            for part in () if args.preview or args.live_model else ("stock", "orders", "returns"):
+            for part in (
+                ()
+                if args.preview or args.live_model or demo or args.pilot
+                else ("stock", "orders", "returns")
+            ):
                 proc = await asyncio.create_subprocess_exec(
                     "node",
                     str(Path(__file__).with_suffix(".cjs")),

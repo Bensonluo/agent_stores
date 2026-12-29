@@ -18,6 +18,7 @@ from app.models.schemas.commerce import (
     RequirementCondition,
     RequirementConflict,
 )
+from app.services.commerce import supply
 from app.services.commerce.bundles import build_bundle_options, shopping_budget
 from app.services.commerce.shopping_needs import recheck_needs
 
@@ -256,6 +257,8 @@ async def validate_displayed_items(
     items = [await conversation.purchases.port.get_product(owner, sku) for sku in skus]
     if any(item.sku_id != sku for item, sku in zip(items, skus, strict=True)):
         raise ValidationError("商品资料不可用，请重新查看。")
+    if not all(supply.eligible(item) for item in items):
+        raise ConflictError("该商品不在当前货源范围，请重新查询。")
     if any(item.attributes != shown[item.sku_id].attributes for item in items):
         raise ConflictError("商品规格已变化，请重新搜索并核对。")
     context = await conversation._shopping_context(owner, session_id)

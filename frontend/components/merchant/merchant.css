@@ -68,11 +68,9 @@
   background: white;
   border: 1px solid var(--edge);
   border-radius: 18px;
-  margin: 10vh auto;
   padding: 30px;
   display: grid;
   gap: 20px;
-  width: min(410px, 92%);
 }
 .merchant label {
   display: grid;
@@ -303,8 +301,21 @@
   flex: 1 1 160px;
   min-width: 0;
 }
-.merchant .fulfillment input {
+.merchant .fulfillment input,
+.merchant .fulfillment select {
   width: 100%;
+}
+.merchant .fulfillment details {
+  margin-top: 12px;
+}
+.merchant .fulfillment summary {
+  cursor: pointer;
+}
+.merchant .late-order {
+  color: #854808;
+  background: #fff3dc;
+  padding: 8px 12px;
+  border-radius: 8px;
 }
 
 .merchant section.dashboard {
@@ -324,7 +335,7 @@
   .merchant nav svg {
     display: none;
   }
-  .merchant .dashboard .numbers button:last-child {
+  .merchant [data-order-tasks] .numbers button:last-child {
     grid-column: span 2;
     flex-direction: row;
     align-items: center;
@@ -463,14 +474,29 @@
 }
 
 .merchant .entry {
-  max-width: 904px;
-  width: 92%;
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%), 1fr));
-  gap: 24px;
+  width: min(480px, 92%);
   margin: clamp(24px, 9vh, 110px) auto;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
 }
-.merchant .entry .signin { width: 100%; margin: 0; }
+.merchant .switchEntry {
+  justify-self: center;
+  background: transparent;
+  border: 0;
+  min-height: 44px;
+  color: var(--sub);
+  gap: 4px;
+  font-size: 14px;
+}
+.merchant .switchEntry:hover,
+.merchant .switchEntry:focus-visible {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 4px;
+  box-shadow: none;
+}
+.merchant .entry > [role="alert"] { text-align: center; }
 .merchant .tryStore {
   margin: 0;
   padding: 30px;
@@ -482,7 +508,6 @@
   gap: 18px;
   color: #fff;
 }
-.merchant .tryStore h2 { font-size: 23px; font-weight: 650; }
 .merchant .tryStore p { color: #e4f7f2; font-size: 15px; }
 .merchant .tryStore small { color: #beebe1; font-size: 13px; }
 .merchant .tryStore button { width: 100%; margin-top: auto; font-weight: 600; color: #07493f; }
@@ -496,16 +521,97 @@
   background:#e0f3ec;
   gap:12px;
 }
+.merchant .buyerPreview,
 .merchant .demoBar a {
   display:inline-flex; gap:8px; align-items:center; background:var(--accent);
   color:white; border-radius:8px; padding:10px 16px; text-decoration:none;
 }
 @media (max-width: 720px) {
-  .merchant .entry { gap: 14px; margin: 16px auto; }
+  .merchant .entry { gap: 8px; margin: 24px auto; }
   .merchant .tryStore, .merchant .entry .signin { padding: 18px; gap: 12px; }
-  .merchant .tryStore { grid-row: 1; }
   .merchant .tryStore > svg, .merchant header > small, .merchant header > span {display:none;}
   .merchant header {gap: 6px;}
   .merchant header strong {font-size:15px; gap:4px;}
   .merchant header button {padding:6px 8px; font-size:13px;}
+}
+
+.merchant .conversionSteps,
+.merchant .conversionFacts {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  margin: 16px 0;
+}
+.merchant .conversionSteps > div {
+  background: #edf6f3;
+  border-radius: 10px;
+  padding: 14px;
+}
+.merchant .conversionSteps b { display: block; font-size: 22px; }
+.merchant .conversionSteps > div > div {
+  height: 6px;
+  background: #d6e7e1;
+  border-radius: 4px;
+  margin-top: 10px;
+}
+.merchant .conversionSteps i {
+  background: var(--accent);
+  height: 100%;
+  display: block;
+  border-radius: inherit;
+}
+.merchant .conversion small { display: block; }
+.merchant .conversion h3 { margin: 20px 0 8px; font-weight: 650; }
+.merchant .conversion > button {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) repeat(3, minmax(0, 1fr));
+  width: 100%;
+  text-align: left;
+  margin-top: 6px;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 720px) {
+  .merchant .conversionSteps, .merchant .conversionFacts { grid-template-columns: 1fr; gap: 8px; }
+  .merchant .conversionSteps > div { padding: 8px 12px; }
+  .merchant .conversionSteps b { display: inline; margin-left: 10px; font-size: 17px; }
+  .merchant .conversion > button { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .merchant .conversion > button span:first-child { grid-column: 1 / -1; }
+}
+
+.merchant .advisor {
+  background: white;
+  border: 1px solid var(--edge);
+  border-radius: 12px;
+}
+.merchant .advisor summary {
+  cursor: pointer;
+  font-weight: 650;
+  font-size: 16px;
+  color: var(--accent);
+}
+.merchant .advisor small { display: block; font-weight: 400; margin-top: 5px; }
+.merchant .advisor .line { justify-content: flex-start; flex-wrap: wrap; margin-top: 16px; }
+.merchant .advisor form { display: flex; gap: 8px; margin: 12px 0; }
+.merchant .advisor form input { min-width: 0; flex: 1; }
+.merchant .advisor form button { background: var(--accent); color: white; }
+.merchant .advisor label { display: flex; gap: 6px; align-items: center; font-size: 12px; }
+.merchant .advisor input[type="checkbox"] { width: 16px; height: 16px; min-height: 0; flex-shrink: 0; }
+.merchant .advisor [aria-live]:not(:empty) { padding-top: 14px; margin-top: 14px; border-top: 1px solid var(--edge); }
+.merchant .advisor .adviceRow {
+  display: grid;
+  grid-template-columns: 1fr 1.6fr 1fr;
+  justify-content: start;
+  gap: 5px;
+  text-align: left;
+  width: 100%;
+  margin: 10px 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  padding: 12px;
+  background: #eef6f4;
+}
+.merchant .advisor .adviceRow b { color: var(--accent); }
+.merchant .advisor .adviceRow:hover { border-color: var(--accent); }
+@media (max-width: 820px) {
+  .merchant .advisor .adviceRow { grid-template-columns: minmax(0, 1fr); }
 }

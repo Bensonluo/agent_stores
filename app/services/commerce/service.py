@@ -44,6 +44,8 @@ from app.models.schemas.commerce import (
     StatusBlock,
 )
 from app.repositories.ticket_repository import TICKET_STATUS_RESOLVED, TicketRepository
+from app.services.commerce import supply
+from app.services.commerce.bundles import require_budget_amounts, shopping_budget
 from app.services.commerce.mock_port import MockCommercePort, as_utc, request_hash, utc_now
 from app.services.commerce.port import (
     CommercePort,
@@ -263,6 +265,8 @@ class PurchaseService:
         attempt because the provider dedupes by normalized name.
         """
 
+        if supply.current_scope() == "merchant":
+            raise ValidationError("仅查询入驻商户已上架商品，不能生成商品")
         try:
             return await self.port.propose_category(
                 owner_user_id,
@@ -286,6 +290,8 @@ class PurchaseService:
             item = await self.port.get_product(owner_user_id, sku_id)
         except ProviderRejected as exc:
             raise ValidationError(str(exc)) from exc
+        if not supply.eligible(item):
+            raise ValidationError("商品不属于当前货源范围")
         return await self._view(row, CatalogPage(items=[item], total_estimate=1))
 
     @staticmethod
@@ -431,10 +437,10 @@ class PurchaseService:
                 ):
                     raise ProviderUnknown("模拟购物车回执与原请求不符")
                 values.update(
-                    stage="cart",
+                    stage="cart" if cart.lines else "shopping",
                     cart_id=cart.cart_id,
                     cart_version=cart.cart_version,
-                    cart_snapshot=cart.model_dump(mode="json"),
+                    cart_snapshot=cart.model_dump(mode="json") if cart.lines else None,
                     generation=row.generation + 1,
                     quote_snapshot=None,
                     confirmation_id=None,
@@ -589,10 +595,111 @@ class PurchaseService:
         self._version(row, expected_version)
         if row.stage in {"submitting", "unknown", "processing", "paid"}:
             raise ConflictError("当前流程不能修改购物车")
+        if supply.current_scope() != "mixed":
+            # Allow removing old items after changing the search scope. Never
+            # silently replace the existing cart or add from a stale page.
+            before = (
+                {i.sku_id: i.quantity for i in CartSnapshot.model_validate(row.cart_snapshot).lines}
+                if row.cart_snapshot
+                else {}
+            )
+            for line in lines:
+                if line.quantity <= before.get(line.sku_id, 0):
+                    continue
+                try:
+                    item = await self.port.get_product(owner_user_id, line.sku_id)
+                except ProviderRejected as exc:
+                    raise ValidationError(str(exc)) from exc
+                if not supply.eligible(item):
+                    raise ValidationError("商品不属于当前货源范围，请切换货源后重新核对")
+        return await self._write_cart(row, lines)
+
+    async def _editable_cart(
+        self, owner_user_id: int, purchase_id: str, expected_version: int
+    ) -> tuple[PurchaseSession, CartSnapshot]:
+        row = await self._load(owner_user_id, purchase_id)
+        self._version(row, expected_version)
+        if (
+            row.active_slot != f"{owner_user_id}:demo-store"
+            or row.stage not in {"cart", "quoted", "failed"}
+            or row.active_operation_id is not None
+            or row.order_id is not None
+            or row.payment_id is not None
+            or row.payment_status is not None
+            or not row.cart_snapshot
+        ):
+            raise ConflictError("购物车状态已变化，请重新查看购物车。")
+        cart = CartSnapshot.model_validate(row.cart_snapshot)
+        if cart.cart_id != row.cart_id or cart.cart_version != row.cart_version:
+            raise ConflictError("购物车版本已变化，请重新查看购物车。")
+        return row, cart
+
+    async def edit_cart_line(
+        self,
+        owner_user_id: int,
+        purchase_id: str,
+        expected_version: int,
+        sku_id: str,
+        quantity: int,
+        *,
+        shopping_context: dict[str, Any] | None = None,
+    ) -> CommerceView:
+        """Set one existing line to an absolute quantity. Zero removes that line."""
+        if type(quantity) is not int or quantity < 0:
+            raise ValidationError("请填写非负整数数量。")
+        row, cart = await self._editable_cart(owner_user_id, purchase_id, expected_version)
+        target = next((line for line in cart.lines if line.sku_id == sku_id), None)
+        if target is None:
+            raise ValidationError("购物车中没有所选商品。")
+        if quantity == target.quantity:
+            raise ValidationError("购物车数量未变化。")
+
+        # A delisted or out-of-scope product must still be removable. For increases
+        # check today's offer before reserving a write. The provider validates the
+        # entire remaining cart atomically, including limits and available stock.
+        if quantity > target.quantity:
+            try:
+                item = await self.port.get_product(owner_user_id, sku_id)
+            except (ProviderRejected, ProviderUnknown) as exc:
+                raise ValidationError("无法核实该商品，请重新查询或移除。") from exc
+            if not supply.eligible(item):
+                raise ValidationError("商品不属于当前货源范围，请切换货源后重新核对。")
+            if (
+                item.sku_id != target.sku_id
+                or item.unit_price_minor != target.unit_price_minor
+                or item.name != target.name
+                or item.attributes != target.attributes
+            ):
+                raise ConflictError("商品信息已变化，请重新选购。")
+            if quantity > min(item.available_quantity, item.max_order_quantity):
+                raise ValidationError("商品数量超过当前库存或限购。")
+            budget, scope = shopping_budget(shopping_context)
+            if budget is not None:
+                extra = (quantity - target.quantity) * item.unit_price_minor
+                require_budget_amounts(budget, scope, extra, cart.subtotal_minor + extra)
+        lines = [
+            CartLineSelection(
+                sku_id=line.sku_id, quantity=quantity if line is target else line.quantity
+            )
+            for line in cart.lines
+            if line is not target or quantity
+        ]
+        return await self._write_cart(row, lines)
+
+    async def clear_cart(
+        self, owner_user_id: int, purchase_id: str, expected_version: int
+    ) -> CommerceView:
+        """Clear the exact saved cart, even when multiple lines are unavailable."""
+        row, _ = await self._editable_cart(owner_user_id, purchase_id, expected_version)
+        return await self._write_cart(row, [])
+
+    async def _write_cart(
+        self, row: PurchaseSession, lines: list[CartLineSelection]
+    ) -> CommerceView:
         operation = await self._reserve(
-            owner_user_id,
-            purchase_id,
-            expected_version,
+            row.owner_user_id,
+            row.id,
+            row.version,
             "update_cart",
             {
                 "cart_id": row.cart_id,
@@ -600,8 +707,61 @@ class PurchaseService:
                 "lines": [{"sku_id": line.sku_id, "quantity": line.quantity} for line in lines],
             },
         )
-        await self._dispatch(owner_user_id, operation)
-        return await self._view(await self._load(owner_user_id, purchase_id))
+        await self._dispatch(row.owner_user_id, operation)
+        return await self._view(await self._load(row.owner_user_id, row.id))
+
+    async def requote_rejected_order(
+        self, owner_user_id: int, purchase_id: str, expected_version: int
+    ) -> CommerceView:
+        """Revalidate the same cart only after an explicit request and a definitive refusal.
+
+        A failed order consumes the old confirmation and its order generation.
+        Rewriting the unchanged selections through the provider checks availability
+        and creates a fresh cart version before asking for a new approval.
+        """
+        row = await self._load(owner_user_id, purchase_id)
+        self._version(row, expected_version)
+        if (
+            row.stage != "failed"
+            or row.active_slot != f"{owner_user_id}:demo-store"
+            or row.active_operation_id is not None
+            or row.order_id is not None
+            or row.payment_id is not None
+            or row.payment_status is not None
+            or not row.cart_snapshot
+        ):
+            raise ConflictError("当前购买状态不能重新结算")
+        confirmation = await self._confirmation(row)
+        async with self.sessions() as db:
+            rejected = await db.scalar(
+                select(PurchaseOperation.id).where(
+                    PurchaseOperation.id == confirmation.operation_id,
+                    PurchaseOperation.purchase_id == row.id,
+                    PurchaseOperation.kind == "order",
+                    PurchaseOperation.generation == row.generation,
+                    PurchaseOperation.status == "failed",
+                )
+            )
+        cart = CartSnapshot.model_validate(row.cart_snapshot)
+        quote = QuoteSnapshot.model_validate(confirmation.snapshot)
+        if (
+            not rejected
+            or confirmation.generation != row.generation
+            or not (cart.cart_id == row.cart_id == quote.cart_id)
+            or not (cart.cart_version == row.cart_version == quote.cart_version)
+            or [(line.sku_id, line.quantity) for line in cart.lines]
+            != [(line.sku_id, line.quantity) for line in quote.lines]
+        ):
+            raise ConflictError("原订单结果或购物车尚未核实")
+        refreshed = await self.update_cart_lines(
+            owner_user_id,
+            row.id,
+            [CartLineSelection(sku_id=line.sku_id, quantity=line.quantity) for line in cart.lines],
+            expected_version,
+        )
+        if refreshed.stage != "cart":
+            return refreshed
+        return await self.prepare_checkout(owner_user_id, row.id, refreshed.version)
 
     async def prepare_checkout(
         self, owner_user_id: int, purchase_id: str, expected_version: int
@@ -610,6 +770,12 @@ class PurchaseService:
         self._version(row, expected_version)
         if row.stage not in {"cart", "quoted"} or row.cart_id is None or row.cart_version is None:
             raise ConflictError("请先选择商品和数量")
+        if supply.current_scope() != "mixed" and row.cart_snapshot:
+            cart = CartSnapshot.model_validate(row.cart_snapshot)
+            if not all(supply.eligible(line) for line in cart.lines):
+                raise ValidationError(
+                    "购物车包含其他货源的商品，请自行调整购物车或切回全部商品后结算"
+                )
         operation = await self._reserve(
             owner_user_id,
             purchase_id,

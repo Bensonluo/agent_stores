@@ -45,6 +45,7 @@ from app.commerce_provider.schemas import (
     MintCategoryResult,
     OwnerParam,
     PrepareCheckoutRequest,
+    ProductImpressions,
     RefundOrderRequest,
     SandboxPayRequest,
     SettlePaymentRequest,
@@ -204,6 +205,14 @@ def create_app(settings: CommerceProviderSettings | None = None) -> FastAPI:
     protected = [
         Depends(require_bearer),
     ]
+
+    @app.post("/commerce/impressions", dependencies=protected)
+    async def impressions(
+        body: ProductImpressions,
+        core: Annotated[CommerceProviderCore, Depends(get_core)],
+    ):
+        await core.record_impressions(body.owner_user_id, body.sku_ids, body.source)
+        return {"ok": True}
 
     @app.post("/commerce/search", response_model=CatalogPage, dependencies=protected)
     async def search_catalog(

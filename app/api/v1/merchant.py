@@ -19,6 +19,7 @@ from app.models.schemas.merchant import (
 )
 from app.models.schemas.merchant import Query as Browse
 from app.services.merchant import Merchant
+from app.services.merchant_advisor import Inquiry, advise
 
 router = APIRouter(prefix="/merchant", tags=["merchant"], route_class=PrivateAPIRoute)
 
@@ -70,6 +71,21 @@ async def categories(ctx: Context):
 @router.get("/dashboard")
 async def dashboard(ctx: Context, db: Session, days: Annotated[int, Query(ge=1, le=31)] = 7):
     return await ctx.call("dashboard", "POST", params={"days": days}, json=await favorites(ctx, db))
+
+
+def advisor_model():
+    from app.api.v1 import guest
+
+    try:
+        return guest.chat_api.get_chat_service().llm_service
+    except HTTPException:
+        return None
+
+
+@router.post("/assistant")
+async def assistant(body: Inquiry, ctx: Context, db: Session, model=Depends(advisor_model)):
+    report = await dashboard(ctx, db, body.days)
+    return await advise(report, body, model if body.use_model else None)
 
 
 @router.get("/overview")

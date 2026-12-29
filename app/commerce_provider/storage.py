@@ -253,11 +253,13 @@ class Database:
                     "ALTER TABLE dynamic_categories ADD COLUMN brand_styles_json TEXT"
                 )
             self._admit_terminal_statuses(connection)
+            from app.commerce_provider.analytics import SCHEMA as analytics_schema
             from app.commerce_provider.inventory import SCHEMA as inventory_schema
             from app.commerce_provider.sellers import upgrade
 
             connection.executescript(inventory_schema)
             upgrade(connection)
+            connection.executescript(analytics_schema)
             connection.execute(
                 "CREATE INDEX IF NOT EXISTS idx_orders_owner ON orders(owner_user_id)"
             )

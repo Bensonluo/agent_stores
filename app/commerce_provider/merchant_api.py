@@ -9,7 +9,7 @@ from uuid import uuid4
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 
 from app.commerce_provider.core import CommerceProviderCore, request_hash
-from app.commerce_provider.dashboard import dashboard
+from app.commerce_provider.dashboard import dashboard, order_tasks
 from app.commerce_provider.merchant_commands import execute, receipt
 from app.commerce_provider.merchant_queries import browse, focus, history, snapshot
 from app.models.schemas.merchant import Command, Draft, History, OrderAction, Query
@@ -124,7 +124,9 @@ async def overview(
     if len(body) > 100:
         raise HTTPException(422, "LIMIT")
     store = request.headers["x-store"]
-    return await snapshot(core, lambda db: focus(db, core, body, store), store)
+    return await snapshot(
+        core, lambda db: {**focus(db, core, body, store), **order_tasks(db, core, store)}, store
+    )
 
 
 @router.post("/orders")

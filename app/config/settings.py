@@ -416,6 +416,9 @@ class Settings(BaseSettings):
         ge=1,
         description="Maximum model rounds per agent run (loop bound)",
     )
+    COMMERCE_COMPACT_LOOKUP: bool = Field(
+        default=True, description="Use a smaller first planning step for simple storefront reads."
+    )
     COMMERCE_AGENT_MAX_STEPS: int = Field(
         default=20,
         ge=1,
@@ -474,6 +477,13 @@ class Settings(BaseSettings):
     FAQ_DATA_FILE: str = Field(
         default="",
         description="FAQ JSON file path; empty = bundled app/services/faq/faqs.json",
+    )
+
+    GUEST_INTENT_FUNNEL_ENABLED: bool = Field(
+        default=True, description="Try shared support and catalog routing before the guest LLM."
+    )
+    GUEST_INTENT_VECTOR_ENABLED: bool = Field(
+        default=True, description="Use cached local BGE vectors for guest routing only."
     )
 
     # Intent exemplar recall (funnel layer 2: vector recall between rules

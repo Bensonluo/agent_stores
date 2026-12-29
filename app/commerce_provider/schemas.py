@@ -32,6 +32,14 @@ FaultKind = Literal[
 FaultMode = Literal["reject", "unknown_after_commit", "processing_payment"]
 
 
+class ProductImpressions(CommerceModel):
+    owner_user_id: int = Field(ge=1)
+    sku_ids: list[Annotated[str, Field(min_length=1, max_length=64)]] = Field(
+        min_length=1, max_length=5
+    )
+    source: Literal["shelf", "search"]
+
+
 class CatalogSearchRequest(CommerceModel):
     owner_user_id: int = Field(ge=1)
     query: str = Field(default="", max_length=500)

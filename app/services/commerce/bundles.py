@@ -31,7 +31,24 @@ def _amount(minor: int) -> str:
     return f"¥{minor // 100}" + (f".{minor % 100:02d}" if minor % 100 else "")
 
 
-def _variant_names(options: list[BundleOption]) -> dict[str, str]:
+def _seller_label(line: BundleLine) -> str:
+    """Match the buyer UI. Opaque store keys are for grouping, not display."""
+    store = line.attributes.get("商户", "")
+    if not store:
+        return "demo-store" if re.fullmatch(r"SKU-[0-9]{8}", line.sku_id) else ""
+    label = line.attributes.get("店铺", "").strip()
+    if not re.fullmatch(r"[^<>\x00-\x1f]{1,80}", label) or label == store:
+        label = ""
+    if re.fullmatch(r"[a-z][a-z0-9-]{1,22}[a-z0-9]", store) and not re.search(
+        r"[0-9a-f]{16,}", store
+    ):
+        return f"{label} · {store}" if label else store
+    return label
+
+
+def _variant_names(
+    options: list[BundleOption], *, seller_shown_separately: bool = False
+) -> dict[str, str]:
     """Disambiguate same-name variants without adding noise to other options."""
     groups: dict[str, dict[str, BundleLine]] = {}
     for option in options:
@@ -46,7 +63,8 @@ def _variant_names(options: list[BundleOption]) -> dict[str, str]:
         keys = [
             key
             for key in list(next(iter(variants.values())).attributes)[:17]
-            if len(key) <= 24
+            if key not in ("商户", "店铺")
+            and len(key) <= 24
             and all(0 < len(row.attributes.get(key, "").strip()) <= 32 for row in variants.values())
             and len({row.attributes[key].strip() for row in variants.values()}) > 1
         ][:2]
@@ -54,16 +72,33 @@ def _variant_names(options: list[BundleOption]) -> dict[str, str]:
             sku: " / ".join(f"{key} {line.attributes[key].strip()}" for key in keys)
             for sku, line in variants.items()
         }
+        sellers = {sku: _seller_label(line) for sku, line in variants.items()}
         for sku, detail in details.items():
-            distinct = detail and list(details.values()).count(detail) == 1
-            names[sku] = f"{name} ({detail})" if distinct else f"{name} [{sku}]"
+            seller = sellers[sku]
+            if detail and list(details.values()).count(detail) == 1:
+                names[sku] = f"{name} ({detail})"
+            elif seller and list(sellers.values()).count(seller) == 1:
+                # Each summary line already appends the seller and subtotal.
+                names[sku] = name if seller_shown_separately else f"{name} ({seller})"
+            else:
+                names[sku] = f"{name} [{sku}]"
     return names
 
 
-def _bundle_summary(option: BundleOption, index: int, english: bool, names: dict[str, str]) -> str:
-    items = " + ".join(
-        f"{names.get(line.sku_id, line.name)} × {line.quantity}" for line in option.lines
-    )
+def _bundle_summary(
+    option: BundleOption, index: int, english: bool, names: dict[str, str], show_sellers: bool
+) -> str:
+    rows = []
+    for line in option.lines:
+        item = f"{names.get(line.sku_id, line.name)} × {line.quantity}"
+        seller = _seller_label(line) if show_sellers else ""
+        if seller:
+            detail = (
+                f"{seller} · {_amount(line.subtotal_minor)}" if len(option.lines) > 1 else seller
+            )
+            item = f"{item} ({detail})"
+        rows.append(item)
+    items = " + ".join(rows)
     prefix = f"Option {index}" if english else f"方案 {index}"
     parts = [f"{prefix} · {items} = {_amount(option.total_minor)}"]
     preview = option.cart_preview
@@ -104,9 +139,13 @@ def checked_advice(
     if view is None:
         return "" if recommendation_payload(advice) else advice
     if built_bundles and view.bundles and not view.bundles_stale:
-        names = _variant_names(view.bundles)
+        show_sellers = any(
+            line.attributes.get("商户") for option in view.bundles for line in option.lines
+        )
+        names = _variant_names(view.bundles, seller_shown_separately=show_sellers)
         return "\n\n".join(
-            _bundle_summary(option, i, english, names) for i, option in enumerate(view.bundles, 1)
+            _bundle_summary(option, i, english, names, show_sellers)
+            for i, option in enumerate(view.bundles, 1)
         )
     items = [
         item for block in view.blocks if isinstance(block, CatalogBlock) for item in block.items

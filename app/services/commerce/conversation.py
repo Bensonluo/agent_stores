@@ -48,6 +48,9 @@ from app.services.chat.coordination import (
 )
 from app.services.chat.persistence import ChatMessagePersister
 from app.services.chat.session_identity import require_session_key
+from app.services.commerce import purpose_advice, supply
+from app.services.commerce.basket_planning import SCHEMA as BASKET_SCHEMA
+from app.services.commerce.basket_planning import BasketSearch, read_request
 from app.services.commerce.budget_candidates import project_budget_candidates, recommendation_budget
 from app.services.commerce.bundle_action import add_displayed_bundle, parse_bundle_action
 from app.services.commerce.bundles import (
@@ -66,8 +69,15 @@ from app.services.commerce.capabilities import (
 )
 from app.services.commerce.catalog_advice import bound_recommendations, recommendation_payload
 from app.services.commerce.catalog_domains import DOMAIN_FRAME
+from app.services.commerce.catalog_lookup import (
+    CatalogLookup,
+    lookup_brief,
+    lookup_schemas,
+    simple_read,
+)
 from app.services.commerce.confirmation_context import ConfirmationContext, approval_reference
 from app.services.commerce.fit_review import FitReview
+from app.services.commerce.guidance import TurnCatalog
 from app.services.commerce.notification import NotificationDispatcher
 from app.services.commerce.policy_applicability import policy_checks
 from app.services.commerce.policy_requirements import explicit_policy_intent
@@ -114,8 +124,9 @@ from app.services.commerce.watch import PriceWatchService
 from app.services.dialogue.multi_intent import acknowledgement_only, gratitude_only
 from app.services.dialogue.tools import ToolDefinition
 from app.services.faq.guest_answers import GUEST_POLICY_TOPICS
+from app.services.intent.guest_funnel import GuestIntentFunnel
 from app.services.intent.multi_intent import visible_text
-from app.services.llm.base import LLMMessage, LLMResponse
+from app.services.llm.base import LLMMessage, LLMResponse, prefer_short_inference
 from app.services.llm.budget import LLMBudgetExceeded, enter_llm_budget
 from app.services.llm.reasoning_filter import strip_reasoning
 from app.services.observability.trace_events import (
@@ -177,6 +188,7 @@ def domain_frame_note() -> str:
 COMMERCE_PROMPT = (
     """你是公共网站「Agent Store」的购物 LLM Agent。商品与交易由外部 mock 系统提供，不产生真实扣款。
 你负责理解任意自然语言表达：需求、用途、预算、规格、候选指代、数量、多商品、修改、插问与继续。
+导购时根据已核实的属性解释首选与备选的取舍，价格差以商品卡为准。预算是上限，不必花满。不能从参数验证的使用体验应明确待核实。只在影响选购且用户未给出信息时追问一项。缺货或超预算先提示约束，保留其余条件，用户同意后再改变条件。偏好不要当成必选筛选条件。
 推荐清单及表格应严格沿用工具返回的候选顺序，标明型号。用户说“第几款”时依照上次展示的候选顺序，不自行按价格重排。
 “推荐两款/比较两款”表示候选数量，不表示购买两件；单件预算无需乘以候选数量。只有用户明确说各买一件、买两件等才作为组合数量。
 每当用户表达或修改本次购物目标、预算、必要条件、偏好或待确认问题时，使用 commerce_update_shopping_context 更新对应字段；
@@ -236,6 +248,10 @@ brand_styles 必须提供 4–8 个 {brand, series} 组合、覆盖 2–4 个品
 
 ROUTE_PROMPT = """Classify the latest visitor message for an Agentic customer-service router.
 Return strict JSON: {"route":"shopping"|"support"|"mixed","confidence":0.0-1.0,"reason":"..."}.
+A use case and spending budget alone can be a shopping request. For open-ended
+equipment or supplies to meet a purpose without a specified list, route to shopping
+and include "purpose_advice":true. Do not set this for ordinary named product
+searches, explicit shopping lists, checkout, support or policies.
 Include "price_watch_only": true when the latest message solely requests a future
 price alert (creating, listing, cancelling or asking whether alerts are available).
 Route such a request to shopping. Do not mark current price lookup, budget, discounts,
@@ -847,16 +863,15 @@ def staged_transaction_step(message: str, stage: str) -> str | None:
     words do not ask for it. Stage-mismatched vocabulary is None too — a
     quoted-stage "确认付款" or a cart-stage "确认" stays with the planner.
 
-    A checkout act is recognized at "quoted" as well as "cart": "重新结算"
-    after an expired quote re-quotes, and re-quoting advances nothing — the
-    visitor still has to confirm the fresh quote. It is NOT recognized at
-    "awaiting_payment", where the order already exists.
+    An explicit quote refresh can recover an expired quote or a definitively
+    rejected order. The visitor still has to confirm the fresh quote.
+    The awaiting-payment stage already has an order and cannot be re-quoted.
     """
     text = _step_text(message)
     if not text:
         return None
     bare = _strip_padding(text)
-    if stage in {_CHECKOUT_STAGE, "quoted"} and quote_refresh_request(message):
+    if stage in {_CHECKOUT_STAGE, "quoted", "failed"} and quote_refresh_request(message):
         return "checkout"
     if stage == _CHECKOUT_STAGE:
         return "checkout" if bare in _CHECKOUT_PHRASES or _REQUOTE_CART.fullmatch(bare) else None
@@ -986,6 +1001,14 @@ def without_data_channels(prose: str) -> str:
     out = _DATA_CHANNEL_BLOCK.sub("", prose)
     out = _DATA_CHANNEL_UNCLOSED.sub("", out)
     return re.sub(r"\n{3,}", "\n\n", out).strip()
+
+
+def _recovery_copy(english: bool) -> str:
+    return (
+        "This search returned no matches within budget. Keeping the other filters, I found stock at a higher price. Keep this budget or set a new limit?"
+        if english
+        else "当前查询未返回符合预算及其他搜索条件的候选。保留其他条件时，能找到更高价的现货。要保留当前预算，还是重新设一个上限？"
+    )
 
 
 def _has_empty_catalog(view: CommerceView | None) -> bool:
@@ -1273,11 +1296,45 @@ class CommercePlanner:
             raise RuntimeError("A tool-calling LLM provider is required for shopping")
         self.provider = provider
         self.mode = "provider"
+        self.lookup: CatalogLookup | None = None
+        self.basket = BasketSearch()
+
+    def after_batch(self, trace: list[dict[str, Any]]) -> str | None:
+        if self.basket.completed(trace):
+            return self.basket.notice or "已按要求核对组合。"
+        return self.lookup.completion(trace) if self.lookup else None
 
     async def generate_with_tools(
         self, messages: list[LLMMessage], tools: list[dict[str, Any]]
     ) -> LLMResponse:
-        response = await self.provider.generate_with_tools(messages, tools)
+        if (
+            self.basket.request
+            and not self.basket.approved
+            and any(t["function"]["name"] == "commerce_search_products" for t in tools)
+        ):
+            with prefer_short_inference():
+                proposal = await self.provider.generate_with_tools(
+                    self.basket.opening(messages), [BASKET_SCHEMA]
+                )
+            if isinstance(proposal, LLMResponse) and self.basket.approve(proposal.tool_calls):
+                return proposal
+            self.basket.request = None
+        if self.lookup and (not self.lookup.attempted or self.lookup.search_due):
+            selected = lookup_schemas(tools, search_due=self.lookup.search_due)
+            allowed = {t["function"]["name"] for t in selected}
+            with prefer_short_inference():
+                response = await self.provider.generate_with_tools(
+                    self.lookup.opening(messages), selected
+                )
+            # Out-of-scope tools must not run under abbreviated instructions.
+            if isinstance(response, LLMResponse) and (
+                not response.tool_calls
+                or any(c.get("name") not in allowed for c in response.tool_calls)
+            ):
+                self.lookup = None
+                response = await self.provider.generate_with_tools(messages, tools)
+        else:
+            response = await self.provider.generate_with_tools(messages, tools)
         if not isinstance(response, LLMResponse):
             raise RuntimeError("Commerce planner returned an invalid response")
         return response
@@ -1306,7 +1363,7 @@ class _ServerReply:
 
 @dataclass(frozen=True)
 class CommerceRouteDecision:
-    """Provider-owned semantic routing verdict exposed to live trace."""
+    """Guest routing verdict. Catalog evidence is private to this request."""
 
     route: str
     confidence: float
@@ -1325,6 +1382,9 @@ class CommerceRouteDecision:
     policy_topic: str | None = None
     policy_topics: tuple[str, ...] = ()
     guidance: str | None = None
+    layer: str | None = None
+    purpose_advice: bool = False
+    catalog: TurnCatalog | None = dataclass_field(default=None, repr=False, compare=False)
 
 
 class CommerceConversation:
@@ -1340,7 +1400,9 @@ class CommerceConversation:
         preferences: PreferenceMemoryService | None = None,
         notifications: NotificationDispatcher | None = None,
         price_watches_enabled: bool = False,
+        intent_funnel: GuestIntentFunnel | None = None,
     ) -> None:
+        self.intent_funnel = intent_funnel
         self.purchases, self.coordinator = purchases, coordinator
         self.demo = getattr(getattr(purchases, "port", None), "isolated_demo", False) is True
         self.persister, self.provider = persister, provider
@@ -1361,6 +1423,95 @@ class CommerceConversation:
         self._notifications = notifications
         self._price_watches_enabled = price_watches_enabled
 
+    async def _edit_saved_cart(
+        self, owner: int, session_id: int, current: CommerceView | None, action: dict, english: bool
+    ) -> _ServerReply:
+        """A direct action on a verified cart, independent of search history and model output."""
+        from app.services.commerce.policy_applicability import require_supported_additions
+
+        purchase_id, version = action["purchase_id"], action["version"]
+        try:
+            if not current or current.purchase_id != purchase_id or current.version != version:
+                raise ConflictError("购物车已变化，请打开购物车核对后再修改。")
+            if action["action"] == "clear_cart":
+                view = await self.purchases.clear_cart(owner, purchase_id, version)
+            else:
+                sku, quantity = action["sku_id"], action["quantity"]
+                line = next(
+                    (
+                        line
+                        for block in current.blocks
+                        if isinstance(block, CartBlock)
+                        for line in block.cart.lines
+                        if line.sku_id == sku
+                    ),
+                    None,
+                )
+                if not line:
+                    raise ConflictError("购物车里已没有这件商品，请重新查看购物车。")
+                context = None
+                if quantity > line.quantity:
+                    await require_supported_additions(
+                        self, owner, session_id, purchase_id, version, [sku]
+                    )
+                    context = await self._shopping_context(owner, session_id)
+                view = await self.purchases.edit_cart_line(
+                    owner, purchase_id, version, sku, quantity, shopping_context=context
+                )
+        except (ConflictError, ValidationError) as exc:
+            return _ServerReply(
+                None, _shopping_action_error(exc, english=english), [], "cart_edit_stale"
+            )
+        if view.stage == "shopping":
+            text = (
+                "Your cart is empty. You can keep shopping."
+                if english
+                else "购物车已清空，可以继续选购。"
+            )
+        elif view.stage == "cart":
+            text = (
+                "Cart updated. Review it before checkout."
+                if english
+                else "已更新购物车，请核对后再结算。"
+            )
+        elif view.stage == "failed":
+            text = (
+                "Couldn't update your cart. Remove unavailable items or clear the cart."
+                if english
+                else "修改未生效，请移除已下架或缺货的商品，或清空购物车。"
+            )
+        else:
+            text = (
+                "Update unconfirmed. Check the cart before retrying."
+                if english
+                else "修改结果待核实，请先查看购物车再决定是否重试。"
+            )
+        return _ServerReply(view, text, [], action["action"])
+
+    async def _prior_advice(self, owner: int, session_id: int) -> dict[str, Any] | None:
+        # Only the immediately preceding assistant turn in this visitor's chat.
+        # Advice is conversational context, never a purchase or a saved preference.
+        async with self.coordinator.sessions() as db:
+            metadata = await db.scalar(
+                select(Message.message_metadata)
+                .join(ChatSession, ChatSession.id == Message.session_id)
+                .where(
+                    Message.session_id == session_id,
+                    ChatSession.user_id == owner,
+                    Message.role == MessageRole.ASSISTANT,
+                )
+                .order_by(Message.id.desc())
+                .limit(1)
+            )
+        advice = (metadata or {}).get("purpose_advice")
+        return (
+            advice
+            if isinstance(advice, dict)
+            and isinstance(advice.get("goal"), str)
+            and isinstance(advice.get("budget_minor"), int)
+            else None
+        )
+
     async def route(
         self,
         owner: int,
@@ -1369,7 +1520,7 @@ class CommerceConversation:
         session_id: int | None = None,
         support_task_pending: Callable[[], Awaitable[bool]] | None = None,
     ) -> CommerceRouteDecision:
-        """Let the provider LLM make the semantic shopping/support decision.
+        """Resolve staged actions, then try the guest funnel before the semantic router.
 
         A router LLM that raises or returns invalid structured output no
         longer fails the whole turn: bounded keyword routing degrades IN
@@ -1564,14 +1715,28 @@ class CommerceConversation:
                 "version": purchase.version,
             },
         }
+        catalog = TurnCatalog(self.purchases, owner) if self.intent_funnel else None
         if session_id is not None:
             try:
                 pending = await self.refund_confirmations.load(owner, session_id)
                 context["refund_confirmation_pending"] = pending is not None
-                history = await self._bounded_history(session_id)
+                history = (
+                    await self._bounded_history(session_id, catalog=catalog, purchase=purchase)
+                    if catalog and purchase
+                    else await self._bounded_history(session_id)
+                )
                 context["recent_conversation"] = [
                     {"role": turn.role, "content": str(turn.content)[:600]} for turn in history[-4:]
                 ]
+                if (
+                    history
+                    and not pending
+                    and purpose_advice.follow_up(message)
+                    and await self._prior_advice(owner, session_id)
+                ):
+                    return CommerceRouteDecision(
+                        route="shopping", confidence=1.0, reason="review suggestion"
+                    )
             except Exception:
                 logger.warning("Commerce router context unavailable", exc_info=True)
         if (
@@ -1624,14 +1789,45 @@ class CommerceConversation:
                 policy_topics=read_request.topics,
                 guidance="physical_store" if read_request.physical_access else None,
             )
+        if (
+            self.intent_funnel is not None
+            and catalog is not None
+            and context.get("refund_confirmation_pending") is False
+            and "recent_conversation" in context
+            and not read_request
+        ):
+            try:
+                async with asyncio.timeout(0.35):
+                    hit = await self.intent_funnel.select(message, purchase, catalog)
+                if hit is not None:
+                    return CommerceRouteDecision(
+                        route=hit.route,
+                        confidence=hit.confidence,
+                        reason="catalog lookup" if hit.route == "shopping" else "support request",
+                        layer=hit.layer,
+                        catalog=catalog if hit.route == "shopping" else None,
+                    )
+            except Exception:
+                logger.debug(
+                    "Guest intent funnel unavailable, using semantic router", exc_info=True
+                )
         try:
             async with enter_llm_budget(settings.CHAT_LLM_CALL_BUDGET):
-                response = await self.provider.generate(
-                    [
-                        LLMMessage(role="system", content=ROUTE_PROMPT),
-                        LLMMessage(role="user", content=json.dumps(context, ensure_ascii=False)),
-                    ]
+                short = (
+                    settings.COMMERCE_COMPACT_LOOKUP
+                    and simple_read(message)
+                    and not context.get("refund_confirmation_pending")
+                    and (purchase is None or purchase.stage == "shopping")
                 )
+                with prefer_short_inference() if short else nullcontext():
+                    response = await self.provider.generate(
+                        [
+                            LLMMessage(role="system", content=ROUTE_PROMPT),
+                            LLMMessage(
+                                role="user", content=json.dumps(context, ensure_ascii=False)
+                            ),
+                        ]
+                    )
             decision = self._parse_route_response(response)
             if (
                 not context.get("refund_confirmation_pending")
@@ -1794,10 +1990,10 @@ class CommerceConversation:
                 # degraded routing, require both active discovery and a real
                 # category in the current provider's vocabulary.
                 try:
-                    catalog = await self.purchases.discover_catalog(owner)
+                    taxonomy = await self.purchases.discover_catalog(owner)
                     if any(
                         len(category.name) >= 2 and category.name.casefold() in message.casefold()
-                        for category in catalog.categories
+                        for category in taxonomy.categories
                     ):
                         route_name, rule_reason = "shopping", "catalog discovery"
                 except Exception:
@@ -1873,6 +2069,7 @@ class CommerceConversation:
             policy_relation="required"
             if decision.get("policy_relation") == "required"
             else "general",
+            purpose_advice=route == "shopping" and decision.get("purpose_advice") is True,
             price_watch_only=route != "mixed" and decision.get("price_watch_only") is True,
             capability_overview_only=(
                 route != "mixed"
@@ -1929,6 +2126,12 @@ class CommerceConversation:
                 previous = CommerceView.model_validate(payload)
             except ValueError:
                 continue
+            if (row.message_metadata or {}).get("supply_scope", "mixed") != supply.current_scope():
+                return fallback
+            if previous.suggestion_only:
+                # Relative references now belong to the advice, never to a
+                # purchasable candidate page from before the recommendation.
+                return fallback
             if previous.purchase_id != current.purchase_id or previous.version != current.version:
                 continue
             catalogs = [block for block in previous.blocks if isinstance(block, CatalogBlock)]
@@ -2084,7 +2287,13 @@ class CommerceConversation:
             )
         return fallback
 
-    async def _bounded_history(self, session_id: int) -> list[LLMMessage]:
+    async def _bounded_history(
+        self,
+        session_id: int,
+        *,
+        catalog: TurnCatalog | None = None,
+        purchase: CommerceView | None = None,
+    ) -> list[LLMMessage]:
         async with self.coordinator.sessions() as db:
             rows = (
                 await db.scalars(
@@ -2097,6 +2306,29 @@ class CommerceConversation:
                     .limit(12)
                 )
             ).all()
+        # Only the most recent page in this chat can ground an elliptical
+        # follow-up. Live purchase status does not include search results.
+        if catalog and purchase and rows and rows[0].role == MessageRole.ASSISTANT:
+            payload = (rows[0].message_metadata or {}).get("commerce_ui")
+            if isinstance(payload, dict):
+                try:
+                    previous = CommerceView.model_validate(payload)
+                except ValueError:
+                    previous = None
+                if (
+                    previous
+                    and previous.purchase_id == purchase.purchase_id
+                    and previous.version == purchase.version
+                    and previous.stage == "shopping"
+                ):
+                    ids = {
+                        i.category_id
+                        for b in previous.blocks
+                        if isinstance(b, CatalogBlock)
+                        for i in b.items
+                    }
+                    if len(ids) == 1:
+                        catalog.previous_category = ids.pop()
         turns: list[LLMMessage] = []
         for row in reversed(rows):
             if not row.content.strip():
@@ -2484,10 +2716,29 @@ class CommerceConversation:
             raise ValidationError(str(exc)) from exc
         return {"source": "server-fact", "forgotten": removed, "pref_key": key.strip()}
 
-    def _register_preference_tools(self, registry: Any) -> None:
+    def _register_preference_tools(
+        self, registry: Any, ranking: dict[str, str] | None = None
+    ) -> None:
         """Write access to the visitor preference store, modeled on
         ``_register_memory_tools``. The model authors the CALL, never the
         identity: ``user_id`` is injected server-side by the registry."""
+
+        async def save(args):
+            result = await self._save_preference(args)
+            row = result["saved"]
+            if (
+                ranking is not None
+                and row["source"] == "confirmed"
+                and isinstance(row["pref_value"], str)
+            ):
+                ranking[row["pref_key"]] = row["pref_value"]
+            return result
+
+        async def forget(args):
+            result = await self._forget_preference(args)
+            if ranking is not None:
+                ranking.pop(result["pref_key"], None)
+            return result
 
         registry.register(
             ToolDefinition(
@@ -2503,7 +2754,7 @@ class CommerceConversation:
                     "regularities use 'inferred' (the default)."
                 ),
                 required_slots=["pref_key", "pref_value"],
-                handler=self._save_preference,
+                handler=save,
                 parameters_schema={
                     "type": "object",
                     "properties": {
@@ -2537,7 +2788,7 @@ class CommerceConversation:
                     "longer applies."
                 ),
                 required_slots=["pref_key"],
-                handler=self._forget_preference,
+                handler=forget,
                 parameters_schema={
                     "type": "object",
                     "properties": {
@@ -2557,7 +2808,9 @@ class CommerceConversation:
     _PREFERENCE_INJECT_MAX = 8
     _PREFERENCE_NOTE_CHAR_CAP = 600
 
-    async def _preference_note(self, visitor_id: str) -> str | None:
+    async def _preference_note(
+        self, visitor_id: str, ranking: dict[str, str] | None = None
+    ) -> str | None:
         """Active preferences as a short delimited block; fail-open."""
 
         try:
@@ -2567,6 +2820,14 @@ class CommerceConversation:
             return None
         if not entries:
             return None
+        if ranking is not None:
+            ranking.update(
+                {
+                    entry.pref_key: entry.pref_value
+                    for entry in entries[: self._PREFERENCE_INJECT_MAX]
+                    if entry.source == "confirmed" and isinstance(entry.pref_value, str)
+                }
+            )
         lines = [
             f"- {entry.pref_key}: {json.dumps(entry.pref_value, ensure_ascii=False)} ({entry.source})"
             for entry in entries[: self._PREFERENCE_INJECT_MAX]
@@ -2686,9 +2947,14 @@ class CommerceConversation:
                 )
             )
         try:
-            view = await self.purchases.prepare_checkout(
-                owner, current.purchase_id, current.version
-            )
+            if current.stage == "failed":
+                view = await self.purchases.requote_rejected_order(
+                    owner, current.purchase_id, current.version
+                )
+            else:
+                view = await self.purchases.prepare_checkout(
+                    owner, current.purchase_id, current.version
+                )
         except Exception as exc:
             if on_trace is not None:
                 on_trace(
@@ -3250,7 +3516,85 @@ class CommerceConversation:
             ):
                 refund_pending = replace(refund_pending, review_required=True)
                 await self.refund_confirmations.stage(owner, session_id, refund_pending)
-            if order_read:
+            suggestion = None
+            if (
+                typed
+                and not refund_pending
+                and not viewed_order
+                and not explicit_refund
+                and not whole_request
+                and not order_read
+                and not (policy_question or required_policy or policy_topics or policy_topic)
+                and (not turn_plan or turn_plan.steps == ("shopping",))
+                and (purpose_advice.budget(message) or purpose_advice.follow_up(message))
+            ):
+                previous = (
+                    await self._prior_advice(owner, session_id)
+                    if purpose_advice.follow_up(message)
+                    else None
+                )
+                if previous or (
+                    purpose_advice.budget(message)
+                    and not (await self._shopping_context(owner, session_id)).get(
+                        "policy_requirement"
+                    )
+                ):
+                    reader = (turn_plan.decision.catalog if turn_plan else None) or TurnCatalog(
+                        self.purchases, owner
+                    )
+                    async with enter_llm_budget(settings.CHAT_LLM_CALL_BUDGET):
+                        suggestion = await purpose_advice.advise(
+                            text=message,
+                            previous=previous,
+                            reader=reader,
+                            provider=self.provider,
+                            owner=owner,
+                            session_id=session_id,
+                            english=is_english(message),
+                            on_trace=on_trace,
+                            semantic=bool(turn_plan and turn_plan.decision.purpose_advice),
+                        )
+            advice_context = suggestion.context if suggestion else None
+            if shopping_action and shopping_action.get("action") in {
+                "edit_cart_line",
+                "clear_cart",
+            }:
+                refund_turn = await self._edit_saved_cart(
+                    owner, session_id, current, shopping_action, is_english(message)
+                )
+            elif shopping_action and shopping_action.get("action") == "preview_advice":
+                from app.services.commerce.bundle_action import preview_advice
+
+                advice_context = await self._prior_advice(owner, session_id)
+                english = is_english(message)
+                try:
+                    if not advice_context:
+                        raise ConflictError("建议已过期，请先重新获取选购建议。")
+                    estimate = await preview_advice(
+                        self, owner, session_id, shopping_action, english=english
+                    )
+                    refund_turn = _ServerReply(
+                        estimate,
+                        "Check your selection and quantities. Confirm to add them to your cart. Nothing has been added."
+                        if english
+                        else "请核对你勾选的商品、数量和金额。确认后才会加入购物车，当前未加购。",
+                        [],
+                        "advice_preview",
+                    )
+                except (ConflictError, ValidationError) as exc:
+                    refund_turn = _ServerReply(
+                        None,
+                        _shopping_action_error(exc, english=english),
+                        [],
+                        "advice_preview_stale",
+                    )
+            elif suggestion:
+                # Resolve advice before checkout shortcuts so a reference to a
+                # suggestion cannot quote or advance an unrelated active cart.
+                refund_turn = _ServerReply(
+                    suggestion.view, suggestion.content, suggestion.trace, "purpose_advice"
+                )
+            elif order_read:
                 # A composed catalog + lookup turn cannot confirm, clear or
                 # change a staged write, even if a provider mislabels scope.
                 refund_turn = None
@@ -4018,9 +4362,16 @@ class CommerceConversation:
                                 allow_inactive=independent_payment,
                             )
                         succeeded = _transaction_step_succeeded(tool, target)
+                        content = describe(target, english=is_english(message))
+                        if step == "order" and target.stage == "failed":
+                            content += (
+                                "\nTo check the same items again, say “Refresh the quote”. Review and confirm the new quote separately."
+                                if is_english(message)
+                                else "\n如需再次核对原购物车的库存和价格，请回复“重新结算”。新报价需要单独确认。"
+                            )
                         refund_turn = _ServerReply(
                             target,
-                            describe(target, english=is_english(message)),
+                            content,
                             [{"tool": tool, "ok": succeeded, "server_side": True}],
                             "server_step" if succeeded else "approval_unconfirmed",
                         )
@@ -4311,6 +4662,10 @@ class CommerceConversation:
                 requirement_review: list[
                     Callable[[CommerceView, dict[str, Any]], Awaitable[CommerceView]]
                 ] = []
+                turn_catalog = (turn_plan.decision.catalog if turn_plan else None) or TurnCatalog(
+                    self.purchases, owner
+                )
+                saved_ranking: dict[str, str] = {}
                 fit_review = FitReview(
                     self.provider, shopping_only_message(primary_text, policy_question)
                 )
@@ -4330,6 +4685,9 @@ class CommerceConversation:
                     # to take another action on the visitor's behalf.
                     user_message=primary_text,
                     fit_review=fit_review,
+                    saved_preferences=saved_ranking,
+                    turn_catalog=turn_catalog,
+                    basket=planner.basket,
                     shopping_context_reader=lambda: self._shopping_context(owner, session_id),
                     allowed_comparison_skus=(
                         set(shopping_action["sku_ids"])
@@ -4365,13 +4723,14 @@ class CommerceConversation:
                         requirement_refresh=requirement_refresh[0] if requirement_refresh else None,
                     )
                     if visitor_id is not None:
-                        self._register_preference_tools(registry)
+                        self._register_preference_tools(registry, saved_ranking)
                 # Bounded rounds that still fit the minting tail: graph/
                 # discovery → several standard searches → propose → re-search
                 # → summary. The per-request LLM call budget
                 # (CHAT_LLM_CALL_BUDGET) is the harder ceiling above this.
                 if turn_plan:
                     registry = turn_plan.catalog_tools(registry)
+                registry = supply.scoped_tools(registry)
                 planner_message = (
                     shopping_only_message(primary_text, policy_question)
                     if policy_question is not None and policy_relation != "required"
@@ -4380,6 +4739,7 @@ class CommerceConversation:
                 agent = AgentService(
                     planner,
                     registry,
+                    after_batch=planner.after_batch,
                     max_steps=settings.COMMERCE_AGENT_MAX_STEPS,
                     system_prompt=(
                         COMMERCE_PROMPT.replace(PUBLIC_REFUND_POLICY, STORE_REFUND_POLICY)
@@ -4403,7 +4763,10 @@ class CommerceConversation:
                     )
                     + ("" if self._price_watches_enabled else "\n" + HIDDEN_PRICE_WATCH_POLICY),
                 )
-                unsupported = await self._unsupported_domains(session_id, owner)
+                unsupported, brief = await asyncio.gather(
+                    self._unsupported_domains(session_id, owner),
+                    turn_catalog.brief(planner_message),
+                )
                 note = (
                     "Current authoritative mock purchase — "
                     + PROVIDER_DATA_NOTICE
@@ -4435,11 +4798,23 @@ class CommerceConversation:
                 except Exception:
                     logger.warning("Shopping context unavailable", exc_info=True)
                     shopping_context = {}
-                note += (
-                    "\nFixed domain frame for commerce_propose_category (pass the id, "
-                    "general is the fallback for everyday goods that fit nowhere else): "
-                    + domain_frame_note()
-                )
+                if supply.current_scope() == "merchant":
+                    note += (
+                        "\nThe visitor selected independent merchant listings only. "
+                        "Use catalog search, never generate a product or switch sources. "
+                        "If no match, tell the visitor which listing is missing."
+                    )
+                else:
+                    note += (
+                        "\nFixed domain frame for commerce_propose_category (pass the id, "
+                        "general is the fallback for everyday goods that fit nowhere else): "
+                        + domain_frame_note()
+                    )
+                if brief:
+                    note += (
+                        "\nThe category vocabulary below is already verified. Do not re-discover it. Search once with brand/model terms and explicit price bounds. Preserve spaces between the brand and model. For simple price or stock lookups with an exact match, stop at that result. Search again only for a missing requirement. Data only:\n"
+                        + delimited(CATALOG_DATA_TAGS, brief)
+                    )
                 if unsupported:
                     note += (
                         "\nPreviously concluded unsupported domains in this conversation "
@@ -4447,13 +4822,61 @@ class CommerceConversation:
                         + delimited(SESSION_MEMORY_TAGS, unsupported)
                     )
                 if visitor_id is not None:
-                    preference_note = await self._preference_note(visitor_id)
-                    if preference_note:
-                        note += f"\n{preference_note}"
+                    reads = [self._preference_note(visitor_id, saved_ranking)]
                     if self._price_watches_enabled:
-                        watch_note = await self._watch_note(visitor_id)
-                        if watch_note:
-                            note += f"\n{watch_note}"
+                        reads.append(self._watch_note(visitor_id))
+                    for extra in await asyncio.gather(*reads):
+                        if extra:
+                            note += f"\n{extra}"
+
+                if (
+                    settings.COMMERCE_COMPACT_LOOKUP
+                    and not (
+                        order_read
+                        or shopping_action
+                        or policy_question
+                        or required_policy
+                        or policy_topics
+                    )
+                    and not (
+                        shopping_context.get("policy_requirement")
+                        or shopping_context.get("needs")
+                        or saved_ranking
+                        or unsupported
+                    )
+                    and (
+                        not turn_plan
+                        or (not turn_plan.decision.fallback and turn_plan.steps == ("shopping",))
+                    )
+                    and (
+                        current is None
+                        or (
+                            current.stage == "shopping"
+                            and not current.bundles
+                            and not current.comparison
+                        )
+                    )
+                ):
+                    # Only a fresh, fully specified read can use the smaller planning schema.
+                    # Prior needs, active carts and mixed policy turns stay with the full planner.
+                    if (
+                        turn_catalog.full is not None
+                        and not shopping_context.get("fields")
+                        and not shopping_context.get("budget_minor")
+                        and current is None
+                    ):
+                        request = read_request(planner_message, turn_catalog.full.categories)
+                        if request and all(not line.need.query for line in request.lines):
+                            planner.basket.request = request
+                    lookup_category = None
+                    if not planner.basket.request and simple_read(planner_message):
+                        lookup_category = await lookup_brief(
+                            turn_catalog, planner_message, brief, history
+                        )
+                    if lookup_category:
+                        planner.lookup = CatalogLookup(
+                            lookup_category, shopping_context, views, is_english(message)
+                        )
 
                 async def answer_general_policy() -> tuple[str, list[dict[str, Any]]] | None:
                     try:
@@ -4884,6 +5307,13 @@ class CommerceConversation:
                             if is_english(message)
                             else f"按当前条件没有找到匹配商品（{criteria}）。你想调整哪项条件再找找？"
                         )
+                    if (
+                        empty_catalog
+                        and read_only_browse
+                        and view
+                        and view.search_recovery == "budget"
+                    ):
+                        content = _recovery_copy(is_english(message))
                 if (
                     refund_override is None
                     and no_planner_prose
@@ -5325,7 +5755,7 @@ class CommerceConversation:
                     content = refund_turn.content
                     tool_trace = refund_turn.tool_trace
                     outcome = refund_turn.outcome
-                planner_mode = "server_step"
+                planner_mode = "advisory" if suggestion else "server_step"
             inherited_policy_citations: list[dict[str, Any]] = []
             budget_candidates_removed = False
             budget_candidates_exceeded: list[CatalogItem] = []
@@ -5363,7 +5793,7 @@ class CommerceConversation:
                                 if is_english(message)
                                 else f"已按新预算重新试算，替换后购物车预计为 {total}。尚未替换，请核对方案。"
                             )
-                if view is not None:
+                if view is not None and not view.suggestion_only:
                     from app.services.commerce.single_item_action import carry_requirement_conflicts
 
                     view = view.model_copy(
@@ -5539,9 +5969,13 @@ class CommerceConversation:
                     block.items for block in view.blocks if isinstance(block, CatalogBlock)
                 ):
                     content += (
-                        "\nThis search returned no candidates matching the budget and other search criteria. You can search further or adjust your requirements."
-                        if english
-                        else "\n当前查询未返回符合预算及其他搜索条件的候选，可以继续搜索或调整要求。"
+                        "\n" + _recovery_copy(english)
+                        if view.search_recovery == "budget"
+                        else (
+                            "\nThis search returned no candidates matching the budget and other search criteria. You can search further or adjust your requirements."
+                            if english
+                            else "\n当前查询未返回符合预算及其他搜索条件的候选，可以继续搜索或调整要求。"
+                        )
                     )
                 if budget_candidates_exceeded:
                     names = "、".join(
@@ -5552,6 +5986,14 @@ class CommerceConversation:
                         if english
                         else ("\n超出当前预算：" + names)
                     )
+            if (
+                planner_mode == "provider"
+                and planner.basket.notice
+                and view is not None
+                and not view.bundles
+                and planner.basket.completed(result.tool_trace)
+            ):
+                content = planner.basket.notice
             citations: list[dict[str, Any]] = [*order_citations, *inherited_policy_citations]
             if policy_question is not None:
                 try:
@@ -5659,6 +6101,12 @@ class CommerceConversation:
                         "agent_outcome": outcome,
                         "commerce_mode": "mock",
                         "planner_mode": planner_mode,
+                        **(
+                            {"supply_scope": supply.current_scope()}
+                            if supply.current_scope() != "mixed"
+                            else {}
+                        ),
+                        **({"purpose_advice": advice_context} if advice_context else {}),
                         "citations": citations,
                         **prompt.metadata(epoch),
                     },
@@ -5706,7 +6154,7 @@ class CommerceConversation:
             # Do not consume hidden price-watch triggers. Independent sources
             # remain eligible for delivery through the dispatcher.
             card: WatchCard | None = None
-            if visitor_id is not None:
+            if visitor_id is not None and not suggestion:
                 try:
                     if self._notifications is not None:
                         card = await self._notifications.claim_next(
@@ -5721,6 +6169,6 @@ class CommerceConversation:
                         card = await self.price_watches.claim_ask(visitor_id)
                 except Exception as exc:
                     logger.warning("Proactive ask claim failed: %s", exc)
-            if card is not None and view is not None:
+            if card is not None and view is not None and not view.suggestion_only:
                 view = view.model_copy(update={"watch": card})
             return CommerceReply(content, view, receipt, citations, recent_orders)

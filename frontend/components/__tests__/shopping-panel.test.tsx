@@ -266,6 +266,8 @@ test.each([false, true])('a narrowed preview offers an active way back, english=
   render(false);
   expect(container.textContent).toContain(isEn ? 'Item estimate' : '单品试算');
   expect(container.textContent).not.toContain(isEn ? 'Compare selected items' : '比较所选商品');
+  expect(container.querySelector('[data-shopping-bundle] button')?.textContent)
+    .toBe(isEn ? 'Add to cart' : '加入购物车');
   act(() => back()!.click());
   expect(restore).toHaveBeenCalledTimes(1);
   render(true);
@@ -800,4 +802,65 @@ test.each([false, true])('distinguishes compared SKUs from other candidates with
   expect(cards[1].textContent).toContain(isEn ? 'Other candidate' : '其他候选');
   expect(cards[2].textContent).toContain(isEn ? 'In this comparison · 1 in stock' : '本次比价 · 可售 1 件');
   act(() => root.unmount());
+});
+
+test('only visible product titles generate impressions and only known ranking facts render', async () => {
+  const old = window.IntersectionObserver;
+  const visible = jest.fn().mockResolvedValue(undefined);
+  const titles: Element[] = [];
+  let notify!: IntersectionObserverCallback;
+  class Observer {
+    constructor(callback: IntersectionObserverCallback) { notify = callback; }
+    observe(element: Element) { titles.push(element); }
+    disconnect() { titles.length = 0; }
+  }
+  window.IntersectionObserver = Observer as unknown as typeof IntersectionObserver;
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  const view = parseShoppingView({ ...raw, blocks: [{ type: 'catalog',
+    items: raw.blocks[0].items.map(item => ({ ...item, ranking_signals: ['exact', 'unknown', 'budget'] })),
+  }] })!;
+  const emit = (ratio: number) => notify([{
+    target: titles[0], intersectionRatio: ratio, isIntersecting: ratio > 0,
+  } as IntersectionObserverEntry], {} as IntersectionObserver);
+  try {
+    const render = (stale: boolean) => act(() => root.render(
+      <ShoppingPanel view={view} isEn={false} stale={stale} busy={false}
+        onView={visible} onChoose={jest.fn()} onRefresh={jest.fn()} />
+    ));
+    render(false);
+    expect(container.querySelector('[data-ranking]')?.textContent).toBe('匹配依据 · 名称或编号一致 · 预算内');
+    expect(titles.length).toBe(2);
+    emit(0.49);
+    expect(visible).not.toHaveBeenCalled();
+    emit(0.5);
+    emit(1);
+    expect(visible).toHaveBeenCalledTimes(1);
+    expect(visible).toHaveBeenCalledWith(['A']);
+    render(true);
+    expect(titles.length).toBe(0);
+    expect(container.querySelector('[data-ranking]')).toBeNull();
+  } finally {
+    act(() => root.unmount());
+    window.IntersectionObserver = old;
+  }
+});
+
+test('compares actual shortlisted prices and refresh rates only on a current snapshot', () => {
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  const view = parseShoppingView({...raw, bundles: [], shopping_context: {...raw.shopping_context, budget_minor:40000},
+    blocks:[{type:'catalog',items:raw.blocks[0].items.map((item,i)=>({...item,category_id:'monitor',
+      unit_price_minor:i?25000:30000,attributes:{刷新率:i?'60Hz':'144Hz'},
+      need_checks:[{category_id:'monitor',attribute:'刷新率',kind:'purpose',evidence:'打游戏',preferred:['144Hz'],avoid:[],actual:i?'60Hz':'144Hz',basis:'semantic',status:i?'unknown':'matched'}]
+    }))}]})!;
+  const show=(stale:boolean)=>act(()=>root.render(<ShoppingPanel view={view} isEn={false} stale={stale} busy={false} onChoose={jest.fn()} onRefresh={jest.fn()}/>));
+  show(false);
+  const copy=container.querySelector('[data-tradeoff]')?.textContent;
+  expect(copy).toContain('省 ¥50.00');
+  expect(copy).toContain('144Hz');
+  expect(copy).toContain('60Hz');
+  show(true);
+  expect(container.querySelector('[data-tradeoff]')).toBeNull();
+  act(()=>root.unmount());
 });
